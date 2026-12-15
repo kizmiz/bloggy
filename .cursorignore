@@ -1,0 +1,10 @@
+.env.*
+!.env.example
+!.env.example.local
+!.env.example.development
+!.env.example.test
+!.env.example.production
+!.env.example.local
+!.env.example.development
+!.env.example.test
+!.env.example.production
