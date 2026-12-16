@@ -723,7 +723,7 @@ export default function App() {
 
   useEffect(() => {
     if (tab === "costs") {
-      api<CostReport>("/api/v1/costs")
+      api<CostReport>("/api/v1/costs?days=3650")
         .then(setCostsReport)
         .catch((exc) => setError(String(exc)));
     }

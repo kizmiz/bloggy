@@ -24,26 +24,44 @@ def _approved(run, article) -> bool:  # type: ignore[no-untyped-def]
     return article.status == "published" or run.status in APPROVED_STATUSES
 
 
+def _turns(record: dict[str, Any]) -> tuple[str, str]:
+    prompt = record.get("prompt", "")
+    if record["type"] == "preference":
+        return prompt, record.get("chosen", "")
+    if record["type"] == "revision":
+        previous = record.get("input", "")
+        if previous:
+            return f"{prompt}\n\nPrevious draft:\n{previous}", record.get("output", "")
+        return prompt, record.get("output", "")
+    return prompt, record.get("output", "")
+
+
 def _format_record(record: dict[str, Any], fmt: str) -> str:
+    user, assistant = _turns(record)
     if fmt == "anthropic":
         payload: dict[str, Any] = {
             "messages": [
-                {"role": "user", "content": record.get("prompt", "")},
-                {"role": "assistant", "content": record.get("output", "")},
+                {"role": "user", "content": user},
+                {"role": "assistant", "content": assistant},
             ],
             "type": record["type"],
             "run_id": record.get("run_id"),
         }
         if record.get("feedback"):
             payload["feedback"] = record["feedback"]
+        if record.get("verdict"):
+            payload["verdict"] = record["verdict"]
+        if record["type"] == "preference":
+            payload["chosen"] = record.get("chosen", "")
+            payload["rejected"] = record.get("rejected", "")
         return json.dumps(payload, ensure_ascii=False)
     if fmt == "openai":
         system = record.get("system") or ""
         messages = []
         if system:
             messages.append({"role": "system", "content": system})
-        messages.append({"role": "user", "content": record.get("prompt", "")})
-        messages.append({"role": "assistant", "content": record.get("output", "")})
+        messages.append({"role": "user", "content": user})
+        messages.append({"role": "assistant", "content": assistant})
         payload = {
             "messages": messages,
             "type": record["type"],
@@ -51,6 +69,11 @@ def _format_record(record: dict[str, Any], fmt: str) -> str:
         }
         if record.get("feedback"):
             payload["feedback"] = record["feedback"]
+        if record.get("verdict"):
+            payload["verdict"] = record["verdict"]
+        if record["type"] == "preference":
+            payload["chosen"] = record.get("chosen", "")
+            payload["rejected"] = record.get("rejected", "")
         return json.dumps(payload, ensure_ascii=False)
     return json.dumps(record, ensure_ascii=False)
 
@@ -126,9 +149,28 @@ def build_dataset(
                     for row in feedback_repo.for_run(run.id)
                     for reason in (row.reasons or [])
                 ]
-                rejected_outputs.append(
-                    (run.id, prompt, output, reasons, article.category or "")
-                )
+                if status == "all":
+                    records.append(
+                        {
+                            "type": "instruction",
+                            "run_id": run.id,
+                            "system": system,
+                            "prompt": prompt,
+                            "output": output,
+                            "verdict": (
+                                "rejected"
+                                if run.status == "article_rejected"
+                                else "pending"
+                            ),
+                            "feedback": reasons[:8],
+                            "category": article.category or "",
+                            "tags": article.tags or [],
+                        }
+                    )
+                if run.status == "article_rejected":
+                    rejected_outputs.append(
+                        (run.id, prompt, output, reasons, article.category or "")
+                    )
 
     # Preference pairs: rejected draft vs an approved article on the same topic/category.
     if approved_outputs:
@@ -138,7 +180,9 @@ def build_dataset(
                 for item in approved_outputs
                 if rejected_category and item[3] == rejected_category
             ]
-            chosen = same_category[-1] if same_category else approved_outputs[-1]
+            if not same_category:
+                continue
+            chosen = same_category[-1]
             records.append(
                 {
                     "type": "preference",

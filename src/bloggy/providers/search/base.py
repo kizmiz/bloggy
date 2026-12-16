@@ -15,21 +15,25 @@ def url_key(url: str) -> str:
     raw = (url or "").strip()
     if not raw:
         return ""
-    parts = urlsplit(raw if "://" in raw else f"https://{raw}")
-    host = parts.netloc.lower()
-    if host.startswith("www."):
-        host = host[4:]
-    if host.endswith(":80") or host.endswith(":443"):
-        host = host.rsplit(":", 1)[0]
-    path = parts.path.rstrip("/") or ""
-    query = urlencode(
-        sorted(
-            (key, value)
-            for key, value in parse_qsl(parts.query, keep_blank_values=True)
-            if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_PARAMS
+    try:
+        parts = urlsplit(raw if "://" in raw else f"https://{raw}")
+        host = parts.netloc.lower()
+        if host.startswith("www."):
+            host = host[4:]
+        if host.endswith(":80") or host.endswith(":443"):
+            host = host.rsplit(":", 1)[0]
+        path = parts.path.rstrip("/") or ""
+        query = urlencode(
+            sorted(
+                (key, value)
+                for key, value in parse_qsl(parts.query, keep_blank_values=True)
+                if not key.lower().startswith("utm_")
+                and key.lower() not in _TRACKING_PARAMS
+            )
         )
-    )
-    return f"{host}{path}" + (f"?{query}" if query else "")
+        return f"{host}{path}" + (f"?{query}" if query else "")
+    except ValueError:
+        return raw.lower()
 
 
 class SearchError(RuntimeError):

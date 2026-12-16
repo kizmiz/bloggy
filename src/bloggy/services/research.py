@@ -13,6 +13,7 @@ import uuid
 import zipfile
 from collections import Counter
 from collections.abc import Callable
+from datetime import UTC
 from pathlib import Path
 from typing import Any
 from xml.etree import ElementTree
@@ -1159,8 +1160,20 @@ class ResearchService:
             )
 
     def costs(self, days: int = 30) -> dict[str, Any]:
+        from datetime import datetime, timedelta
+
+        cutoff = (
+            datetime.now(UTC) - timedelta(days=max(1, days)) if days else None
+        )
         with session_scope() as session:
             runs = RunRepository(session, self.tenant_id).list(include_deleted=True, limit=500)
+            if cutoff is not None:
+                runs = [
+                    run
+                    for run in runs
+                    if run.created_at is None
+                    or run.created_at.replace(tzinfo=None) >= cutoff.replace(tzinfo=None)
+                ]
             agents: dict[str, dict[str, Any]] = {}
             rows = []
             for run in runs:
@@ -1774,14 +1787,14 @@ class ResearchService:
         audio_repo = AudioRepository(session, self.tenant_id)
         audio = audio_repo.latest_for_run(run.id)
         audio_data = audio_to_dict(audio) if audio else None
-        if audio is not None and not audio.audio_key:
+        if audio is not None and not audio.audio_key and audio_data is not None:
             fallback_audio = audio_repo.latest_ready_for_run(run.id)
-            if fallback_audio is not None and audio.status == "failed":
-                audio_data = {**audio_to_dict(fallback_audio), "error": audio.error}
-            elif fallback_audio is not None and audio_data is not None:
-                # A newer script draft exists; keep the finished track playable.
+            if fallback_audio is not None:
+                # Keep the latest script/error on the draft row, but the finished track playable.
                 audio_data = {
                     **audio_data,
+                    "script": audio.script or fallback_audio.script,
+                    "chars": audio.chars or fallback_audio.chars,
                     "has_audio": True,
                     "ready_id": fallback_audio.id,
                     "duration_s": fallback_audio.duration_s,

@@ -353,9 +353,15 @@ class TelegramService:
             detail = {"id": run_id, "topic": "", "status": ""}
         keyboard = None
         if event_type == "research.ready":
-            suggestions = (detail.get("brief") or {}).get("suggested_feedback") or []
-            text = f"Research ready for run #{run_id}: {detail.get('topic', '')}"
-            keyboard = self._gate_keyboard(int(run_id), "research", suggestions)
+            if detail.get("status") != "research_ready":
+                text = (
+                    f"Research done for run #{run_id}: {detail.get('topic', '')} "
+                    "(drafting started)."
+                )
+            else:
+                suggestions = (detail.get("brief") or {}).get("suggested_feedback") or []
+                text = f"Research ready for run #{run_id}: {detail.get('topic', '')}"
+                keyboard = self._gate_keyboard(int(run_id), "research", suggestions)
         elif event_type == "article.ready":
             title = (detail.get("article") or {}).get("title") or detail.get("topic", "")
             text = f"Draft ready for run #{run_id}: {title}"

@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import json
 import threading
 import time
+from datetime import UTC
 
 import pytest
 from fakes import (
@@ -950,3 +952,64 @@ def test_wordpress_term_resolution_handles_escaped_and_existing_terms() -> None:
     )
     assert client._resolve_term("categories", "AI & ML") == 7
     assert client._resolve_term("tags", "R&D") == 42
+
+
+def test_url_key_handles_malformed_citations() -> None:
+    from bloggy.providers.search.base import url_key
+
+    assert url_key("[1]") == "[1]"
+    assert url_key("[Source 2]") == "[source 2]"
+    assert url_key("see [3]") == "see [3]"
+
+
+def test_costs_respects_days_window(db: str) -> None:
+    from datetime import datetime, timedelta
+
+    service = _service()
+    old = service.create_run("old topic", direct_draft=True)
+    service.execute(old["id"])
+    with session_scope() as session:
+        run = RunRepository(session).get(old["id"])
+        run.created_at = datetime.now(UTC) - timedelta(days=60)
+        session.commit()
+    fresh = service.create_run("fresh topic", direct_draft=True)
+    service.execute(fresh["id"])
+    recent_ids = {row["id"] for row in service.costs(days=30)["runs"]}
+    all_ids = {row["id"] for row in service.costs(days=0)["runs"]}
+    assert old["id"] not in recent_ids
+    assert fresh["id"] in recent_ids
+    assert old["id"] in all_ids and fresh["id"] in all_ids
+
+
+def test_training_export_formats_preference_and_revisions() -> None:
+    from bloggy.services.training import _format_record
+
+    pref = {
+        "type": "preference",
+        "run_id": 2,
+        "prompt": "topic",
+        "chosen": "good",
+        "rejected": "bad",
+    }
+    anth = json.loads(_format_record(pref, "anthropic"))
+    assert anth["messages"][1]["content"] == "good"
+    assert anth["chosen"] == "good" and anth["rejected"] == "bad"
+    revision = {
+        "type": "revision",
+        "run_id": 1,
+        "prompt": "topic",
+        "input": "old draft",
+        "output": "new draft",
+    }
+    oai = json.loads(_format_record(revision, "openai"))
+    assert "old draft" in oai["messages"][-2]["content"]
+    assert oai["messages"][-1]["content"] == "new draft"
+    rejected_instruction = {
+        "type": "instruction",
+        "run_id": 3,
+        "prompt": "topic",
+        "output": "draft",
+        "verdict": "pending",
+    }
+    formatted = json.loads(_format_record(rejected_instruction, "openai"))
+    assert formatted["verdict"] == "pending"
