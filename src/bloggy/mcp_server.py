@@ -83,11 +83,11 @@ def build_server() -> MCPServer:
         tags: list[str] | None = None,
     ) -> dict[str, Any]:
         client.ensure_daemon()
-        current = client.request("GET", f"/api/v1/runs/{run_id}").get("brief") or {}
-        body = {
-            "category": category if category is not None else current.get("category") or "",
-            "tags": tags if tags is not None else current.get("tags") or [],
-        }
+        body: dict[str, Any] = {}
+        if category is not None:
+            body["category"] = category
+        if tags is not None:
+            body["tags"] = tags
         return client.request("PATCH", f"/api/v1/runs/{run_id}/brief", json_body=body)
 
     @server.tool(

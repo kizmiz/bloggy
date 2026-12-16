@@ -72,8 +72,8 @@ class RunCreate(BaseModel):
 
 
 class BriefScopesUpdate(BaseModel):
-    category: str = ""
-    tags: list[str] = Field(default_factory=list)
+    category: str | None = None
+    tags: list[str] | None = None
 
 
 class ResearchVerdict(BaseModel):

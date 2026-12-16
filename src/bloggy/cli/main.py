@@ -384,11 +384,11 @@ def scope(
 
     def run() -> dict[str, Any]:
         client.ensure_daemon()
-        current = client.request("GET", f"/api/v1/runs/{run_id}").get("brief") or {}
-        body = {
-            "category": category if category is not None else current.get("category") or "",
-            "tags": tag if tag is not None else current.get("tags") or [],
-        }
+        body: dict[str, Any] = {}
+        if category is not None:
+            body["category"] = category
+        if tag is not None:
+            body["tags"] = tag
         return client.request("PATCH", f"/api/v1/runs/{run_id}/brief", json_body=body)
 
     data = _guard(run)

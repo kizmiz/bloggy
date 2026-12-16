@@ -851,7 +851,11 @@ class ResearchService:
             try:
                 brief_category = brief_dict.get("category") or ""
                 brief_tags = list(brief_dict.get("tags") or [])
-                union_category = current.category or brief_category
+                union_category = (
+                    (brief_category or current.category)
+                    if scopes_locked
+                    else (current.category or brief_category)
+                )
                 union_tags = sorted({*brief_tags, *current.tags})
                 if union_category or union_tags:
                     candidate_text, candidate_ids = self.prompts.assemble(
@@ -1076,10 +1080,19 @@ class ResearchService:
                         article_row = ArticleRepository(session, self.tenant_id).get_for_run(
                             row.run_id
                         )
+                        category = article_row.category if article_row else ""
+                        tags = list(article_row.tags or []) if article_row else []
+                        if not category and not tags:
+                            brief_row = BriefRepository(
+                                session, self.tenant_id
+                            ).get_for_run(row.run_id)
+                            if brief_row is not None:
+                                category = brief_row.category or ""
+                                tags = list(brief_row.tags or [])
                         evidence[row.run_id] = {
                             "topic": run_row.topic if run_row else "",
-                            "category": article_row.category if article_row else "",
-                            "tags": list(article_row.tags or []) if article_row else [],
+                            "category": category,
+                            "tags": tags,
                         }
                     feedback = [
                         {
@@ -1406,9 +1419,12 @@ class ResearchService:
             ]
             return {"categories": categories, "tags": tags}
 
-    def update_brief_scopes(self, run_id: int, category: str, tags: list[str]) -> dict:
-        category = category.strip()[:120]
-        cleaned_tags = [tag.strip() for tag in tags if tag.strip()][:12]
+    def update_brief_scopes(
+        self,
+        run_id: int,
+        category: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict:
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -1417,14 +1433,33 @@ class ResearchService:
             brief = repo.get_for_run(run_id)
             if brief is None:
                 raise NotFound(f"Run {run_id} has no research brief")
+            article_repo = ArticleRepository(session, self.tenant_id)
+            article = article_repo.get_for_run(run_id)
+            if category is None:
+                new_category = (
+                    article.category if article and article.category else ""
+                ) or brief.category
+            else:
+                new_category = category.strip()[:120]
+            if tags is None:
+                new_tags = (
+                    list(article.tags) if article and article.tags else []
+                ) or list(brief.tags or [])
+            else:
+                new_tags = [tag.strip() for tag in tags if tag.strip()][:12]
             repo.update(
-                brief, category=category, tags=cleaned_tags, scopes_locked=True
+                brief,
+                category=new_category,
+                tags=new_tags,
+                scopes_locked=True,
             )
+            if article is not None:
+                article_repo.update(article, category=new_category, tags=new_tags)
             EventRepository(session, self.tenant_id).append(
                 "brief.updated",
                 entity="run",
                 entity_id=str(run_id),
-                payload={"category": category, "tags": cleaned_tags},
+                payload={"category": new_category, "tags": new_tags},
             )
             return brief_to_dict(brief)
 

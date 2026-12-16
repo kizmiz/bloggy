@@ -371,6 +371,50 @@ function eventLabel(event: EventItem): string {
   return event.type;
 }
 
+function BriefScopeForm({
+  category,
+  tags,
+  busy,
+  onChange,
+  onSave,
+}: {
+  category: string;
+  tags: string;
+  busy: boolean;
+  onChange: (next: { category: string; tags: string }) => void;
+  onSave: () => void;
+}) {
+  return (
+    <div className="mt-2 flex flex-wrap items-end gap-2">
+      <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+        Category
+        <input
+          value={category}
+          onChange={(event) => onChange({ category: event.target.value, tags })}
+          placeholder="e.g. Agents"
+          className="w-48 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm text-[var(--ink)]"
+        />
+      </label>
+      <label className="flex flex-1 flex-col gap-1 text-xs text-[var(--muted)]">
+        Tags (comma separated)
+        <input
+          value={tags}
+          onChange={(event) => onChange({ category, tags: event.target.value })}
+          placeholder="prompt caching, cost"
+          className="w-full rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm text-[var(--ink)]"
+        />
+      </label>
+      <button
+        onClick={onSave}
+        disabled={busy}
+        className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+      >
+        Save scopes
+      </button>
+    </div>
+  );
+}
+
 export default function App() {
   const [health, setHealth] = useState<Health | null>(null);
   const [runs, setRuns] = useState<RunSummary[]>([]);
@@ -476,9 +520,10 @@ export default function App() {
       /* offline; the next reconnect retries */
     }
     loadRuns().catch(() => undefined);
+    loadTaxonomy().catch(() => undefined);
     const current = selectedRef.current;
     if (current !== null) loadDetail(current).catch(() => undefined);
-  }, [appendEvents, loadRuns, loadDetail]);
+  }, [appendEvents, loadRuns, loadTaxonomy, loadDetail]);
 
   const refreshSoon = useCallback(() => {
     if (refreshTimerRef.current !== null) return;
@@ -544,11 +589,17 @@ export default function App() {
           const hadGap =
             lastEventIdRef.current > 0 && event.id > lastEventIdRef.current + 1;
           if (appendEvents([event])) {
-            const current = selectedRef.current;
-            if (current === null || event.entity_id === String(current)) {
-              refreshSoon();
-            } else {
-              loadRuns().catch(() => undefined);
+            refreshSoon();
+            if (
+              [
+                "research.ready",
+                "brief.updated",
+                "article.ready",
+                "run.deleted",
+                "run.created",
+              ].includes(event.type)
+            ) {
+              loadTaxonomy().catch(() => undefined);
             }
             if (hadGap) resync().catch(() => undefined);
           }
@@ -602,12 +653,15 @@ export default function App() {
     setError(null);
   }, [selectedId]);
 
+  const scopeSource = detail?.article ?? detail?.brief;
+  const scopeCategory = scopeSource?.category ?? "";
+  const scopeTagsKey = (scopeSource?.tags ?? []).join(",");
   useEffect(() => {
     setBriefScopes({
-      category: detail?.brief?.category ?? "",
-      tags: (detail?.brief?.tags ?? []).join(", "),
+      category: scopeCategory,
+      tags: scopeTagsKey ? scopeTagsKey.split(",").join(", ") : "",
     });
-  }, [selectedId, detail?.brief?.id, detail?.brief?.category, detail?.brief?.tags]);
+  }, [selectedId, scopeCategory, scopeTagsKey]);
 
   useEffect(() => {
     setAudioScript(detail?.audio?.script ?? "");
@@ -1632,6 +1686,18 @@ export default function App() {
                             {detail.article.summary}
                           </p>
                         ) : null}
+                        {detail.brief ? (
+                          <div className="mt-4 border-t border-[var(--rule)] pt-4">
+                            <h2 className="text-sm text-[var(--muted)]">Category and tags</h2>
+                            <BriefScopeForm
+                              category={briefScopes.category}
+                              tags={briefScopes.tags}
+                              busy={busy}
+                              onChange={setBriefScopes}
+                              onSave={saveBriefScopes}
+                            />
+                          </div>
+                        ) : null}
                         <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-[var(--rule)] pt-4">
                           <button
                             onClick={() => publishArticle("wordpress", "publish")}
@@ -2120,40 +2186,13 @@ export default function App() {
                       <>
                     <section>
                       <h2 className="text-sm text-[var(--muted)]">Category and tags</h2>
-                      <div className="mt-2 flex flex-wrap items-end gap-2">
-                        <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                          Category
-                          <input
-                            value={briefScopes.category}
-                            onChange={(event) =>
-                              setBriefScopes((scope) => ({
-                                ...scope,
-                                category: event.target.value,
-                              }))
-                            }
-                            placeholder="e.g. Agents"
-                            className="w-48 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm text-[var(--ink)]"
-                          />
-                        </label>
-                        <label className="flex flex-1 flex-col gap-1 text-xs text-[var(--muted)]">
-                          Tags (comma separated)
-                          <input
-                            value={briefScopes.tags}
-                            onChange={(event) =>
-                              setBriefScopes((scope) => ({ ...scope, tags: event.target.value }))
-                            }
-                            placeholder="prompt caching, cost"
-                            className="w-full rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm text-[var(--ink)]"
-                          />
-                        </label>
-                        <button
-                          onClick={saveBriefScopes}
-                          disabled={busy}
-                          className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
-                        >
-                          Save scopes
-                        </button>
-                      </div>
+                      <BriefScopeForm
+                        category={briefScopes.category}
+                        tags={briefScopes.tags}
+                        busy={busy}
+                        onChange={setBriefScopes}
+                        onSave={saveBriefScopes}
+                      />
                     </section>
 
                     <section className="border-t border-[var(--rule)] pt-6">

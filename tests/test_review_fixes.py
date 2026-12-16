@@ -480,3 +480,30 @@ def test_list_runs_api_rejects_bad_verdict(app_client, auth: dict[str, str]) -> 
     response = app_client.get("/api/v1/runs?verdict=accepted", headers=auth)
     assert response.status_code == 400
     assert "verdict must be" in response.json()["detail"]
+
+
+def test_update_scopes_after_draft_and_partial_patch(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    before = service.get_run(run["id"])["article"]
+    service.update_brief_scopes(run["id"], category="New Category")
+    after = service.get_run(run["id"])["article"]
+    assert after["category"] == "New Category"
+    assert after["tags"] == before["tags"]
+    service.update_brief_scopes(run["id"], tags=["only-tag"])
+    after = service.get_run(run["id"])["article"]
+    assert after["category"] == "New Category"
+    assert after["tags"] == ["only-tag"]
+
+
+def test_tags_only_patch_on_drafted_run_keeps_article_category(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    before = service.get_run(run["id"])["article"]
+    assert before["category"]
+    service.update_brief_scopes(run["id"], tags=["only-tag"])
+    after = service.get_run(run["id"])["article"]
+    assert after["category"] == before["category"]
+    assert after["tags"] == ["only-tag"]
