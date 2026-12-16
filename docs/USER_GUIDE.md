@@ -121,6 +121,8 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   /var/www/wordpress] [--ssh user@host]`), or answer the WordPress prompt in `bloggy init`. The
   web UI has a WordPress sign-in card in the Publish section. Publish with `bloggy publish <run>
   --target wordpress --mode draft|publish` (or `--target manual --url ...` to mark published).
+  WordPress publishing sends the excerpt, category, tags (created if missing) and SEO meta
+  (Yoast/Rank Math description and focus keyword) with the post.
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
   `--refresh` reads the optional WordPress stats endpoint when available.
 - **Managing editor**: `bloggy proposals generate <run>` compares the article's metrics to the

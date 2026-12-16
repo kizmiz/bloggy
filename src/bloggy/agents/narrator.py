@@ -8,6 +8,7 @@ from typing import Any
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 
+from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import NarrationScript
 from bloggy.agents.settings import anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
@@ -76,5 +77,5 @@ def run_narrator(
     try:
         result = agent.run_sync(prompt)
     except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
-        raise NarratorError(f"Narrator failed: {exc}") from exc
+        raise NarratorError(f"Narrator failed: {clean_provider_error(exc)}") from exc
     return result.output, usage_to_dict(result.usage)

@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 from bloggy.agents.drafter import DraftError, drafter_system_prompt, run_drafter
+from bloggy.agents.errors import clean_error_text
 from bloggy.agents.refiner import RefinerError, run_refiner
 from bloggy.agents.researcher import ResearchError, run_researcher
 from bloggy.agents.schemas import (
@@ -386,6 +387,7 @@ class ResearchService:
                 run,
                 status="drafting",
                 verdict="accept" if run.status == "research_ready" else run.verdict,
+                clear_error=True,
             )
             job = JobRepository(session, self.tenant_id).create("draft", {"run_id": run_id})
             EventRepository(session, self.tenant_id).append(
@@ -1012,6 +1014,7 @@ class ResearchService:
         proposals = ProposalRepository(session, self.tenant_id).for_run(run.id)
         return {
             **run_to_dict(run),
+            "error": clean_error_text(run.error) if run.error else None,
             "brief": brief_to_dict(brief) if brief else None,
             "article": article_to_dict(article) if article else None,
             "video": video_to_dict(video) if video else None,
@@ -1060,5 +1063,5 @@ def error_message(exc: Exception) -> str:
             RefinerError,
         ),
     ):
-        return str(exc)
-    return f"Unexpected error: {exc}"
+        return clean_error_text(str(exc))
+    return f"Unexpected error: {clean_error_text(str(exc))}"

@@ -5,5 +5,8 @@
   "homepage": "https://github.com/kizmiz/bloggy",
   "license": "MIT",
   "mcp": "mcp.json",
-  "skills": ["skills/bloggy"]
+  "skills": [
+    "skills/bloggy",
+    "skills/wordpress"
+  ]
 }

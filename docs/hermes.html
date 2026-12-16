@@ -121,6 +121,7 @@ uv run bloggy ping</code></pre>
         <li><code>plugin.json</code> — manifest and metadata.</li>
         <li><code>mcp.json</code> — stdio MCP server pointing at <code>bloggy mcp</code>.</li>
         <li><code>skills/bloggy/SKILL.md</code> — the research → review → refine workflow and feedback vocabulary.</li>
+        <li><code>skills/wordpress/SKILL.md</code> — the WordPress publishing skill: Bloggy publish/edit tools plus the WordPress.com MCP skills (post SEO, humanizer, proofreading, accessibility, refresh older posts).</li>
       </ul>
       <h3>Or add the MCP server directly</h3>
       <p>If Hermes reads an MCP config file, add:</p>
@@ -137,6 +138,17 @@ uv run bloggy ping</code></pre>
         Bloggy environment's executable (for example
         <code>/path/to/bloggy/.venv/bin/bloggy</code>).
       </p>
+      <h3>WordPress skill</h3>
+      <p>
+        The package includes a WordPress skill at <code>skills/wordpress/SKILL.md</code>. It covers
+        connecting WordPress through Bloggy (REST or WP-CLI), saving drafts and publishing live,
+        recording performance, and using the WordPress.com MCP server skills when the Claude
+        WordPress plugin/connector exposes them (<code>post-and-page-seo</code>,
+        <code>site-seo-audit</code>, <code>humanizer</code>, <code>proofread-a-post-page-or-whole-site</code>,
+        <code>post-and-page-accessibility</code>, <code>refresh-your-top-older-posts</code>). The same
+        skill is available to Claude Code in this repo at <code>.claude/skills/wordpress/SKILL.md</code>.
+      </p>
+
       <h3>Check it works</h3>
       <pre><code>bloggy doctor          # daemon, keys, database, render env
 bloggy mcp             # starts the stdio MCP server (Ctrl+C to stop)

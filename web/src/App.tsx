@@ -231,6 +231,15 @@ function readRoute(): { tab: Tab; run: number | null } {
   return { tab, run: Number.isFinite(parsed) ? parsed : null };
 }
 
+function cleanErrorText(value: string): string {
+  const message = value.match(/['"]message['"]:\s*['"]([^'"]+)['"]/);
+  if (!message) return value;
+  const status = value.match(/status_code:\s*(\d{3})/);
+  return status
+    ? `Provider rejected the request (${status[1]}): ${message[1]}`
+    : message[1];
+}
+
 function money(value: number | null | undefined): string {
   return `$${(value ?? 0).toFixed(4)}`;
 }
@@ -1101,7 +1110,9 @@ export default function App() {
 
       {error ? (
         <div className="mx-auto w-full max-w-6xl px-6 pt-4">
-          <p className="rounded-xl bg-[#f6e7e5] px-4 py-2.5 text-sm text-[var(--red)]">{error}</p>
+          <p className="rounded-xl bg-[#f6e7e5] px-4 py-2.5 text-sm leading-6 text-[var(--red)]">
+            {cleanErrorText(error)}
+          </p>
         </div>
       ) : null}
 
@@ -1313,11 +1324,18 @@ export default function App() {
 
                 {detail.status === "research_accepted" && !detail.article ? (
                   <div className="mt-8 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
-                    <p className="text-sm text-[var(--body)]">
-                      {detail.error
-                        ? `Drafting stopped: ${detail.error}`
-                        : "Drafting has not started for this run."}
-                    </p>
+                    {detail.error ? (
+                      <div>
+                        <p className="text-sm font-medium text-[var(--red)]">Drafting stopped</p>
+                        <p className="mt-1 text-sm leading-6 text-[var(--body)]">
+                          {cleanErrorText(detail.error)}
+                        </p>
+                      </div>
+                    ) : (
+                      <p className="text-sm text-[var(--body)]">
+                        Drafting has not started for this run.
+                      </p>
+                    )}
                     <button
                       onClick={retryDraft}
                       disabled={busy}
@@ -1382,6 +1400,41 @@ export default function App() {
                             {detail.article.summary}
                           </p>
                         ) : null}
+                        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-[var(--rule)] pt-4">
+                          <button
+                            onClick={() => publishArticle("wordpress", "publish")}
+                            disabled={busy}
+                            className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                          >
+                            <WordPressIcon size={16} />
+                            Publish to WordPress
+                          </button>
+                          <button
+                            onClick={() => publishArticle("wordpress", "draft")}
+                            disabled={busy}
+                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                          >
+                            Save as WordPress draft
+                          </button>
+                          {detail.publication?.status === "published" && detail.publication.url ? (
+                            <a
+                              href={detail.publication.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-xs text-[var(--blue)] underline underline-offset-4"
+                            >
+                              View published post
+                            </a>
+                          ) : null}
+                          {!wpStatus?.connected ? (
+                            <button
+                              onClick={() => setTab("connectors")}
+                              className="text-xs text-[var(--muted)] underline underline-offset-4"
+                            >
+                              Connect WordPress first
+                            </button>
+                          ) : null}
+                        </div>
                       </section>
                     ) : null}
 

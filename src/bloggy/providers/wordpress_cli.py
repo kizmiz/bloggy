@@ -82,7 +82,44 @@ class WordPressCliClient:
         except (WordPressError, ValueError):
             return None
 
-    def publish(self, title: str, content: str, status: str = "draft") -> dict[str, Any]:
+    @staticmethod
+    def _meta_args(
+        excerpt: str | None,
+        tags: list[str] | None,
+        category: str | None,
+        seo: dict[str, Any] | None,
+    ) -> list[str]:
+        args: list[str] = []
+        if excerpt:
+            args.append(f"--post_excerpt={excerpt}")
+        if tags:
+            args.append(f"--tags_input={','.join(tags)}")
+        if category:
+            args.append(f"--post_category={category}")
+        meta: dict[str, Any] = {}
+        description = (seo or {}).get("description") or excerpt
+        focus = (seo or {}).get("focus_keyword")
+        if description:
+            meta["_yoast_wpseo_metadesc"] = description
+            meta["rank_math_description"] = description
+        if focus:
+            meta["_yoast_wpseo_focuskw"] = focus
+            meta["rank_math_focus_keyword"] = focus
+        if meta:
+            args.append(f"--meta_input={json.dumps(meta)}")
+        return args
+
+    def publish(
+        self,
+        title: str,
+        content: str,
+        status: str = "draft",
+        *,
+        excerpt: str | None = None,
+        tags: list[str] | None = None,
+        category: str | None = None,
+        seo: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
         # WP-CLI reads post content from STDIN when the file argument is "-".
         post_id_raw = self._run(
             "post",
@@ -90,6 +127,7 @@ class WordPressCliClient:
             "-",
             f"--post_title={title}",
             f"--post_status={status}",
+            *self._meta_args(excerpt, tags, category, seo),
             "--porcelain",
             input_text=content,
         )
@@ -106,6 +144,10 @@ class WordPressCliClient:
         title: str | None = None,
         content: str | None = None,
         status: str | None = None,
+        excerpt: str | None = None,
+        tags: list[str] | None = None,
+        category: str | None = None,
+        seo: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         args = ["post", "update", str(post_id)]
         if content is not None:
@@ -114,6 +156,7 @@ class WordPressCliClient:
             args.append(f"--post_title={title}")
         if status is not None:
             args.append(f"--post_status={status}")
+        args.extend(self._meta_args(excerpt, tags, category, seo))
         self._run(*args, input_text=content if content is not None else None)
         return {
             "id": post_id,

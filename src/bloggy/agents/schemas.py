@@ -29,10 +29,10 @@ class ResearchBrief(BaseModel):
 
 
 class StoryboardScene(BaseModel):
-    id: str = Field(default="", description="Leave blank; Bloggy assigns a stable id")
     heading: str = Field(description="Section heading this scene illustrates")
     narration: str = Field(description="What the voice-over says")
     visual: str = Field(description="What moves on screen")
+    id: str = Field(default="", description="Leave blank; Bloggy assigns a stable id")
     equations: list[str] = Field(default_factory=list)
     duration: float = Field(
         default=0, ge=0, le=180, description="Estimated seconds; 0 lets Bloggy estimate"
@@ -69,24 +69,24 @@ class StoryboardScene(BaseModel):
 
 
 class Storyboard(BaseModel):
-    title: str = ""
     scenes: list[StoryboardScene] = Field(default_factory=list)
+    title: str = ""
 
 
 class ArticleDraft(BaseModel):
     title: str = Field(description="Article title, specific and plain")
     markdown: str = Field(description="Full article in Markdown, with a short lede and sections")
+    storyboard: Storyboard = Field(default_factory=Storyboard)
     summary: str = Field(default="", description="Two-sentence summary of the article")
     category: str = Field(default="", description="One main category")
     tags: list[str] = Field(default_factory=list, description="3-6 topic tags")
-    storyboard: Storyboard = Field(default_factory=Storyboard)
 
 
 class SeoIssue(BaseModel):
-    section: str = ""
-    severity: str = Field(default="medium", description="low, medium or high")
     issue: str
     suggestion: str
+    section: str = ""
+    severity: str = Field(default="medium", description="low, medium or high")
 
 
 class SeoReview(BaseModel):

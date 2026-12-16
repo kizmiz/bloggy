@@ -87,7 +87,7 @@ bloggy train export --format jsonl --out training.jsonl
 bloggy wordpress connect --url https://site --username editor --app-password <app-password>
 bloggy wordpress connect --mode cli --path /var/www/wordpress  # or --ssh user@host
 # Or sign in from the web UI Connectors page (ElevenLabs + WordPress)
-bloggy publish 2 --target wordpress --mode publish
+bloggy publish 2 --target wordpress --mode publish   # sends excerpt, tags, category, SEO meta
 bloggy publish 2 --target manual --url https://site/post
 bloggy metrics 2 --views 120 --clicks 4 --impressions 500
 bloggy proposals generate 2 | list 2 | apply <id>
@@ -104,7 +104,8 @@ repo Pages settings).
 ## Hermes integration
 
 The `hermes-plugin/` folder is a portable Agent Plugins v1 package that exposes Bloggy over MCP:
-`plugin.json`, `mcp.json` (`bloggy mcp`), and `skills/bloggy/SKILL.md`. Agentic and manual setup
+`plugin.json`, `mcp.json` (`bloggy mcp`), `skills/bloggy/SKILL.md` and the WordPress publishing
+skill `skills/wordpress/SKILL.md` (also mirrored in `.claude/skills/wordpress/`). Agentic and manual setup
 steps are in [docs/hermes.html](docs/hermes.html). Hermes drives the same local daemon as the web
 UI, so approvals and edits appear live in both.
 

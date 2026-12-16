@@ -9,6 +9,7 @@ from typing import Any
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 
+from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import ArticleDraft
 from bloggy.agents.settings import anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
@@ -125,6 +126,6 @@ def run_drafter(
     try:
         result = agent.run_sync(_user_prompt(topic, brief, sources, previous, seo_notes))
     except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
-        raise DraftError(f"Drafter failed: {exc}") from exc
+        raise DraftError(f"Drafter failed: {clean_provider_error(exc)}") from exc
 
     return result.output, usage_to_dict(result.usage)

@@ -63,7 +63,7 @@ class FakeTTS:
 
 
 class FakeWordPress:
-    def publish(self, title: str, content: str, status: str = "draft") -> dict:
+    def publish(self, title: str, content: str, status: str = "draft", **kwargs) -> dict:
         return {"id": 7, "link": "https://site.example/post-7", "status": status}
 
     def fetch_metrics(self, post_id: int) -> dict:

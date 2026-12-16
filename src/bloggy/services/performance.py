@@ -188,6 +188,10 @@ class PerformanceService:
             title = article.title
             content = display_markdown(article.markdown)
             article_id = article.id
+            excerpt = article.summary or None
+            tags = list(article.tags or [])
+            category = article.category or None
+            focus_keyword = tags[0] if tags else (category or "")
 
         if target == "manual":
             if not url:
@@ -215,7 +219,15 @@ class PerformanceService:
         try:
             client = self.wordpress_factory(self.config)
             wp_status = "publish" if mode == "publish" else "draft"
-            result = client.publish(title, content, status=wp_status)
+            result = client.publish(
+                title,
+                content,
+                status=wp_status,
+                excerpt=excerpt,
+                tags=tags,
+                category=category,
+                seo={"description": excerpt or "", "focus_keyword": focus_keyword},
+            )
         except (WordPressError, InvalidState, Exception) as exc:  # noqa: BLE001
             with session_scope() as session:
                 pub = PublicationRepository(session, self.tenant_id).create(

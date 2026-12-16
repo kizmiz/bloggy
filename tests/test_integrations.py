@@ -244,8 +244,9 @@ class FakeWordPress:
         self.metrics = metrics
         self.published: list[tuple[str, str, str]] = []
 
-    def publish(self, title: str, content: str, status: str = "draft") -> dict:
+    def publish(self, title: str, content: str, status: str = "draft", **kwargs) -> dict:
         self.published.append((title, content, status))
+        self.last_kwargs = kwargs
         return {"id": 42, "link": "https://site.example/post-42", "status": status}
 
     def fetch_metrics(self, post_id: int) -> dict | None:
@@ -285,6 +286,8 @@ def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
     assert publication["status"] == "published"
     assert publication["wp_post_id"] == 42
     assert wp.published[0][2] == "publish"
+    assert wp.last_kwargs["excerpt"]
+    assert wp.last_kwargs["seo"]["focus_keyword"]
     assert research.get_run(run_id)["article"]["status"] == "published"
 
     refreshed = service.refresh_metrics(run_id)
@@ -325,16 +328,42 @@ def test_manual_publish_and_dismiss_proposal(db: str) -> None:
     assert dismissed["status"] == "dismissed"
 
 
-def test_wordpress_client_publish_and_stats() -> None:
+def test_wordpress_client_publish_with_seo_tags_and_stats() -> None:
+    captured: dict = {}
+
     def handler(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/stats/42"):
             return httpx.Response(200, json={"views": 10})
+        if request.method == "GET" and request.url.path.endswith("/tags"):
+            return httpx.Response(
+                200, json=[{"id": 7, "name": "prompt caching", "slug": "prompt-caching"}]
+            )
+        if request.method == "POST" and request.url.path.endswith("/tags"):
+            return httpx.Response(200, json={"id": 8, "name": "cost"})
+        if request.method == "GET" and request.url.path.endswith("/categories"):
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and request.url.path.endswith("/categories"):
+            return httpx.Response(200, json={"id": 9, "name": "Agents"})
+        captured["payload"] = json.loads(request.content)
         return httpx.Response(200, json={"id": 42, "link": "https://site/p", "status": "draft"})
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
     wp = WordPressClient("https://site", "user", "pass", client=client)
-    result = wp.publish("Title", "Body")
+    result = wp.publish(
+        "Title",
+        "Body",
+        excerpt="Meta description",
+        tags=["prompt caching", "cost"],
+        category="Agents",
+        seo={"description": "Meta description", "focus_keyword": "prompt caching"},
+    )
     assert result["id"] == 42
+    payload = captured["payload"]
+    assert payload["excerpt"] == "Meta description"
+    assert payload["tags"] == [7, 8]
+    assert payload["categories"] == [9]
+    assert payload["meta"]["_yoast_wpseo_metadesc"] == "Meta description"
+    assert payload["meta"]["_yoast_wpseo_focuskw"] == "prompt caching"
     assert wp.fetch_metrics(42) == {"views": 10}
 
 
