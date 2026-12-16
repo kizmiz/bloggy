@@ -39,10 +39,6 @@ class EventHub:
         events = await run_in_threadpool(self._fetch, after, tenant)
         for event in events:
             self._offer(queue, event)
-        if events:
-            self._last_ids[tenant] = max(
-                self._last_ids.get(tenant, 0), int(events[-1]["id"])
-            )
         return queue
 
     def unsubscribe(self, tenant: str, queue: asyncio.Queue) -> None:

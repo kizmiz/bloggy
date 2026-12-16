@@ -83,7 +83,21 @@ async def test_event_hub_fans_out_with_one_poll() -> None:
     assert (await wait_for_two(first))["type"] == "ping"
     assert (await wait_for_two(second))["type"] == "ping"
     # Catch-up fetches per subscriber, then one shared poller for both queues.
-    polls = [call for call in calls if call[0] == 1]
-    assert len(polls) >= 1
+    assert len(calls) >= 3
+    assert any(call[0] == 0 for call in calls)
     hub.unsubscribe("local", first)
     hub.unsubscribe("local", second)
+
+
+@pytest.mark.asyncio
+async def test_event_hub_subscribe_does_not_advance_shared_cursor() -> None:
+    from bloggy.api.events import EventHub
+
+    def fetch(after: int, tenant: str) -> list[dict]:
+        return [{"id": 5, "type": "ping"}] if after < 5 else []
+
+    hub = EventHub(fetch, poll_interval=0.05)
+    queue = await hub.subscribe("local", 0)
+    assert (await queue.get())["id"] == 5
+    assert hub._last_ids["local"] == 0
+    hub.unsubscribe("local", queue)

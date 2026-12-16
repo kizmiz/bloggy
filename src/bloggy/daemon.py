@@ -42,6 +42,7 @@ def serve(host: str | None = None, port: int | None = None, log_level: str = "in
         return 0
 
     write_runtime(Runtime(host=host, port=port, pid=os.getpid()))
+    os.environ["BLOGGY_BOUND_HOST"] = host
     try:
         uvicorn.run(
             "bloggy.api.app:create_app",

@@ -113,10 +113,26 @@ class VideoService:
 
     def cancel(self, run_id: int) -> dict:
         with session_scope() as session:
-            active = VideoRepository(session, self.tenant_id).active_for_run(run_id)
+            repo = VideoRepository(session, self.tenant_id)
+            active = repo.active_for_run(run_id)
             if active is None:
                 raise InvalidState("No video is rendering for this run.")
             video_id = active.id
+            if active.status == "queued":
+                repo.update(active, status="cancelled", error="Render cancelled.")
+                job_repo = JobRepository(session, self.tenant_id)
+                for job in job_repo.list():
+                    if (
+                        (job.payload or {}).get("video_id") == video_id
+                        and job.status in ("queued", "running")
+                    ):
+                        job_repo.update(job, status="cancelled")
+                EventRepository(session, self.tenant_id).append(
+                    "video.cancelled",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"video_id": video_id},
+                )
         with self._lock:
             event = self._cancel_events.setdefault(video_id, threading.Event())
             event.set()
@@ -186,6 +202,27 @@ class VideoService:
 
     def _render(self, video_id: int, job_id: int) -> None:
         cancel_event = self._cancel_events.setdefault(video_id, threading.Event())
+        if cancel_event.is_set():
+            with session_scope() as session:
+                video = VideoRepository(session, self.tenant_id).get(video_id)
+                if video is not None and video.status != "cancelled":
+                    VideoRepository(session, self.tenant_id).update(
+                        video, status="cancelled", error="Render cancelled."
+                    )
+                    job = JobRepository(session, self.tenant_id).get(job_id)
+                    if job is not None:
+                        JobRepository(session, self.tenant_id).update(
+                            job, status="cancelled"
+                        )
+                    EventRepository(session, self.tenant_id).append(
+                        "video.cancelled",
+                        entity="run",
+                        entity_id=str(video.run_id),
+                        payload={"video_id": video_id},
+                    )
+            with self._lock:
+                self._cancel_events.pop(video_id, None)
+            return
         with session_scope() as session:
             video = VideoRepository(session, self.tenant_id).get(video_id)
             if video is None:

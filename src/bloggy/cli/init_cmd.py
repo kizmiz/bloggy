@@ -457,7 +457,7 @@ def run_init(
     typer.echo(f"  video      {'ready' if render_ok else render_detail}")
     if not render_ok:
         typer.echo(
-            "             Run `bloggy video setup` and install ffmpeg to enable Manim videos."
+            "             Run `bloggy video-setup` and install ffmpeg to enable Manim videos."
         )
 
     if no_start:

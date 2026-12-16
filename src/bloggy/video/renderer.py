@@ -136,7 +136,7 @@ def _latex_bin_dir() -> Path | None:
 def render_available() -> tuple[bool, str]:
     python = resolve_render_python()
     if python is None:
-        return False, "missing (run `bloggy video setup`)"
+        return False, "missing (run `bloggy video-setup`)"
     ffmpeg = shutil.which("ffmpeg")
     if ffmpeg is None:
         return False, "manim found, ffmpeg missing (brew install ffmpeg)"
@@ -270,7 +270,7 @@ class ManimRenderer:
         python = resolve_render_python()
         if python is None:
             raise RenderError(
-                "Manim is not installed. Run `bloggy video setup` to create the render environment."
+                "Manim is not installed. Run `bloggy video-setup` to create the render environment."
             )
         width, height, fps = quality_dimensions(quality, config_quality)
         render_work_dir().mkdir(parents=True, exist_ok=True)

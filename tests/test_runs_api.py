@@ -318,3 +318,15 @@ def test_upload_rejects_dotdot_filename(run_client: TestClient, auth: dict[str, 
     )
     assert response.status_code == 201
     assert response.json()["filename"] == "upload"
+
+
+def test_host_and_origin_headers_are_validated(app_client: TestClient) -> None:
+    bad_host = app_client.get("/api/v1/profile", headers={"Host": "evil.example:7373"})
+    assert bad_host.status_code == 400
+    bad_origin = app_client.get(
+        "/api/v1/profile",
+        headers={"Host": "127.0.0.1:7373", "Origin": "https://evil.example"},
+    )
+    assert bad_origin.status_code == 403
+    ok = app_client.get("/health", headers={"Host": "127.0.0.1:7373"})
+    assert ok.status_code == 200

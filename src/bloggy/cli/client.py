@@ -87,6 +87,10 @@ def ensure_daemon(start_timeout: float = 20.0) -> None:
         if health() is not None:
             return
         if process.poll() is not None:
+            if process.returncode == 0:
+                # Another client won the daemon lock and is starting it; keep waiting.
+                time.sleep(0.25)
+                continue
             tail = ""
             try:
                 tail = log_path().read_text()[-1200:]

@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import os
+from urllib.parse import urlparse
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
 from bloggy.api.routes import API_VERSION, router
@@ -129,6 +130,34 @@ def create_app() -> FastAPI:
         },
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
+
+    allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
+    for host_value in (config.host, os.environ.get("BLOGGY_BOUND_HOST")):
+        if host_value and host_value not in ("0.0.0.0", "::"):
+            allowed_hosts.add(host_value.lower())
+
+    def _host_name(value: str) -> str:
+        host = (value or "").strip().lower()
+        if host.startswith("["):
+            end = host.find("]")
+            return host[1:end] if end != -1 else host
+        return host.split(":", 1)[0]
+
+    @app.middleware("http")
+    async def _check_host_origin(request: Request, call_next):  # type: ignore[no-untyped-def]
+        if _host_name(request.headers.get("host", "")) not in allowed_hosts:
+            return JSONResponse(
+                status_code=400, content={"detail": "Invalid Host header"}
+            )
+        origin = request.headers.get("origin")
+        if origin and origin != "null":
+            origin_host = (urlparse(origin).hostname or "").lower()
+            if origin_host not in allowed_hosts:
+                return JSONResponse(
+                    status_code=403, content={"detail": "Invalid Origin header"}
+                )
+        return await call_next(request)
+
     setup_telemetry()
     service = ResearchService()
     app.state.research_service = service
