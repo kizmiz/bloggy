@@ -687,18 +687,29 @@ def test_fetch_text_streams_with_limits(monkeypatch) -> None:
             (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
         ],
     )
+    from contextlib import contextmanager
+
+    def stream_for(response):
+        @contextmanager
+        def fake_stream(url, *, headers, timeout):
+            yield response
+
+        return fake_stream
+
     monkeypatch.setattr(
-        fetch_module.httpx,
-        "stream",
-        lambda *args, **kwargs: FakeResponse("application/pdf", [b"%PDF"]),
+        fetch_module,
+        "_guarded_stream",
+        stream_for(FakeResponse("application/pdf", [b"%PDF"])),
     )
     assert fetch_module.fetch_text("https://example.com/a.pdf") == ""
 
     monkeypatch.setattr(
-        fetch_module.httpx,
-        "stream",
-        lambda *args, **kwargs: FakeResponse(
-            "text/html; charset=utf-8", [b"<html><body><p>Hello</p></body></html>"]
+        fetch_module,
+        "_guarded_stream",
+        stream_for(
+            FakeResponse(
+                "text/html; charset=utf-8", [b"<html><body><p>Hello</p></body></html>"]
+            )
         ),
     )
     assert "Hello" in fetch_module.fetch_text("https://example.com")

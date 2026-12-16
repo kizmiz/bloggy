@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from anthropic import AsyncAnthropic
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
@@ -63,8 +64,9 @@ def run_refiner(
         blocks.append("Known categories and tags:\n" + json.dumps(known_scopes, indent=2))
     blocks.append("Propose the fragment changes now.")
     prompt = "\n\n".join(blocks)
+    client = AsyncAnthropic(api_key=key, max_retries=0)
     agent = Agent(
-        model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
+        model=AnthropicModel(config.model, provider=AnthropicProvider(anthropic_client=client)),
         output_type=RefinementProposal,
         system_prompt=REFINER_CORE,
         name="refiner",
