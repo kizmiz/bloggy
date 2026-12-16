@@ -63,16 +63,22 @@ class WordPressClient:
             raise WordPressError("WordPress site URL is empty.")
         self.auth = httpx.BasicAuth(username, app_password)
         self.timeout = timeout
-        self._client = client
+        self._owned_client = client is None
+        self._client = client or httpx.Client(auth=self.auth, timeout=timeout)
+
+    def close(self) -> None:
+        if self._owned_client:
+            self._client.close()
+
+    def __enter__(self) -> WordPressClient:
+        return self
+
+    def __exit__(self, *exc_info) -> None:
+        self.close()
 
     def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         url = f"{self.base_url}{path}"
-        if self._client is not None:
-            response = self._client.request(method, url, auth=self.auth, **kwargs)
-        else:
-            response = httpx.request(
-                method, url, auth=self.auth, timeout=self.timeout, **kwargs
-            )
+        response = self._client.request(method, url, auth=self.auth, **kwargs)
         if response.status_code >= 400:
             raise WordPressError(_wordpress_error_message(response))
         return response

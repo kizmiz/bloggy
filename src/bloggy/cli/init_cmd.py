@@ -219,6 +219,7 @@ def run_init(
                         f"{env_name} in {source} was rejected. Update it or pass --api-key."
                     )
                     raise typer.Exit(code=2)
+                _store_key(dotenv_key)
             elif interactive:
                 for _ in range(3):
                     entered = typer.prompt(

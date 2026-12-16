@@ -297,3 +297,76 @@ def test_prompt_scopes_are_case_insensitive(db: str) -> None:
     )
     fragments = store.active_for("drafter", category="machine learning")
     assert fragments and fragments[0]["scope_type"] == "category"
+
+
+def test_republish_after_site_reconnect_creates_new_post(db: str) -> None:
+    research = _service()
+    run = research.create_run("topic", direct_draft=True)
+    research.execute(run["id"])
+    wp = RecordingWordPress()
+    config = _config()
+    config.wordpress_url = "https://site.example"
+    service = PerformanceService(config=config, wordpress_factory=lambda cfg: wp)
+    service.publish(run["id"], target="wordpress", mode="publish")
+    service.config.wordpress_url = "https://newsite.example"
+    service.publish(run["id"], target="wordpress", mode="publish")
+    assert wp.created == 2
+    assert wp.updated == []
+
+
+def test_researcher_fragments_are_forced_global(db: str) -> None:
+    from bloggy.agents.schemas import FragmentOperation, RefinementProposal
+    from bloggy.services.prompts import PromptStore
+
+    store = PromptStore()
+    store.apply(
+        RefinementProposal(
+            message="scope",
+            operations=[
+                FragmentOperation(
+                    op="add",
+                    scope_type="tag",
+                    scope_value="llm",
+                    agent_role="researcher",
+                    text="Prefer primary sources.",
+                    rationale="test",
+                )
+            ],
+        ),
+        [1],
+    )
+    fragments = store.active_for("researcher")
+    assert fragments and fragments[0]["scope_type"] == "global"
+
+
+def test_dismiss_applied_proposal_is_rejected(db: str) -> None:
+    research = _service()
+    run = research.create_run("topic", direct_draft=True)
+    research.execute(run["id"])
+    service = PerformanceService(config=_config(), managing_editor=_fake_managing_editor_for_test())
+    proposal = service.generate_proposals(run["id"])["proposals"][0]
+    service.apply_proposal(proposal["id"])
+    with pytest.raises(InvalidState):
+        service.dismiss_proposal(proposal["id"])
+
+
+def _fake_managing_editor_for_test():
+    from bloggy.agents.schemas import EditProposalBatch, EditProposalItem
+
+    def advisor(**kwargs):
+        return (
+            EditProposalBatch(
+                summary="",
+                proposals=[
+                    EditProposalItem(
+                        headline="Edit",
+                        rationale="why",
+                        evidence="data",
+                        proposed_markdown="## New\n\nBody",
+                    )
+                ],
+            ),
+            {},
+        )
+
+    return advisor

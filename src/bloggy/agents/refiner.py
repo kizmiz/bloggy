@@ -26,6 +26,7 @@ Rules:
 - Prefer revising an existing fragment over adding a new one.
 - Each fragment is one idea, written as an instruction to an agent (researcher, drafter or seo).
 - Scope a lesson to global, category or tag when the evidence supports it; default to global.
+- Researcher fragments must always be global; category/tag scope only helps drafter and seo.
 - Cite the feedback ids that justify each operation in the rationale.
 - Retire a fragment only when the feedback clearly contradicts it.
 - If the feedback does not justify a change, return no operations.

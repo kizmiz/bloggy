@@ -118,8 +118,10 @@ class PromptStore:
                 if operation.op == "add" and operation.text.strip():
                     scope_type = (operation.scope_type or "global").strip().lower()
                     scope_value = (operation.scope_value or "").strip()
-                    if scope_type not in ("global", "category", "tag") or (
-                        scope_type != "global" and not scope_value
+                    if (
+                        operation.agent_role == "researcher"
+                        or scope_type not in ("global", "category", "tag")
+                        or (scope_type != "global" and not scope_value)
                     ):
                         scope_type, scope_value = "global", ""
                     repo.create_fragment(

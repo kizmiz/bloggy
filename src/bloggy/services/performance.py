@@ -7,6 +7,7 @@ import shutil
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 from bloggy.agents.managing_editor import ManagingEditorError, run_managing_editor
 from bloggy.agents.schemas import EditProposalBatch
@@ -35,6 +36,13 @@ from bloggy.services.export import display_markdown, embed_storyboard, markdown_
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
 log = logging.getLogger("bloggy.performance")
+
+
+def _site_host(url: str | None) -> str:
+    if not url:
+        return ""
+    host = (urlparse(url).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
 
 
 class PerformanceService:
@@ -144,7 +152,8 @@ class PerformanceService:
         if not url or not username or not app_password:
             raise ValueError("url, username and app password are required for REST mode.")
         if validate:
-            WordPressClient(url, username, app_password).me()
+            with WordPressClient(url, username, app_password) as client:
+                client.me()
         config.wordpress_mode = "rest"
         config.wordpress_url = url
         config.wordpress_username = username
@@ -236,6 +245,14 @@ class PerformanceService:
             )
             existing_post_id = existing.wp_post_id if existing is not None else None
             existing_status = existing.status if existing is not None else None
+            existing_url = existing.url if existing is not None else None
+        config_now = load_config() if self._config_is_default else self.config
+        configured_host = _site_host(normalize_wordpress_url(config_now.wordpress_url or ""))
+        if existing_post_id and existing_url and configured_host:
+            if _site_host(existing_url) != configured_host:
+                existing_post_id = None
+                existing_status = None
+        client = None
         try:
             client = self._wordpress_client()
             wp_status = "publish" if mode == "publish" else "draft"
@@ -281,6 +298,10 @@ class PerformanceService:
                     payload={"error": str(exc)[:500]},
                 )
                 return publication_to_dict(pub)
+        finally:
+            close = getattr(client, "close", None)
+            if close is not None:
+                close()
 
         with session_scope() as session:
             pub = PublicationRepository(session, self.tenant_id).create(
@@ -380,8 +401,20 @@ class PerformanceService:
                     "No WordPress post is linked to this run; record metrics manually."
                 )
             post_id = publication.wp_post_id
+            publication_url = publication.url
+        config_now = load_config() if self._config_is_default else self.config
+        configured_host = _site_host(normalize_wordpress_url(config_now.wordpress_url or ""))
+        if publication_url and configured_host and _site_host(publication_url) != configured_host:
+            raise InvalidState(
+                "The linked WordPress post belongs to a different site; publish again first."
+            )
         client = self._wordpress_client()
-        stats = client.fetch_metrics(post_id)
+        try:
+            stats = client.fetch_metrics(post_id)
+        finally:
+            close = getattr(client, "close", None)
+            if close is not None:
+                close()
         if not stats:
             raise InvalidState(
                 "WordPress analytics are not available on this site; record metrics manually."
@@ -551,6 +584,8 @@ class PerformanceService:
             proposal = repo.get(proposal_id)
             if proposal is None:
                 raise NotFound(f"Proposal {proposal_id} not found")
+            if proposal.status != "proposed":
+                raise InvalidState(f"Proposal {proposal_id} is already {proposal.status}.")
             repo.update(proposal, status="dismissed")
             return proposal_to_dict(proposal)
 

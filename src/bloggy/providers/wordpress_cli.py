@@ -56,6 +56,8 @@ class WordPressCliClient:
             raise WordPressError(f"WP-CLI failed: {exc}") from exc
         if result.returncode != 0:
             detail = (result.stderr or result.stdout or "").strip()[:500]
+            if "Invalid post ID" in detail or "Could not find" in detail:
+                raise WordPressError(f"WordPress 404: {detail}")
             raise WordPressError(f"WP-CLI exited {result.returncode}: {detail}")
         return result.stdout.strip()
 

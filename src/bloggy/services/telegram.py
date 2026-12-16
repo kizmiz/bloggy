@@ -89,6 +89,7 @@ class TelegramService:
         self._injected_transport = transport is not None
         self.base_url = base_url.rstrip("/")
         self._worker: threading.Thread | None = None
+        self._worker_lock = threading.Lock()
         self._stop = threading.Event()
 
     # ---- pairing / status ----------------------------------------------
@@ -404,36 +405,55 @@ class TelegramService:
             return False
         if self._injected_transport:
             return False
-        if self.transport is None:
+        with self._worker_lock:
             token = get_key("telegram")
             if not token:
                 return False
+            current_token = getattr(self.transport, "token", None)
+            if (
+                self._worker is not None
+                and self._worker.is_alive()
+                and current_token == token
+            ):
+                return True
+            if self._worker is not None and self._worker.is_alive():
+                self._stop.set()
+                self._worker.join(timeout=2)
             self.transport = TelegramTransport(token)
-        if self._worker is not None and self._worker.is_alive():
+            stop_event = threading.Event()
+            self._stop = stop_event
+            self._worker = threading.Thread(
+                target=self._run_worker, args=(stop_event,), daemon=True
+            )
+            self._worker.start()
             return True
-        self._stop.clear()
-        self._worker = threading.Thread(target=self._run_worker, daemon=True)
-        self._worker.start()
-        return True
 
     def stop_worker(self) -> None:
         self._stop.set()
 
-    def _run_worker(self) -> None:
+    def _run_worker(self, stop_event: threading.Event | None = None) -> None:
+        stop = stop_event or self._stop
         offset = 0
         with session_scope() as session:
             last_event = EventRepository(session, self.tenant_id).latest_id()
         last_event_poll = time.monotonic()
-        while not self._stop.is_set():
+        while not stop.is_set():
             try:
                 updates = self.transport.get_updates(offset, timeout=10)
                 for update in updates:
                     offset = max(offset, int(update.get("update_id", 0)) + 1)
                     self.handle_update(update)
-            except Exception:  # noqa: BLE001 - network hiccups must not kill the worker
-                log.exception("Telegram poll failed")
-                time.sleep(2)
-            if time.monotonic() - last_event_poll >= 2:
+            except Exception as exc:  # noqa: BLE001 - network hiccups must not kill the worker
+                message = str(exc)
+                if "Telegram 401" in message:
+                    log.warning("Telegram token rejected; stopping bot worker")
+                    break
+                if "Telegram 409" in message:
+                    log.warning("Telegram conflict (another poller); backing off")
+                    time.sleep(10)
+                log.warning("Telegram poll failed: %s", message[:200])
+                time.sleep(5)
+            if not stop.is_set() and time.monotonic() - last_event_poll >= 2:
                 last_event_poll = time.monotonic()
                 try:
                     with session_scope() as session:
