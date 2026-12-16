@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import time
 from html.parser import HTMLParser
 
 import httpx
@@ -37,24 +38,45 @@ class _TextExtractor(HTMLParser):
         return raw.strip()
 
 
-def fetch_text(url: str, *, timeout: float = 12.0, max_chars: int = 6000) -> str:
+def fetch_text(
+    url: str,
+    *,
+    timeout: float = 12.0,
+    max_chars: int = 6000,
+    max_bytes: int = 1_500_000,
+) -> str:
+    deadline = time.monotonic() + timeout
     try:
-        response = httpx.get(
+        with httpx.stream(
+            "GET",
             url,
             headers={"User-Agent": USER_AGENT},
             follow_redirects=True,
             timeout=timeout,
-        )
-        response.raise_for_status()
+        ) as response:
+            response.raise_for_status()
+            content_type = response.headers.get("content-type", "").lower()
+            is_plain = "text/plain" in content_type
+            is_markup = "html" in content_type or "xml" in content_type
+            if not is_plain and not is_markup:
+                return ""
+            chunks: list[bytes] = []
+            total = 0
+            for chunk in response.iter_bytes():
+                if time.monotonic() > deadline:
+                    raise RuntimeError(f"Could not fetch {url}: deadline exceeded")
+                chunks.append(chunk)
+                total += len(chunk)
+                if total >= max_bytes:
+                    break
+            raw = b"".join(chunks)[:max_bytes]
+            encoding = response.encoding or "utf-8"
+            text = raw.decode(encoding, errors="replace")
     except httpx.HTTPError as exc:
         raise RuntimeError(f"Could not fetch {url}: {exc}") from exc
 
-    content_type = response.headers.get("content-type", "")
-    if "text/plain" in content_type:
-        return response.text[:max_chars]
-    if "html" not in content_type and "xml" not in content_type:
-        return ""
-
+    if is_plain:
+        return text[:max_chars]
     parser = _TextExtractor()
-    parser.feed(response.text)
+    parser.feed(text)
     return parser.text()[:max_chars]

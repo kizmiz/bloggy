@@ -230,14 +230,16 @@ class PerformanceService:
                     RunRepository(session, self.tenant_id).update(
                         run, status="article_accepted", verdict="accept"
                     )
-                self._record_published_feedback(session, run_id, "manual publish", url or "")
+                newly_published = self._record_published_feedback(
+                    session, run_id, "manual publish", url or ""
+                )
                 EventRepository(session, self.tenant_id).append(
                     "article.published",
                     entity="run",
                     entity_id=str(run_id),
                     payload={"target": "manual", "url": url},
                 )
-                return publication_to_dict(pub)
+                return {**publication_to_dict(pub), "newly_published": newly_published}
 
         with session_scope() as session:
             existing = PublicationRepository(session, self.tenant_id).latest_wordpress_for_run(
@@ -326,9 +328,11 @@ class PerformanceService:
                     RunRepository(session, self.tenant_id).update(
                         run, status="article_accepted", verdict="accept"
                     )
-                self._record_published_feedback(
+                newly_published = self._record_published_feedback(
                     session, run_id, "wordpress publish", result.get("link") or ""
                 )
+            else:
+                newly_published = False
             EventRepository(session, self.tenant_id).append(
                 "article.published",
                 entity="run",
@@ -340,14 +344,14 @@ class PerformanceService:
                     "url": result.get("link"),
                 },
             )
-            return publication_to_dict(pub)
+            return {**publication_to_dict(pub), "newly_published": newly_published}
 
     def _record_published_feedback(
         self, session, run_id: int, reason: str, comment: str
-    ) -> None:
+    ) -> bool:
         existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
         if any(row.verdict == "published" for row in existing):
-            return
+            return False
         FeedbackRepository(session, self.tenant_id).create(
             run_id,
             target_type="article",
@@ -356,6 +360,7 @@ class PerformanceService:
             reasons=[reason],
             comment=comment,
         )
+        return True
 
     # ---- performance metrics -------------------------------------------
 

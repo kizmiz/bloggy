@@ -617,3 +617,75 @@ def test_search_enrich_limits_pages_and_ignores_fetch_errors(monkeypatch) -> Non
     assert seen == ["https://a"]
     assert enriched[0].content is None
     assert enriched[1].content is None
+
+
+def test_accept_notes_reach_drafter_brief(db: str) -> None:
+    captured: dict = {}
+    service = _service(drafter=fake_drafter_factory(captured))
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    service.decide_research(
+        run["id"],
+        "accept",
+        reasons=["Lead with benchmarks"],
+        comment="Show the numbers first.",
+    )
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        if service.get_run(run["id"])["status"] == "article_ready":
+            break
+        time.sleep(0.05)
+    assert service.get_run(run["id"])["status"] == "article_ready"
+    notes = captured["brief"]["editor_notes"]
+    assert notes["reasons"] == "Lead with benchmarks"
+    assert notes["comment"] == "Show the numbers first."
+
+
+def test_republish_flags_only_first_published(db: str) -> None:
+    research = _service()
+    run = research.create_run("topic", direct_draft=True)
+    research.execute(run["id"])
+    wp = RecordingWordPress()
+    service = PerformanceService(config=_config(), wordpress_factory=lambda cfg: wp)
+    first = service.publish(run["id"], target="wordpress", mode="publish")
+    second = service.publish(run["id"], target="wordpress", mode="publish")
+    assert first["newly_published"] is True
+    assert second["newly_published"] is False
+
+
+def test_fetch_text_streams_with_limits(monkeypatch) -> None:
+    import bloggy.providers.fetch as fetch_module
+
+    class FakeResponse:
+        def __init__(self, content_type: str, chunks: list[bytes]) -> None:
+            self.headers = {"content-type": content_type}
+            self._chunks = chunks
+            self.encoding = "utf-8"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def raise_for_status(self):
+            return None
+
+        def iter_bytes(self):
+            yield from self._chunks
+
+    monkeypatch.setattr(
+        fetch_module.httpx,
+        "stream",
+        lambda *args, **kwargs: FakeResponse("application/pdf", [b"%PDF"]),
+    )
+    assert fetch_module.fetch_text("https://example.com/a.pdf") == ""
+
+    monkeypatch.setattr(
+        fetch_module.httpx,
+        "stream",
+        lambda *args, **kwargs: FakeResponse(
+            "text/html; charset=utf-8", [b"<html><body><p>Hello</p></body></html>"]
+        ),
+    )
+    assert "Hello" in fetch_module.fetch_text("https://example.com")

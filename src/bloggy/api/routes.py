@@ -874,7 +874,7 @@ def publish_run(
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
-    if result.get("status") == "published":
+    if result.get("newly_published"):
         research.refine_async(run_id, "published")
     return result
 

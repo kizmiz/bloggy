@@ -730,6 +730,11 @@ class ResearchService:
             if brief is None:
                 raise InvalidState(f"Run {run_id} has no research brief")
             brief_dict = brief_to_dict(brief)
+            if run.verdict_reason or run.verdict_comment:
+                brief_dict["editor_notes"] = {
+                    "reasons": run.verdict_reason or "",
+                    "comment": run.verdict_comment or "",
+                }
             scopes_locked = bool(brief.scopes_locked)
             sources = [
                 source_to_dict(source)
@@ -741,6 +746,7 @@ class ResearchService:
             known_scopes = self._known_scopes(session)
 
         try:
+            self._wait_for_refines(30)
             system_text, fragment_ids = self.prompts.assemble(
                 drafter_system_prompt(profile_dict),
                 "drafter",
