@@ -152,3 +152,27 @@ def test_migration_rejects_non_postgres_target() -> None:
 
     with pytest.raises(migration.MigrationError):
         migration.normalize_postgres_url("mysql://x/y")
+
+
+def test_rollback_refuses_when_local_database_removed(
+    db: str, home: Path, tmp_path, monkeypatch
+) -> None:
+    from bloggy.core import migration
+    from bloggy.core.config import database_path
+
+    target_url = f"sqlite+pysqlite:///{tmp_path / 'target.db'}"
+    monkeypatch.setattr(migration, "normalize_postgres_url", lambda url: target_url)
+    monkeypatch.setattr(
+        migration,
+        "_require_engine",
+        lambda url, *, target=False: create_engine(url, future=True),
+    )
+    migration.run_migration(
+        "postgresql://host/db",
+        "s3://bucket",
+        s3_client=FakeS3(),
+        stop_running_daemon=False,
+    )
+    database_path().unlink()
+    with pytest.raises(migration.MigrationError, match="removed"):
+        migration.rollback_migration()

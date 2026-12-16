@@ -1160,3 +1160,64 @@ def test_reject_research_after_direct_draft_keeps_draft(db: str) -> None:
     assert detail["verdict_reason"] == "Brief is thin"
     with pytest.raises(InvalidState):
         service.decide_research(run["id"], "accept")
+
+
+def test_asset_response_streams_s3_location(monkeypatch) -> None:
+    import io
+
+    from bloggy.api import routes
+    from bloggy.core.assets import S3AssetStore
+
+    class Body(io.BytesIO):
+        pass
+
+    class FakeS3:
+        def get_object(self, Bucket, Key):  # noqa: N803
+            assert (Bucket, Key) == ("bucket", "prefix/audio/a.mp3")
+            return {"Body": Body(b"mp3-bytes")}
+
+    store = S3AssetStore("bucket", prefix="prefix", client=FakeS3())
+    monkeypatch.setattr(routes, "get_asset_store", lambda: store)
+    response = routes._asset_response(
+        "s3://bucket/prefix/audio/a.mp3", "audio/mpeg"
+    )
+
+    async def collect() -> bytes:
+        parts = []
+        async for chunk in response.body_iterator:
+            parts.append(chunk)
+        return b"".join(parts)
+
+    import asyncio
+
+    assert asyncio.run(collect()) == b"mp3-bytes"
+
+
+def test_asset_response_supports_s3_range(monkeypatch) -> None:
+    import io
+
+    from bloggy.api import routes
+    from bloggy.core.assets import S3AssetStore
+
+    class FakeS3:
+        def get_object(self, Bucket, Key, Range=None):  # noqa: N803
+            assert (Bucket, Key) == ("bucket", "prefix/v.mp4")
+            assert Range == "bytes=0-3"
+            return {
+                "Body": io.BytesIO(b"mp4!"),
+                "ContentRange": "bytes 0-3/10",
+                "ContentLength": 4,
+            }
+
+    store = S3AssetStore("bucket", prefix="prefix", client=FakeS3())
+    monkeypatch.setattr(routes, "get_asset_store", lambda: store)
+
+    class FakeRequest:
+        headers = {"range": "bytes=0-3"}
+
+    response = routes._asset_response(
+        "s3://bucket/prefix/v.mp4", "video/mp4", request=FakeRequest()
+    )
+    assert response.status_code == 206
+    assert response.headers["content-range"] == "bytes 0-3/10"
+    assert response.headers["accept-ranges"] == "bytes"

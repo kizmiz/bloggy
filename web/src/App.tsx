@@ -2419,7 +2419,6 @@ export default function App() {
                       </>
                     ) : null}
 
-                    {!detail.article || showResearchTab ? (
                     <section className="border-t border-[var(--rule)] pt-6">
                       <h2 className="text-sm text-[var(--muted)]">Sources</h2>
                       <ul className="mt-3 space-y-4">
@@ -2467,7 +2466,6 @@ export default function App() {
                         ))}
                       </ul>
                     </section>
-                    ) : null}
 
                     {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">

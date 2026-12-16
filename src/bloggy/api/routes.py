@@ -25,7 +25,7 @@ from bloggy.api.deps import (
     require_auth,
 )
 from bloggy.core.assets import get_asset_store
-from bloggy.core.config import load_config
+from bloggy.core.config import ensure_home, load_config
 from bloggy.core.db import get_engine, session_scope
 from bloggy.core.repositories import (
     EventRepository,
@@ -248,6 +248,78 @@ def ping(
     return event_to_dict(event)
 
 
+def _asset_response(
+    location: str,
+    media_type: str,
+    *,
+    filename: str | None = None,
+    disposition: str = "inline",
+    headers: dict[str, str] | None = None,
+    request: Request | None = None,
+) -> Response:
+    """Serve a local file or stream an S3 asset through the configured store."""
+    from urllib.parse import quote, urlparse
+
+    response_headers = dict(headers or {})
+    if location.startswith("s3://"):
+        store = get_asset_store()
+        parsed = urlparse(location)
+        key = parsed.path.lstrip("/")
+        prefix = getattr(store, "prefix", "")
+        if prefix and key.startswith(prefix + "/"):
+            key = key[len(prefix) + 1 :]
+        range_header = request.headers.get("range") if request is not None else None
+        status_code = 200
+        if range_header:
+            s3 = store._s3()
+            remote = s3.get_object(
+                Bucket=store.bucket, Key=store._key(key), Range=range_header
+            )
+            body = remote["Body"]
+            status_code = 206
+            response_headers["Accept-Ranges"] = "bytes"
+            content_range = remote.get("ContentRange") or remote.get("Content-Range")
+            if content_range:
+                response_headers["Content-Range"] = str(content_range)
+            if remote.get("ContentLength") is not None:
+                response_headers["Content-Length"] = str(remote["ContentLength"])
+        else:
+            body = store.open(key)
+            response_headers["Accept-Ranges"] = "bytes"
+
+        def chunks():
+            try:
+                while True:
+                    chunk = body.read(64 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+            finally:
+                close = getattr(body, "close", None)
+                if close:
+                    close()
+
+        if filename:
+            response_headers["Content-Disposition"] = (
+                f'{disposition}; filename="{quote(filename)}"'
+            )
+        return StreamingResponse(
+            chunks(),
+            status_code=status_code,
+            media_type=media_type,
+            headers=response_headers,
+        )
+    if filename:
+        return FileResponse(
+            location,
+            media_type=media_type,
+            filename=filename,
+            content_disposition_type=disposition,
+            headers=response_headers,
+        )
+    return FileResponse(location, media_type=media_type, headers=response_headers)
+
+
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
@@ -263,10 +335,12 @@ async def upload_reference(
     if not data:
         raise HTTPException(status_code=400, detail="That file is empty.")
     name = Path(file.filename or "upload").name or "upload"
-    key = f"uploads/{tenant}/{uuid.uuid4().hex}/{name}"
-    path = get_asset_store().put(key, data)
+    upload_dir = ensure_home() / "uploads" / tenant / uuid.uuid4().hex
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    target = upload_dir / name
+    target.write_bytes(data)
     return {
-        "path": path,
+        "path": str(target),
         "filename": name,
         "size": len(data),
         "content_type": file.content_type or "application/octet-stream",
@@ -394,16 +468,17 @@ def cancel_video(
 @router.get("/api/v1/runs/{run_id}/video/file")
 def video_file(
     run_id: int,
+    request: Request,
     kind: str = "final",
     service: VideoService = Depends(get_video_service),
     tenant: str = Depends(require_auth),
-) -> FileResponse:
+) -> Response:
     try:
         path, media_type = service.file_path(run_id, kind)
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
-    return FileResponse(path, media_type=media_type)
+    return _asset_response(path, media_type, request=request)
 
 
 @router.get("/api/v1/runs/{run_id}/export")
@@ -566,9 +641,10 @@ def redo_article(
 def reference_file(
     run_id: int,
     ref_id: int,
+    request: Request,
     service: ResearchService = Depends(get_research_service),
     tenant: str = Depends(require_auth),
-) -> FileResponse:
+) -> Response:
     try:
         path, media_type, filename = service.reference_file(run_id, ref_id)
     except Exception as exc:  # noqa: BLE001
@@ -587,12 +663,13 @@ def reference_file(
     headers = {"X-Content-Type-Options": "nosniff"}
     if base_type != "application/pdf":
         headers["Content-Security-Policy"] = "sandbox"
-    return FileResponse(
+    return _asset_response(
         path,
-        media_type=base_type if inline else "application/octet-stream",
+        base_type if inline else "application/octet-stream",
         filename=filename,
-        content_disposition_type="inline" if inline else "attachment",
+        disposition="inline" if inline else "attachment",
         headers=headers,
+        request=request,
     )
 
 
@@ -876,15 +953,16 @@ def synthesize_audio(
 @router.get("/api/v1/runs/{run_id}/audio/file")
 def audio_file(
     run_id: int,
+    request: Request,
     service: AudioService = Depends(get_audio_service),
     tenant: str = Depends(require_auth),
-) -> FileResponse:
+) -> Response:
     try:
         path, media_type = service.file_path(run_id)
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
-    return FileResponse(path, media_type=media_type)
+    return _asset_response(path, media_type, request=request)
 
 
 @router.post("/api/v1/train/export")

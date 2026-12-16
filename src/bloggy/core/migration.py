@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from sqlalchemy import create_engine, func, select
+from sqlalchemy import Integer, create_engine, func, select, text
 from sqlalchemy.engine import Engine
 
 from bloggy.core.assets import parse_s3_bucket
@@ -226,6 +226,32 @@ def _copy_tables(
     return copied
 
 
+def _sync_postgres_sequences(target: Engine) -> None:
+    """Advance SERIAL/identity sequences past copied ids so the next insert works."""
+    if target.dialect.name != "postgresql":
+        return
+    with target.begin() as conn:
+        for table in _tables():
+            pk_cols = list(table.primary_key.columns)
+            if len(pk_cols) != 1 or not isinstance(pk_cols[0].type, Integer):
+                continue
+            column = pk_cols[0]
+            max_id = conn.execute(select(func.max(column)).select_from(table)).scalar()
+            sequence = conn.execute(
+                text("SELECT pg_get_serial_sequence(:table_name, :column_name)"),
+                {"table_name": table.name, "column_name": column.name},
+            ).scalar()
+            if not sequence:
+                continue
+            if max_id is None:
+                conn.execute(text("SELECT setval(:seq, 1, false)"), {"seq": sequence})
+            else:
+                conn.execute(
+                    text("SELECT setval(:seq, :value, true)"),
+                    {"seq": sequence, "value": int(max_id)},
+                )
+
+
 def _copy_assets(
     s3: Any,
     bucket: str,
@@ -336,6 +362,9 @@ def _remove_local() -> None:
     root = assets_path()
     if root.exists():
         shutil.rmtree(root, ignore_errors=True)
+    uploads = bloggy_home() / "uploads"
+    if uploads.exists():
+        shutil.rmtree(uploads, ignore_errors=True)
     for suffix in ("", "-wal", "-shm"):
         candidate = Path(f"{database_path()}{suffix}")
         try:
@@ -394,6 +423,7 @@ def run_migration(
     target = _require_engine(normalized, target=True)
     _write_state(state)
     copied_tables = _copy_tables(source, target, state, batch_size=batch_size)
+    _sync_postgres_sequences(target)
     copied_assets = _copy_assets(s3, name, prefix, state)
     report = verify_migration(normalized, bucket, region=region, s3_client=s3)
     result = {
@@ -410,6 +440,10 @@ def run_migration(
     stop_daemon()
     if not keep_local:
         _remove_local()
+        try:
+            _backup_path().unlink()
+        except FileNotFoundError:
+            pass
         result["kept_local"] = False
     return result
 
@@ -419,6 +453,14 @@ def rollback_migration() -> dict[str, Any]:
     backup = _backup_path()
     if not backup.exists():
         raise MigrationError("No pre-migration config backup found; nothing to roll back.")
+    try:
+        backup_data = json.loads(backup.read_text())
+    except (OSError, ValueError):
+        backup_data = {}
+    if not backup_data.get("database_url") and not database_path().exists():
+        raise MigrationError(
+            "The local database was removed by --no-keep-local; cannot roll back."
+        )
     ensure_home()
     target = config_path()
     shutil.copyfile(backup, target)
