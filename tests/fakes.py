@@ -41,11 +41,18 @@ class FakeSearch:
         self.error = error
         self.queries: list[str] = []
 
-    def search(self, query: str, *, max_results: int = 8) -> list[SearchResult]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 8,
+        exclude: set[str] | None = None,
+    ) -> list[SearchResult]:
         self.queries.append(query)
         if self.error:
             raise self.error
-        return self.results[:max_results]
+        kept = [result for result in self.results if result.url not in (exclude or set())]
+        return kept[:max_results]
 
 
 def fake_researcher_factory(captured: dict | None = None):

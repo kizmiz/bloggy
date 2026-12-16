@@ -65,7 +65,13 @@ class ClaudeSearchProvider:
         self.fetch_pages = fetch_pages
         self.timeout = timeout
 
-    def search(self, query: str, *, max_results: int = 8) -> list[SearchResult]:
+    def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 8,
+        exclude: set[str] | None = None,
+    ) -> list[SearchResult]:
         payload = {
             "model": self.model,
             "max_tokens": 1500,
@@ -133,8 +139,13 @@ class ClaudeSearchProvider:
             body = response.json()
         except ValueError as exc:
             raise SearchError("Web search returned a non-JSON response.") from exc
-        results = self._parse(body)
+        parsed = self._parse(body)
+        results = [result for result in parsed if result.url not in (exclude or set())]
         if not results:
+            if parsed:
+                raise SearchError(
+                    "Every source found was rejected earlier. Try a narrower topic."
+                )
             tool_errors = self._tool_errors(body)
             if tool_errors:
                 raise SearchError(_tool_error_message(tool_errors[0]))
@@ -199,6 +210,8 @@ class ClaudeSearchProvider:
                 result.content = fetch_text(result.url)
             except Exception:  # noqa: BLE001 - a bad page must not fail research
                 result.content = None
+            if not result.snippet and result.content:
+                result.snippet = " ".join(result.content.split())[:400]
             return result
 
         if not to_fetch:

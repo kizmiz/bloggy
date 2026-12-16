@@ -22,4 +22,10 @@ class SearchResult(BaseModel):
 class SearchProvider(Protocol):
     name: str
 
-    def search(self, query: str, *, max_results: int = 8) -> list[SearchResult]: ...
+    def search(
+        self,
+        query: str,
+        *,
+        max_results: int = 8,
+        exclude: set[str] | None = None,
+    ) -> list[SearchResult]: ...

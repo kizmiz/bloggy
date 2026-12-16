@@ -167,6 +167,39 @@ def _prior_feedback_text(prior: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def _source_evidence(source_repo, row) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+    if row.target_type != "source" or not row.target_id:
+        return {}
+    try:
+        source = source_repo.get(int(row.target_id))
+    except (TypeError, ValueError):
+        return {}
+    if source is None:
+        return {}
+    from urllib.parse import urlparse
+
+    return {
+        "source": {
+            "url": source.url,
+            "domain": urlparse(source.url).netloc,
+            "title": source.title,
+            "note": source.note or "",
+        }
+    }
+
+
+def _redo_query(topic: str, prior: dict[str, Any]) -> str:
+    parts = [topic]
+    feedback = "; ".join(
+        part for part in (prior.get("reasons") or "", prior.get("comment") or "") if part
+    )
+    if feedback:
+        parts.append(f"Focus: {feedback}")
+    if prior.get("angle"):
+        parts.append(f"Take a different angle than: {prior['angle']}")
+    return "\n".join(parts)
+
+
 def _error_text(exc: Exception) -> str:
     return clean_error_text(str(exc)) or exc.__class__.__name__
 
@@ -469,16 +502,23 @@ class ResearchService:
             known_scopes = self._known_scopes(session)
 
         try:
+            search = self.search_factory(self.config)
+            query = _redo_query(topic, prior) if prior else topic
+            if excluded_urls:
+                sources = search.search(query, exclude=excluded_urls)
+                sources = [source for source in sources if source.url not in excluded_urls]
+            else:
+                sources = search.search(query)
+            if not sources:
+                if excluded_urls:
+                    raise SearchError(
+                        "Every source found was rejected earlier. Try a narrower topic."
+                    )
+                raise SearchError("No sources found for this topic")
             self._wait_for_refines()
             system_text, fragment_ids = self.prompts.assemble(
                 researcher_system_prompt(profile_dict), "researcher"
             )
-            search = self.search_factory(self.config)
-            sources = search.search(topic)
-            if excluded_urls:
-                sources = [source for source in sources if source.url not in excluded_urls]
-            if not sources:
-                raise SearchError("No sources found for this topic")
             brief, usage = self.researcher(
                 topic=topic,
                 sources=sources,
@@ -663,10 +703,9 @@ class ResearchService:
             if run.status != "research_rejected":
                 raise InvalidState(f"Run {run_id} is {run.status}, not research_rejected")
             old_config = dict(run.config or {})
-            if old_config.get("redone_as"):
-                raise InvalidState(
-                    f"Run {run_id} was already researched again as #{old_config['redone_as']}"
-                )
+            child_id = old_config.get("redone_as")
+            if child_id and RunRepository(session, self.tenant_id).get(int(child_id)):
+                raise InvalidState(f"Run {run_id} was already researched again as #{child_id}")
             brief = BriefRepository(session, self.tenant_id).get_for_run(run_id)
             earlier = (old_config.get("prior_feedback") or {}).get("rejected_urls") or []
             rejected_urls = sorted(
@@ -1193,7 +1232,10 @@ class ResearchService:
         try:
             with _refine_lock:
                 with session_scope() as session:
-                    feedback_rows = FeedbackRepository(session, self.tenant_id).recent(20)
+                    feedback_rows = FeedbackRepository(session, self.tenant_id).recent_balanced(
+                        20, max_sources=8
+                    )
+                    source_repo = SourceRepository(session, self.tenant_id)
                     evidence: dict[int, dict[str, Any]] = {}
                     for row in feedback_rows:
                         if row.run_id in evidence:
@@ -1228,6 +1270,7 @@ class ResearchService:
                             "reasons": row.reasons,
                             "comment": row.comment,
                             **evidence.get(row.run_id, {}),
+                            **_source_evidence(source_repo, row),
                         }
                         for row in feedback_rows
                     ]
@@ -1698,7 +1741,15 @@ class ResearchService:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
+            parent_id = ((run.config or {}).get("prior_feedback") or {}).get("run_id")
             RunRepository(session, self.tenant_id).soft_delete(run)
+            if parent_id:
+                parent = RunRepository(session, self.tenant_id).get(int(parent_id))
+                if parent is not None and (parent.config or {}).get("redone_as") == run_id:
+                    config = {
+                        k: v for k, v in (parent.config or {}).items() if k != "redone_as"
+                    }
+                    RunRepository(session, self.tenant_id).update(parent, config=config)
             EventRepository(session, self.tenant_id).append(
                 "run.deleted",
                 entity="run",

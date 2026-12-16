@@ -812,6 +812,24 @@ class FeedbackRepository:
         )
         return list(reversed(list(self.session.scalars(stmt))))
 
+    def recent_balanced(self, limit: int = 20, *, max_sources: int = 8) -> list[Feedback]:
+        base = select(Feedback).where(Feedback.tenant_id == self.tenant_id)
+        verdicts = list(
+            self.session.scalars(
+                base.where(Feedback.target_type != "source")
+                .order_by(Feedback.id.desc())
+                .limit(limit)
+            )
+        )
+        sources = list(
+            self.session.scalars(
+                base.where(Feedback.target_type == "source")
+                .order_by(Feedback.id.desc())
+                .limit(max_sources)
+            )
+        )
+        return sorted(verdicts + sources, key=lambda row: row.id)
+
 
 class PromptRepository:
     def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:

@@ -803,3 +803,53 @@ def test_redo_research_once_and_accumulates_rejected_sources(db: str) -> None:
         config = RunRepository(session).get(third["id"]).config
     assert first_sources[0]["url"] in config["prior_feedback"]["rejected_urls"]
     assert second_sources[0]["url"] in config["prior_feedback"]["rejected_urls"]
+
+
+def test_deleting_redo_child_allows_parent_redo(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    service.decide_research(run["id"], "reject", reasons=["Too generic"])
+    child = service.redo_research(run["id"])
+    service.delete_run(child["id"])
+    assert service.get_run(run["id"])["redone_as"] is None
+    again = service.redo_research(run["id"])
+    assert again["id"] != child["id"]
+
+
+def test_redo_search_uses_feedback_query_and_excludes_before_cut(db: str) -> None:
+    search = FakeSearch()
+    service = _service(search_factory=lambda config: search)
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    source = service.get_run(run["id"])["sources"][0]
+    service.update_source(run["id"], source["id"], status="rejected")
+    service.decide_research(run["id"], "reject", reasons=["Too generic"], comment="Benchmarks")
+    child = service.redo_research(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(child["id"])["status"] != "research_ready":
+        time.sleep(0.05)
+    assert "Too generic" in search.queries[-1]
+    assert "different angle" in search.queries[-1]
+    urls = [row["url"] for row in service.get_run(child["id"])["sources"]]
+    assert source["url"] not in urls and urls
+
+
+def test_refiner_feedback_includes_source_details(db: str) -> None:
+    seen: list = []
+
+    def refiner(*, feedback, fragments, profile, config, **kwargs):
+        seen.extend(feedback)
+        return fake_refiner_factory()(
+            feedback=feedback, fragments=fragments, profile=profile, config=config
+        )
+
+    service = _service(refiner=refiner)
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    source = service.get_run(run["id"])["sources"][0]
+    service.update_source(run["id"], source["id"], status="rejected", note="Vendor blog")
+    service._refine_locked(run["id"], "test")
+    rows = [row for row in seen if row["target_type"] == "source"]
+    assert rows[0]["source"]["url"] == source["url"]
+    assert rows[0]["source"]["note"] == "Vendor blog"
