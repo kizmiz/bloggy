@@ -9,6 +9,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 
 from bloggy.agents.schemas import ResearchBrief
+from bloggy.agents.settings import anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.prompts import researcher_system_prompt, researcher_user_prompt
@@ -47,6 +48,7 @@ def run_researcher(
         output_type=ResearchBrief,
         system_prompt=system_prompt,
         name="researcher",
+        model_settings=anthropic_model_settings(),
     )
     try:
         result = agent.run_sync(user_prompt)

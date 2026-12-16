@@ -10,6 +10,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 
 from bloggy.agents.schemas import ArticleDraft
+from bloggy.agents.settings import anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.secrets import get_key
@@ -119,6 +120,7 @@ def run_drafter(
         output_type=ArticleDraft,
         system_prompt=system_prompt or drafter_system_prompt(profile),
         name="drafter",
+        model_settings=anthropic_model_settings(),
     )
     try:
         result = agent.run_sync(_user_prompt(topic, brief, sources, previous, seo_notes))

@@ -60,24 +60,6 @@ def setup_telemetry(
     return True
 
 
-def instrument_fastapi(app: Any) -> bool:
-    """Trace HTTP requests, skipping health checks and the long-lived SSE stream.
-
-    Uses the OpenTelemetry ASGI instrumentation directly: Logfire's own FastAPI
-    wrapper monkeypatches ``solve_dependencies`` and crashes on FastAPI's
-    lifespan dependency pass (request is None) in FastAPI 0.168+.
-    """
-    if not _configured:
-        return False
-    from opentelemetry.instrumentation.fastapi import FastAPIInstrumentor
-
-    FastAPIInstrumentor.instrument_app(
-        app,
-        excluded_urls="/health$,/api/v1/events",
-    )
-    return True
-
-
 @contextmanager
 def span(name: str, **attributes: Any) -> Iterator[Any]:
     """No-op span when tracing is disabled."""

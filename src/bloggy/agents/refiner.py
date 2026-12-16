@@ -10,6 +10,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 
 from bloggy.agents.schemas import RefinementProposal
+from bloggy.agents.settings import anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.secrets import get_key
@@ -61,6 +62,7 @@ def run_refiner(
         output_type=RefinementProposal,
         system_prompt=REFINER_CORE,
         name="refiner",
+        model_settings=anthropic_model_settings(),
     )
     try:
         result = agent.run_sync(prompt)

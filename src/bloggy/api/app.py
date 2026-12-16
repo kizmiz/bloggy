@@ -12,7 +12,7 @@ from bloggy.core.config import load_config
 from bloggy.core.db import init_engine
 from bloggy.core.migrate import PROJECT_ROOT, upgrade
 from bloggy.core.security import ensure_token
-from bloggy.core.telemetry import instrument_fastapi, setup_telemetry
+from bloggy.core.telemetry import setup_telemetry
 from bloggy.services.research import ResearchService
 from bloggy.services.video import VideoService
 
@@ -112,7 +112,6 @@ def create_app() -> FastAPI:
     app = FastAPI(title="Bloggy", version=API_VERSION)
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     setup_telemetry()
-    instrument_fastapi(app)
     service = ResearchService(config=config)
     app.state.research_service = service
     service.resume_incomplete()

@@ -53,8 +53,9 @@ bloggy prompts refine 2
 
 The same actions are available in the web UI and over MCP (`bloggy mcp`). For a full walkthrough
 of the UI, CLI, video pipeline and troubleshooting, see [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
-or the static docs site in [`docs/`](docs/index.html) (deployed by GitHub Pages via
-`.github/workflows/pages.yml`; set the Pages custom domain in repo settings if you use one).
+or the static docs site in [`docs/`](docs/index.html), published by GitHub Pages from the
+`main` branch `/docs` folder at https://kizmiz.github.io/bloggy/ (custom domain can be set in
+repo Pages settings).
 
 ## Docker (one-line deployment)
 
