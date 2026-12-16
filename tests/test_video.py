@@ -142,6 +142,57 @@ def test_validate_storyboard_rejects_bad_input() -> None:
         )
 
 
+def test_storyboard_supports_rich_scene_kinds() -> None:
+    raw = {
+        "title": "Rich scenes",
+        "scenes": [
+            {
+                "heading": "Steps",
+                "narration": "narration",
+                "kind": "steps",
+                "items": ["first", "second"],
+                "accent": "green",
+                "takeaway": "remember this",
+            },
+            {
+                "heading": "Bars",
+                "narration": "narration",
+                "kind": "bars",
+                "items": ["clean", "corrupt"],
+                "values": [1, 2.5],
+                "accent": "amber",
+            },
+            {
+                "heading": "Compare",
+                "narration": "narration",
+                "kind": "compare",
+                "left_label": "MSE",
+                "right_label": "MAE",
+                "items": ["mean"],
+                "items_right": ["median"],
+            },
+        ],
+    }
+    normalized = validate_storyboard(raw)
+    assert normalized["scenes"][0]["kind"] == "steps"
+    assert normalized["scenes"][0]["accent"] == "green"
+    assert normalized["scenes"][1]["values"] == [1.0, 2.5]
+    assert normalized["scenes"][2]["left_label"] == "MSE"
+    compiled = compile_storyboard(normalized, title="Rich scenes", use_tex=True)
+    compile(compiled.source, "<storyboard>", "exec")
+    assert "def _bars" in compiled.source
+    assert "def _compare" in compiled.source
+
+    with pytest.raises(StoryboardError):
+        validate_storyboard(
+            {"scenes": [{"heading": "Bars", "narration": "n", "kind": "bars", "items": ["a"]}]}
+        )
+    with pytest.raises(StoryboardError):
+        validate_storyboard(
+            {"scenes": [{"heading": "Steps", "narration": "n", "kind": "steps"}]}
+        )
+
+
 def test_compiler_emits_constrained_python() -> None:
     storyboard = {
         "title": "Title with 'quotes'",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, Field
 
 
@@ -34,6 +36,35 @@ class StoryboardScene(BaseModel):
     equations: list[str] = Field(default_factory=list)
     duration: float = Field(
         default=0, ge=0, le=180, description="Estimated seconds; 0 lets Bloggy estimate"
+    )
+    kind: Literal["statement", "equation", "steps", "compare", "bars"] = Field(
+        default="statement",
+        description=(
+            "Scene template: statement (one big idea), equation (LaTeX maths, up to 4 steps), "
+            "steps (3-5 short points), compare (two columns), bars (labelled values)."
+        ),
+    )
+    items: list[str] = Field(
+        default_factory=list,
+        description="Steps, compare-left points, bar labels, or annotations.",
+    )
+    items_right: list[str] = Field(
+        default_factory=list, description="Right-column points for compare scenes."
+    )
+    values: list[float] = Field(
+        default_factory=list, description="Numbers for bars, same order as items."
+    )
+    left_label: str = Field(default="", description="Left column label for compare scenes.")
+    right_label: str = Field(default="", description="Right column label for compare scenes.")
+    takeaway: str = Field(
+        default="", description="One short sentence shown in the accent colour at the end."
+    )
+    accent: Literal["cyan", "amber", "green", "red", "white"] = Field(
+        default="cyan",
+        description=(
+            "Colour with meaning: cyan observed/default, amber expected/caveat, "
+            "green the answer, red misleading, white neutral."
+        ),
     )
 
 

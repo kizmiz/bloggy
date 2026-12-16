@@ -26,9 +26,22 @@ Rules:
 - Match the editor's audience and tone when provided.
 - Aim for 900-1400 words. No meta commentary, no "as an AI", no closing summary of the process.
 - Do not repeat the title as a heading inside the markdown; the title is a separate field.
-- Propose one main category, 3-6 topic tags, and a storyboard for a Manim explainer: scenes with
-  a heading, narration, visual description, any equations, and an estimated duration in seconds
-  (roughly 2.5 narration words per second; 0 lets Bloggy estimate).
+- Propose one main category, 3-6 topic tags, and a storyboard for a Manim explainer.
+- Storyboard style (3Blue1Brown / ML Explained): 4-8 scenes, each 12-25 seconds of narration,
+  black background, Computer Modern type, colour carries meaning. Pick one `kind` per scene:
+  - `statement`: one big idea. `heading` is the idea; `visual` is a short supporting line.
+  - `equation`: LaTeX maths. Put 1-4 LaTeX strings in `equations` (each step transforms into
+    the next); `visual` is a short annotation.
+  - `steps`: 3-5 short points in `items`, revealed one at a time; optional `equations` on the
+    right.
+  - `compare`: two columns. `left_label`/`right_label` and `items`/`items_right`.
+  - `bars`: labelled numbers. `items` are labels, `values` the matching numbers.
+- `accent`: cyan (observed/default), amber (expected/caveat), green (the answer),
+  red (misleading), white (neutral).
+- `takeaway`: one short sentence shown in the accent colour at the end of the scene.
+- `narration`: spoken-word narration, roughly 2.5 words per second; `duration` is an estimate
+  in seconds (0 lets Bloggy estimate).
+- `visual` describes what moves on screen; keep it concrete.
 - Return the title, the full Markdown, a two-sentence summary, category, tags and storyboard.
 """
 

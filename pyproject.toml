@@ -19,6 +19,7 @@ dependencies = [
     "pydantic-ai-slim[anthropic]>=2.0",
     "mcp>=2.3",
     "logfire[fastapi]>=3.0",
+    "pre-commit>=4.7.0",
 ]
 
 [project.optional-dependencies]

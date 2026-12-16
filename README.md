@@ -84,6 +84,12 @@ bloggy video-cancel 2
 under `~/tools/TinyTeX` is detected automatically). The web UI shows the storyboard, per-scene
 notes, render progress, and the preview/final player.
 
+Storyboards use a constrained Manim style modelled on the ML Explained pipeline: black
+background, Latin Modern + Computer Modern type, Manim's cyan/amber/green/red palette with colour
+carrying meaning, and five scene templates — `statement`, `equation` (LaTeX with
+`TransformMatchingTex`), `steps`, `compare` and `bars` — with write/transform/grow motion instead
+of plain fades.
+
 ## Tracing (optional)
 
 Set a Logfire token to send traces of agent runs, HTTP requests and background jobs to Logfire:

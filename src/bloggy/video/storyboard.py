@@ -15,6 +15,8 @@ MAX_TOTAL_SECONDS = 3600.0
 MIN_SCENE_SECONDS = 3.0
 MAX_SCENE_SECONDS = 180.0
 WORDS_PER_SECOND = 2.6
+SCENE_KINDS = {"statement", "equation", "steps", "compare", "bars"}
+ACCENTS = {"cyan", "amber", "green", "red", "white"}
 
 
 class StoryboardError(ValueError):
@@ -57,6 +59,37 @@ def normalize_storyboard(raw: Any, *, fallback_title: str = "") -> dict[str, Any
             if isinstance(raw_equations, list)
             else []
         )
+        raw_items = item.get("items")
+        items = (
+            [_text(entry) for entry in raw_items if _text(entry)]
+            if isinstance(raw_items, list)
+            else []
+        )[:8]
+        raw_items_right = item.get("items_right")
+        items_right = (
+            [_text(entry) for entry in raw_items_right if _text(entry)]
+            if isinstance(raw_items_right, list)
+            else []
+        )[:8]
+        raw_values = item.get("values")
+        values: list[float] = []
+        if isinstance(raw_values, list):
+            for value in raw_values[:8]:
+                try:
+                    values.append(round(float(value), 3))
+                except (TypeError, ValueError):
+                    continue
+        kind = _text(item.get("kind"))
+        if kind not in SCENE_KINDS:
+            if equations:
+                kind = "equation"
+            elif items:
+                kind = "steps"
+            else:
+                kind = "statement"
+        accent = _text(item.get("accent"))
+        if accent not in ACCENTS:
+            accent = "cyan"
         try:
             duration = float(item.get("duration") or 0)
         except (TypeError, ValueError):
@@ -72,6 +105,14 @@ def normalize_storyboard(raw: Any, *, fallback_title: str = "") -> dict[str, Any
                 "visual": visual,
                 "equations": equations,
                 "duration": duration,
+                "kind": kind,
+                "items": items,
+                "items_right": items_right,
+                "values": values,
+                "left_label": _text(item.get("left_label")),
+                "right_label": _text(item.get("right_label")),
+                "takeaway": _text(item.get("takeaway")),
+                "accent": accent,
             }
         )
     return {"title": title, "scenes": scenes}
@@ -95,6 +136,15 @@ def validate_storyboard(raw: Any, *, fallback_title: str = "") -> dict[str, Any]
             raise StoryboardError(f"Scene {index} is missing a heading.")
         if not scene["narration"] and not scene["visual"]:
             raise StoryboardError(f"Scene {index} needs narration or a visual description.")
+        kind = scene["kind"]
+        if kind == "equation" and not scene["equations"]:
+            raise StoryboardError(f"Scene {index} is an equation scene but has no equations.")
+        if kind == "steps" and not scene["items"]:
+            raise StoryboardError(f"Scene {index} is a steps scene but has no items.")
+        if kind == "compare" and not (scene["items"] or scene["items_right"]):
+            raise StoryboardError(f"Scene {index} is a compare scene but has no columns.")
+        if kind == "bars" and (not scene["items"] or not scene["values"]):
+            raise StoryboardError(f"Scene {index} is a bars scene but lacks labels or values.")
     return storyboard
 
 
