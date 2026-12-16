@@ -226,7 +226,11 @@ class PerformanceService:
                 if article is not None:
                     ArticleRepository(session, self.tenant_id).update(article, status="published")
                 run = RunRepository(session, self.tenant_id).get(run_id)
-                if run is not None and run.status == "article_ready":
+                if run is not None and run.status in (
+                    "article_ready",
+                    "article_rejected",
+                    "research_rejected",
+                ):
                     RunRepository(session, self.tenant_id).update(
                         run, status="article_accepted", verdict="accept"
                     )
@@ -324,7 +328,11 @@ class PerformanceService:
                 if article is not None:
                     ArticleRepository(session, self.tenant_id).update(article, status="published")
                 run = RunRepository(session, self.tenant_id).get(run_id)
-                if run is not None and run.status == "article_ready":
+                if run is not None and run.status in (
+                    "article_ready",
+                    "article_rejected",
+                    "research_rejected",
+                ):
                     RunRepository(session, self.tenant_id).update(
                         run, status="article_accepted", verdict="accept"
                     )

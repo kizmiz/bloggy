@@ -33,7 +33,7 @@ from bloggy.agents.schemas import ResearchBrief as BriefOutput
 from bloggy.agents.seo import SEO_CORE, SeoError, run_seo
 from bloggy.agents.usage import USAGE_LOCK, merge_usage
 from bloggy.core.assets import LocalAssetStore, get_asset_store
-from bloggy.core.config import Config, load_config
+from bloggy.core.config import Config, bloggy_home, load_config
 from bloggy.core.db import session_scope
 from bloggy.core.jsonutil import jsonable
 from bloggy.core.models import DEFAULT_TENANT
@@ -292,6 +292,12 @@ class ResearchService:
             content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             text = extract_reference_text(path.name, content_type, data)
             prepared.append((path.name, data, content_type, text))
+            uploads_root = (bloggy_home() / "uploads").resolve()
+            try:
+                if uploads_root in path.resolve().parents:
+                    path.unlink()
+            except OSError:
+                pass
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).create(
                 topic,

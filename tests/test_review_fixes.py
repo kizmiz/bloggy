@@ -1221,3 +1221,60 @@ def test_asset_response_supports_s3_range(monkeypatch) -> None:
     assert response.status_code == 206
     assert response.headers["content-range"] == "bytes 0-3/10"
     assert response.headers["accept-ranges"] == "bytes"
+
+
+def test_asset_response_handles_special_filename_and_416(monkeypatch) -> None:
+    import io
+
+    from bloggy.api import routes
+    from bloggy.core.assets import S3AssetStore
+
+    class FakeS3:
+        def get_object(self, Bucket, Key, Range=None):  # noqa: N803
+            if Key == "prefix/refs/notes #2.pdf":
+                return {"Body": io.BytesIO(b"pdf")}
+            if Range:
+                error = Exception("range")
+                error.response = {
+                    "ResponseMetadata": {"HTTPStatusCode": 416},
+                    "Error": {"Code": "InvalidRange"},
+                }
+                raise error
+            raise AssertionError(Key)
+
+        def head_object(self, Bucket, Key):  # noqa: N803
+            return {"ContentLength": 10}
+
+    store = S3AssetStore("bucket", prefix="prefix", client=FakeS3())
+    monkeypatch.setattr(routes, "get_asset_store", lambda: store)
+
+    class NoRange:
+        headers: dict[str, str] = {}
+
+    class BadRange:
+        headers = {"range": "bytes=99999999-"}
+
+    ok = routes._asset_response(
+        "s3://bucket/prefix/refs/notes #2.pdf", "application/pdf", request=NoRange()
+    )
+    assert ok.status_code == 200
+    bad = routes._asset_response(
+        "s3://bucket/prefix/v.mp4", "video/mp4", request=BadRange()
+    )
+    assert bad.status_code == 416
+    assert bad.headers["content-range"] == "bytes */10"
+
+
+def test_publish_from_rejected_article_upgrades_run(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        time.sleep(0.05)
+    service.decide_article(run["id"], "reject", reasons=["Lede is slow"])
+    performance = PerformanceService(config=_config())
+    performance.publish(run["id"], target="manual", mode="manual", url="https://example.com/post")
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "article_accepted"
+    assert detail["verdict"] == "accept"

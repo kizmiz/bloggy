@@ -308,3 +308,13 @@ def test_accept_research_keeps_notes(run_client: TestClient, auth: dict[str, str
     assert research_feedback
     assert research_feedback[0]["reasons"] == ["Lead with benchmarks"]
     assert research_feedback[0]["comment"] == "Numbers first."
+
+
+def test_upload_rejects_dotdot_filename(run_client: TestClient, auth: dict[str, str]) -> None:
+    response = run_client.post(
+        "/api/v1/uploads",
+        headers=auth,
+        files={"file": ("..", b"hello", "text/plain")},
+    )
+    assert response.status_code == 201
+    assert response.json()["filename"] == "upload"

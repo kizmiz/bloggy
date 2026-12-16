@@ -258,13 +258,13 @@ def _asset_response(
     request: Request | None = None,
 ) -> Response:
     """Serve a local file or stream an S3 asset through the configured store."""
-    from urllib.parse import quote, urlparse
+    from urllib.parse import quote
 
     response_headers = dict(headers or {})
     if location.startswith("s3://"):
         store = get_asset_store()
-        parsed = urlparse(location)
-        key = parsed.path.lstrip("/")
+        raw_location = location[len("s3://") :]
+        _, _, key = raw_location.partition("/")
         prefix = getattr(store, "prefix", "")
         if prefix and key.startswith(prefix + "/"):
             key = key[len(prefix) + 1 :]
@@ -272,9 +272,24 @@ def _asset_response(
         status_code = 200
         if range_header:
             s3 = store._s3()
-            remote = s3.get_object(
-                Bucket=store.bucket, Key=store._key(key), Range=range_header
-            )
+            try:
+                remote = s3.get_object(
+                    Bucket=store.bucket, Key=store._key(key), Range=range_header
+                )
+            except Exception as exc:  # noqa: BLE001 - map unsatisfiable ranges to 416
+                error = getattr(exc, "response", {}) or {}
+                status = error.get("ResponseMetadata", {}).get("HTTPStatusCode")
+                code = error.get("Error", {}).get("Code")
+                if status == 416 or code in ("416", "InvalidRange"):
+                    size_headers = {"Accept-Ranges": "bytes"}
+                    try:
+                        head = s3.head_object(Bucket=store.bucket, Key=store._key(key))
+                        if head.get("ContentLength") is not None:
+                            size_headers["Content-Range"] = f"bytes */{head['ContentLength']}"
+                    except Exception:  # noqa: BLE001
+                        pass
+                    return Response(status_code=416, headers=size_headers)
+                raise
             body = remote["Body"]
             status_code = 206
             response_headers["Accept-Ranges"] = "bytes"
@@ -335,6 +350,8 @@ async def upload_reference(
     if not data:
         raise HTTPException(status_code=400, detail="That file is empty.")
     name = Path(file.filename or "upload").name or "upload"
+    if name in (".", ".."):
+        name = "upload"
     upload_dir = ensure_home() / "uploads" / tenant / uuid.uuid4().hex
     upload_dir.mkdir(parents=True, exist_ok=True)
     target = upload_dir / name

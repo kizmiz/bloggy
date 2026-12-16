@@ -2486,7 +2486,7 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {articleReviewable ? (
+                    {articleReviewable && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <h2 className="text-sm text-[var(--muted)]">Your call</h2>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
