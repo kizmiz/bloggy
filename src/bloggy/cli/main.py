@@ -315,14 +315,25 @@ def _watch_run(ctx: typer.Context, run_id: int) -> dict[str, Any]:
 def list_runs(
     ctx: typer.Context,
     status: str | None = typer.Option(None, help="Filter by status."),
+    category: str | None = typer.Option(None, help="Filter by category."),
+    tag: str | None = typer.Option(None, help="Filter by tag."),
+    verdict: str | None = typer.Option(None, help="Filter by verdict: accept, reject, published."),
     limit: int = typer.Option(20),
 ) -> None:
     """List runs."""
 
     def run() -> dict[str, Any]:
         client.ensure_daemon()
-        query = f"?limit={limit}" + (f"&status={status}" if status else "")
-        return client.request("GET", f"/api/v1/runs{query}")
+        params = [f"limit={limit}"]
+        if status:
+            params.append(f"status={status}")
+        if category:
+            params.append(f"category={category}")
+        if tag:
+            params.append(f"tag={tag}")
+        if verdict:
+            params.append(f"verdict={verdict}")
+        return client.request("GET", f"/api/v1/runs?{'&'.join(params)}")
 
     data = _guard(run)
     if _json(ctx):
@@ -333,7 +344,11 @@ def list_runs(
         typer.echo("No runs yet. Start one with `bloggy new \"<topic>\"`.")
         return
     for item in runs:
-        typer.echo(f"#{item['id']:<4} {item['status']:<18} {item['topic']}")
+        scope = item.get("category") or ""
+        if item.get("tags"):
+            scope += (" · " if scope else "") + ", ".join(item["tags"])
+        suffix = f"  [{scope}]" if scope else ""
+        typer.echo(f"#{item['id']:<4} {item['status']:<18} {item['topic']}{suffix}")
 
 
 @app.command()

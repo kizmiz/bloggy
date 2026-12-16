@@ -6,11 +6,23 @@ import { Newsroom } from "./Newsroom";
 import { WordPressIcon } from "./WordPressIcon";
 
 type Health = { version: string; database: string };
-type RunSummary = { id: number; topic: string; status: string; created_at: string };
+type RunSummary = {
+  id: number;
+  topic: string;
+  status: string;
+  created_at: string;
+  category?: string;
+  tags?: string[];
+  verdict?: string | null;
+  published?: boolean;
+};
 type Feedback = { label: string; target: string; rationale: string };
 type Claim = { claim: string; source_urls: string[] };
 type Brief = {
+  id?: number;
   angle: string;
+  category?: string;
+  tags?: string[];
   thesis: string;
   outline: string[];
   key_claims: Claim[];
@@ -392,6 +404,12 @@ export default function App() {
   const [publishUrl, setPublishUrl] = useState("");
   const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
   const [digest, setDigest] = useState<Digest | null>(null);
+  const [runFilter, setRunFilter] = useState({ category: "", tag: "", verdict: "" });
+  const [taxonomy, setTaxonomy] = useState<{
+    categories: { name: string; count: number; tags: string[] }[];
+    tags: { name: string; count: number }[];
+  } | null>(null);
+  const [briefScopes, setBriefScopes] = useState({ category: "", tags: "" });
   const [wpStatus, setWpStatus] = useState<WordPressStatus | null>(null);
   const [elevenlabsStatus, setElevenlabsStatus] = useState<ElevenLabsStatus | null>(null);
   const [elevenlabsForm, setElevenlabsForm] = useState({ api_key: "", voice: "" });
@@ -408,11 +426,22 @@ export default function App() {
   const lastEventIdRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
   const sourceRef = useRef<EventSource | null>(null);
+  const runFilterRef = useRef(runFilter);
+  runFilterRef.current = runFilter;
 
   const loadRuns = useCallback(async () => {
-    const data = await api<{ runs: RunSummary[] }>("/api/v1/runs");
+    const filter = runFilterRef.current;
+    const params = new URLSearchParams({ limit: "200" });
+    if (filter.category) params.set("category", filter.category);
+    if (filter.tag) params.set("tag", filter.tag);
+    if (filter.verdict) params.set("verdict", filter.verdict);
+    const data = await api<{ runs: RunSummary[] }>(`/api/v1/runs?${params.toString()}`);
     setRuns(data.runs);
   }, []);
+
+  useEffect(() => {
+    loadRuns().catch(() => undefined);
+  }, [runFilter, loadRuns]);
 
   const loadDetail = useCallback(async (id: number) => {
     const data = await api<RunDetail>(`/api/v1/runs/${id}`);
@@ -458,7 +487,6 @@ export default function App() {
       .then((r) => r.json())
       .then(setHealth)
       .catch(() => setHealth(null));
-    loadRuns().catch(() => undefined);
     api<Profile>("/api/v1/profile")
       .then((data) => {
         setProfile(data);
@@ -471,6 +499,12 @@ export default function App() {
           tone: data.tone ?? "",
         });
       })
+      .catch(() => undefined);
+    api<{
+      categories: { name: string; count: number; tags: string[] }[];
+      tags: { name: string; count: number }[];
+    }>("/api/v1/taxonomy")
+      .then(setTaxonomy)
       .catch(() => undefined);
     api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
       .then((data) => {
@@ -560,6 +594,13 @@ export default function App() {
   }, [selectedId]);
 
   useEffect(() => {
+    setBriefScopes({
+      category: detail?.brief?.category ?? "",
+      tags: (detail?.brief?.tags ?? []).join(", "),
+    });
+  }, [selectedId, detail?.brief?.id, detail?.brief?.category, detail?.brief?.tags]);
+
+  useEffect(() => {
     setAudioScript(detail?.audio?.script ?? "");
     setAudioVoice(detail?.audio?.voice || elevenlabsStatus?.voice || "");
     setMetricForm({
@@ -586,7 +627,13 @@ export default function App() {
         .catch((exc) => setError(String(exc)));
     }
     if (tab === "connectors") {
-      api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
+      api<{
+      categories: { name: string; count: number; tags: string[] }[];
+      tags: { name: string; count: number }[];
+    }>("/api/v1/taxonomy")
+      .then(setTaxonomy)
+      .catch(() => undefined);
+    api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
         .then((data) => {
           setElevenlabsStatus(data.elevenlabs);
           setWpStatus(data.wordpress);
@@ -775,6 +822,28 @@ export default function App() {
       await refreshPrompts();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
+  async function saveBriefScopes() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const tags = briefScopes.tags
+        .split(",")
+        .map((tag) => tag.trim())
+        .filter(Boolean);
+      await api(`/api/v1/runs/${selectedId}/brief`, {
+        method: "PATCH",
+        body: JSON.stringify({ category: briefScopes.category, tags }),
+      });
+      await loadDetail(selectedId);
+      await loadRuns();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1097,6 +1166,15 @@ export default function App() {
   const videoActive = ["queued", "rendering", "preview_ready"].includes(video?.status ?? "");
   const audio = detail?.audio ?? null;
   const audioActive = ["queued", "synthesizing", "scripting"].includes(audio?.status ?? "");
+  const runCategories = taxonomy
+    ? taxonomy.categories.map((category) => category.name)
+    : Array.from(
+        new Set(runs.map((run) => run.category).filter((value): value is string => !!value)),
+      ).sort();
+  const runTags = taxonomy
+    ? taxonomy.tags.map((tag) => tag.name)
+    : Array.from(new Set(runs.flatMap((run) => run.tags ?? []))).sort();
+  const filteredRuns = runs;
   const profileNeedsSetup =
     profile !== null &&
     !profileDismissed &&
@@ -1270,11 +1348,56 @@ export default function App() {
                 New topic
               </button>
             </div>
+            <div className="mt-3 grid gap-2">
+              <select
+                aria-label="Filter by category"
+                value={runFilter.category}
+                onChange={(event) =>
+                  setRunFilter((filter) => ({ ...filter, category: event.target.value }))
+                }
+                className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-2.5 py-1.5 text-xs text-[var(--body)]"
+              >
+                <option value="">All categories</option>
+                {runCategories.map((category) => (
+                  <option key={category} value={category}>
+                    {category}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by tag"
+                value={runFilter.tag}
+                onChange={(event) =>
+                  setRunFilter((filter) => ({ ...filter, tag: event.target.value }))
+                }
+                className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-2.5 py-1.5 text-xs text-[var(--body)]"
+              >
+                <option value="">All tags</option>
+                {runTags.map((tag) => (
+                  <option key={tag} value={tag}>
+                    {tag}
+                  </option>
+                ))}
+              </select>
+              <select
+                aria-label="Filter by verdict"
+                value={runFilter.verdict}
+                onChange={(event) =>
+                  setRunFilter((filter) => ({ ...filter, verdict: event.target.value }))
+                }
+                className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-2.5 py-1.5 text-xs text-[var(--body)]"
+              >
+                <option value="">All verdicts</option>
+                <option value="accept">Accepted</option>
+                <option value="reject">Rejected</option>
+                <option value="published">Published</option>
+              </select>
+            </div>
             <ul className="mt-4 space-y-2">
-              {runs.length === 0 ? (
-                <li className="text-sm text-[var(--body)]">No runs yet.</li>
+              {filteredRuns.length === 0 ? (
+                <li className="text-sm text-[var(--body)]">No runs match.</li>
               ) : (
-                runs.map((run) => (
+                filteredRuns.map((run) => (
                   <li key={run.id}>
                     <button
                       onClick={() => {
@@ -1288,6 +1411,13 @@ export default function App() {
                       }`}
                     >
                       <span className="block text-sm leading-5">{run.topic}</span>
+                      {run.category || (run.tags ?? []).length ? (
+                        <span className="mt-0.5 block truncate text-[11px] text-[var(--muted)]">
+                          {[run.category, ...(run.tags ?? []).slice(0, 3)]
+                            .filter(Boolean)
+                            .join(", ")}
+                        </span>
+                      ) : null}
                       <span
                         className={`mt-0.5 block text-xs ${
                           run.status === "research_ready"
@@ -1976,6 +2106,44 @@ export default function App() {
                     {detail.brief && !detail.article ? (
                       <>
                     <section>
+                      <h2 className="text-sm text-[var(--muted)]">Category and tags</h2>
+                      <div className="mt-2 flex flex-wrap items-end gap-2">
+                        <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                          Category
+                          <input
+                            value={briefScopes.category}
+                            onChange={(event) =>
+                              setBriefScopes((scope) => ({
+                                ...scope,
+                                category: event.target.value,
+                              }))
+                            }
+                            placeholder="e.g. Agents"
+                            className="w-48 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm text-[var(--ink)]"
+                          />
+                        </label>
+                        <label className="flex flex-1 flex-col gap-1 text-xs text-[var(--muted)]">
+                          Tags (comma separated)
+                          <input
+                            value={briefScopes.tags}
+                            onChange={(event) =>
+                              setBriefScopes((scope) => ({ ...scope, tags: event.target.value }))
+                            }
+                            placeholder="prompt caching, cost"
+                            className="w-full rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm text-[var(--ink)]"
+                          />
+                        </label>
+                        <button
+                          onClick={saveBriefScopes}
+                          disabled={busy}
+                          className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+                        >
+                          Save scopes
+                        </button>
+                      </div>
+                    </section>
+
+                    <section className="border-t border-[var(--rule)] pt-6">
                       <h2 className="text-sm text-[var(--muted)]">Angle</h2>
                       <p className="serif mt-1 max-w-[62ch] text-[21px] leading-[1.55]">
                         {detail.brief.angle}

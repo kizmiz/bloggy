@@ -422,3 +422,38 @@ def test_researcher_uses_previously_scoped_fragments(db: str) -> None:
         )
     fragments = PromptStore().active_for("researcher")
     assert fragments and fragments[0]["text"] == "Prefer primary sources."
+
+
+def test_taxonomy_filters_and_brief_scope_update(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    brief = service.update_brief_scopes(run["id"], "Machine Learning", ["LLM", "Training"])
+    assert brief["category"] == "Machine Learning"
+    assert brief["tags"] == ["LLM", "Training"]
+    rows = service.list_runs(category="machine learning")
+    assert any(row["id"] == run["id"] for row in rows)
+    rows = service.list_runs(tag="llm")
+    assert any(row["id"] == run["id"] for row in rows)
+    taxonomy = service.taxonomy()
+    assert taxonomy["categories"][0]["name"] == "Machine Learning"
+    assert any(tag["name"] == "LLM" for tag in taxonomy["tags"])
+
+
+def test_wordpress_same_origin_redirect_message() -> None:
+    import httpx
+
+    from bloggy.providers.wordpress import WordPressClient, WordPressError
+
+    def redirect(request):
+        return httpx.Response(302, headers={"location": "/wp-login.php"})
+
+    client = WordPressClient(
+        "https://site.example",
+        "user",
+        "pass",
+        client=httpx.Client(transport=httpx.MockTransport(redirect)),
+    )
+    with pytest.raises(WordPressError) as excinfo:
+        client.me()
+    assert "redirected to /wp-login.php" in str(excinfo.value)

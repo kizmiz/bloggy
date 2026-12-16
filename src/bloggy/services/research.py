@@ -11,6 +11,7 @@ import threading
 import time
 import uuid
 import zipfile
+from collections import Counter
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -267,20 +268,45 @@ class ResearchService:
             text=text,
         )
 
+    def _scope_rows(
+        self, session, *, include_deleted: bool  # type: ignore[no-untyped-def]
+    ) -> list[tuple[str, list]]:
+        article_rows = ArticleRepository(session, self.tenant_id).taxonomy(
+            include_deleted=include_deleted
+        )
+        brief_rows = BriefRepository(session, self.tenant_id).taxonomy(
+            include_deleted=include_deleted
+        )
+        merged: dict[int, tuple[str, list]] = {
+            run_id: (category, tags) for run_id, category, tags in article_rows
+        }
+        for run_id, category, tags in brief_rows:
+            merged.setdefault(run_id, (category, tags))
+        return list(merged.values())
+
     def _known_scopes(self, session) -> dict[str, list[str]]:  # type: ignore[no-untyped-def]
-        known_categories: set[str] = set()
-        known_tags: set[str] = set()
-        article_repo = ArticleRepository(session, self.tenant_id)
-        for run_row in RunRepository(session, self.tenant_id).list(
-            include_deleted=True, limit=200
-        ):
-            article_row = article_repo.get_for_run(run_row.id)
-            if article_row is None:
-                continue
-            if article_row.category:
-                known_categories.add(article_row.category)
-            known_tags.update(article_row.tags or [])
-        return {"categories": sorted(known_categories), "tags": sorted(known_tags)}
+        cat_counts: dict[str, Counter] = {}
+        tag_counts: dict[str, Counter] = {}
+        rows = self._scope_rows(session, include_deleted=True)
+        for category, tags in rows:
+            cleaned = (category or "").strip()
+            if cleaned:
+                bucket = cat_counts.setdefault(cleaned.casefold(), Counter())
+                bucket[cleaned] += 1
+            for tag in tags or []:
+                cleaned_tag = str(tag).strip()
+                if cleaned_tag:
+                    bucket = tag_counts.setdefault(cleaned_tag.casefold(), Counter())
+                    bucket[cleaned_tag] += 1
+
+        def pick(counts: dict[str, Counter], cap: int) -> list[str]:
+            ordered = sorted(
+                counts.values(),
+                key=lambda counter: (-sum(counter.values()), -max(counter.values())),
+            )
+            return [counter.most_common(1)[0][0] for counter in ordered[:cap]]
+
+        return {"categories": pick(cat_counts, 20), "tags": pick(tag_counts, 40)}
 
     def _refresh_config(self) -> None:
         if self._config_is_default:
@@ -461,7 +487,7 @@ class ResearchService:
                 open_questions=brief.open_questions,
                 uncertainties=brief.uncertainties,
                 suggested_feedback=[item.model_dump() for item in brief.suggested_feedback],
-                category=brief.category,
+                category=brief.category[:120],
                 tags=brief.tags,
             )
             SourceRepository(session, self.tenant_id).create_many(
@@ -809,15 +835,30 @@ class ResearchService:
                         )
                 break
             try:
-                if current.category or current.tags:
+                brief_category = brief_dict.get("category") or ""
+                brief_tags = list(brief_dict.get("tags") or [])
+                union_category = current.category or brief_category
+                union_tags = sorted({*brief_tags, *current.tags})
+                if union_category or union_tags:
                     candidate_text, candidate_ids = self.prompts.assemble(
                         drafter_system_prompt(profile_dict),
                         "drafter",
-                        category=current.category,
-                        tags=current.tags,
+                        category=union_category,
+                        tags=union_tags,
                     )
-                    if candidate_ids != fragment_ids:
+                    if set(candidate_ids) > set(fragment_ids):
                         system_text, fragment_ids = candidate_text, candidate_ids
+                        with session_scope() as session:
+                            SnapshotRepository(session, self.tenant_id).create(
+                                run_id,
+                                "drafter",
+                                system_text,
+                                {
+                                    "model": self.config.model,
+                                    "fragments": fragment_ids,
+                                    "revision": round_index + 1,
+                                },
+                            )
                 revision, revision_usage = self.drafter(
                     topic=topic,
                     brief=brief_dict,
@@ -1235,10 +1276,115 @@ class ResearchService:
 
     # ---- reads ----------------------------------------------------------
 
-    def list_runs(self, status: str | None = None, limit: int = 50) -> list[dict]:
+    def list_runs(
+        self,
+        status: str | None = None,
+        limit: int = 50,
+        *,
+        category: str | None = None,
+        tag: str | None = None,
+        verdict: str | None = None,
+    ) -> list[dict]:
         with session_scope() as session:
-            runs = RunRepository(session, self.tenant_id).list(status=status, limit=limit)
-            return [run_to_dict(run) for run in runs]
+            run_repo = RunRepository(session, self.tenant_id)
+            article_repo = ArticleRepository(session, self.tenant_id)
+            brief_repo = BriefRepository(session, self.tenant_id)
+            runs = run_repo.list(status=status, limit=500)
+            run_ids = [run.id for run in runs]
+            articles = {
+                run_id: (category, tags, status)
+                for run_id, category, tags, status in article_repo.summaries_for_runs(
+                    run_ids
+                )
+            }
+            briefs = {row.run_id: row for row in brief_repo.list_for_runs(run_ids)}
+            rows: list[dict] = []
+            cat_key = (category or "").strip().casefold()
+            tag_key = (tag or "").strip().casefold()
+            verdict_key = (verdict or "").strip().lower()
+            for run in runs:
+                article = articles.get(run.id)
+                brief = briefs.get(run.id)
+                row_category = (
+                    (article[0] if article and article[0] else "")
+                    or (brief.category if brief else "")
+                )
+                row_tags = list(article[1]) if article and article[1] else (
+                    list(brief.tags or []) if brief else []
+                )
+                published = bool(article and article[2] == "published")
+                if cat_key and row_category.strip().casefold() != cat_key:
+                    continue
+                if tag_key and tag_key not in {str(t).strip().casefold() for t in row_tags}:
+                    continue
+                if verdict_key:
+                    if verdict_key == "published" and not published:
+                        continue
+                    if verdict_key in ("accept", "reject") and (run.verdict or "") != verdict_key:
+                        continue
+                rows.append(
+                    {
+                        **run_to_dict(run),
+                        "category": row_category,
+                        "tags": row_tags,
+                        "published": published,
+                    }
+                )
+                if len(rows) >= limit:
+                    break
+            return rows
+
+    def taxonomy(self) -> dict:
+        with session_scope() as session:
+            cat_counts: dict[str, Counter] = {}
+            tag_counts: dict[str, Counter] = {}
+            cat_tags: dict[str, set[str]] = {}
+            for category, tags in self._scope_rows(session, include_deleted=False):
+                cleaned = (category or "").strip()
+                if cleaned:
+                    bucket = cat_counts.setdefault(cleaned.casefold(), Counter())
+                    bucket[cleaned] += 1
+                for tag in tags or []:
+                    cleaned_tag = str(tag).strip()
+                    if not cleaned_tag:
+                        continue
+                    bucket = tag_counts.setdefault(cleaned_tag.casefold(), Counter())
+                    bucket[cleaned_tag] += 1
+                    if cleaned:
+                        cat_tags.setdefault(cleaned.casefold(), set()).add(cleaned_tag)
+            categories = []
+            for key, counter in sorted(
+                cat_counts.items(), key=lambda item: -sum(item[1].values())
+            ):
+                name = counter.most_common(1)[0][0]
+                categories.append(
+                    {
+                        "name": name,
+                        "count": sum(counter.values()),
+                        "tags": sorted(cat_tags.get(key, set())),
+                    }
+                )
+            tags = [
+                {"name": counter.most_common(1)[0][0], "count": sum(counter.values())}
+                for _, counter in sorted(
+                    tag_counts.items(), key=lambda item: -sum(item[1].values())
+                )
+            ]
+            return {"categories": categories, "tags": tags}
+
+    def update_brief_scopes(self, run_id: int, category: str, tags: list[str]) -> dict:
+        category = category.strip()[:120]
+        cleaned_tags = [tag.strip() for tag in tags if tag.strip()][:12]
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            repo = BriefRepository(session, self.tenant_id)
+            brief = repo.get_for_run(run_id)
+            if brief is None:
+                raise NotFound(f"Run {run_id} has no research brief")
+            repo.update(brief, category=category, tags=cleaned_tags)
+            return brief_to_dict(brief)
 
     def get_run(self, run_id: int) -> dict:
         with session_scope() as session:

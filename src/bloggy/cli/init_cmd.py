@@ -156,13 +156,13 @@ def run_init(
     env_name = ENV_KEYS.get(provider, "API key")
     env_value = os.environ.get(env_name) if env_name else None
 
-    def _key_valid(candidate: str) -> bool:
+    def _key_status(candidate: str) -> bool | None:
         if skip_validation:
             return True
         result = validate_provider_key(provider, candidate)
         if result is None:
             typer.echo("Could not validate the API key (network unavailable). Continuing.")
-        return result is not False
+        return result
 
     def _store_key(candidate: str) -> None:
         where = store_key(provider, candidate)
@@ -171,9 +171,21 @@ def run_init(
                 "Warning: keychain unavailable; stored the key in ~/.bloggy/secrets.json (0600)."
             )
 
+    def _prompt_new_key(label: str) -> bool:
+        for _ in range(3):
+            entered = typer.prompt(label, hide_input=True, default="")
+            candidate = entered.strip()
+            if not candidate:
+                return False
+            if _key_status(candidate) is not False:
+                _store_key(candidate)
+                return True
+            typer.echo("The provider rejected that API key.")
+        return False
+
     explicit_key = api_key.strip() if api_key and api_key.strip() else None
     if explicit_key:
-        if not _key_valid(explicit_key):
+        if _key_status(explicit_key) is False:
             typer.echo("The provider rejected that API key. Fix it and run `bloggy init` again.")
             raise typer.Exit(code=2)
         _store_key(explicit_key)
@@ -182,21 +194,30 @@ def run_init(
         found = get_dotenv_key(provider) if not env_value else None
         dotenv_key: str | None = None
         dotenv_source = None
+        validated = False
         if found:
             dotenv_key, dotenv_source = found
             if dotenv_key != stored_key:
-                if _key_valid(dotenv_key):
+                status = _key_status(dotenv_key)
+                if status is True or (status is None and stored_key is None):
                     _store_key(dotenv_key)
                     stored_key = dotenv_key
+                    validated = True
                     typer.echo(f"Using {env_name} from {dotenv_source}")
-                else:
+                elif status is False:
                     typer.echo(
                         f"{env_name} in {dotenv_source} was rejected. Update it or pass --api-key."
                     )
-                    if stored_key is None:
+                    if stored_key is None and not interactive:
                         raise typer.Exit(code=2)
-        if stored_key is not None:
-            if not _key_valid(stored_key):
+                else:
+                    typer.echo(
+                        f"Could not validate {env_name} from {dotenv_source}; "
+                        "keeping the stored key."
+                    )
+        if stored_key is not None and not validated:
+            status = _key_status(stored_key)
+            if status is False:
                 if env_value:
                     typer.echo(
                         f"{env_name} in the environment was rejected and takes priority over "
@@ -208,37 +229,12 @@ def run_init(
                         "The stored API key was rejected. Pass a new key with `--api-key`."
                     )
                     raise typer.Exit(code=2)
-                recovered = False
-                for _ in range(3):
-                    entered = typer.prompt(
-                        f"{provider} API key was rejected. Enter a new key (blank to skip)",
-                        hide_input=True,
-                        default="",
-                    )
-                    candidate = entered.strip()
-                    if not candidate:
-                        break
-                    if _key_valid(candidate):
-                        _store_key(candidate)
-                        recovered = True
-                        break
-                    typer.echo("The provider rejected that key too.")
-                if not recovered:
+                if not _prompt_new_key(
+                    f"{provider} API key was rejected. Enter a new key (blank to skip)"
+                ):
                     raise typer.Exit(code=2)
-        elif dotenv_key is None and interactive:
-            for _ in range(3):
-                entered = typer.prompt(
-                    f"{provider} API key (leave blank to skip)", hide_input=True, default=""
-                )
-                candidate = entered.strip()
-                if not candidate:
-                    break
-                if _key_valid(candidate):
-                    _store_key(candidate)
-                    break
-                typer.echo("The provider rejected that API key.")
-            else:
-                raise typer.Exit(code=2)
+        elif stored_key is None and interactive:
+            _prompt_new_key(f"{provider} API key (leave blank to skip)")
 
     # Logfire tracing is optional: explicit flag, existing storage, .env, then prompt.
     logfire_to_store = logfire_token.strip() if logfire_token and logfire_token.strip() else None

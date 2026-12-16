@@ -71,6 +71,11 @@ class RunCreate(BaseModel):
     direct_draft: bool = False
 
 
+class BriefScopesUpdate(BaseModel):
+    category: str = ""
+    tags: list[str] = Field(default_factory=list)
+
+
 class ResearchVerdict(BaseModel):
     reasons: list[str] = Field(default_factory=list)
     comment: str | None = None
@@ -288,11 +293,44 @@ def create_run(
 @router.get("/api/v1/runs")
 def list_runs(
     status: str | None = None,
+    category: str | None = None,
+    tag: str | None = None,
+    verdict: str | None = None,
     limit: int = 50,
     service: ResearchService = Depends(get_research_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    return {"runs": service.list_runs(status=status, limit=min(limit, 200))}
+    return {
+        "runs": service.list_runs(
+            status=status,
+            limit=min(limit, 200),
+            category=category,
+            tag=tag,
+            verdict=verdict,
+        )
+    }
+
+
+@router.get("/api/v1/taxonomy")
+def get_taxonomy(
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.taxonomy()
+
+
+@router.patch("/api/v1/runs/{run_id}/brief")
+def update_brief_scopes(
+    run_id: int,
+    body: BriefScopesUpdate,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.update_brief_scopes(run_id, body.category, body.tags)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
 
 
 @router.get("/api/v1/runs/{run_id}")

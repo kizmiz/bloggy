@@ -85,12 +85,24 @@ class WordPressClient:
         if 300 <= response.status_code < 400:
             location = response.headers.get("location") or ""
             target = ""
+            parsed = None
             if location:
                 from urllib.parse import urljoin, urlparse
 
                 resolved = urljoin(url, location)
                 parsed = urlparse(resolved)
                 target = f"{parsed.scheme}://{parsed.netloc}"
+            request_origin = ""
+            if location:
+                from urllib.parse import urlparse
+
+                request_parsed = urlparse(url)
+                request_origin = f"{request_parsed.scheme}://{request_parsed.netloc}"
+            if target and target == request_origin and parsed is not None:
+                raise WordPressError(
+                    f"WordPress REST API is being redirected to {parsed.path or '/'}; "
+                    "check permalinks or security plugins."
+                )
             raise WordPressError(
                 f"WordPress site redirects to {target or 'another URL'}; reconnect using that URL."
             )

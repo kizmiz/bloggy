@@ -303,6 +303,40 @@ class BriefRepository:
             )
         )
 
+    def taxonomy(self, *, include_deleted: bool = False) -> list[tuple[int, str, list]]:
+        stmt = select(
+            ResearchBrief.run_id, ResearchBrief.category, ResearchBrief.tags
+        ).join(Run, Run.id == ResearchBrief.run_id).where(
+            ResearchBrief.tenant_id == self.tenant_id, Run.tenant_id == self.tenant_id
+        )
+        if not include_deleted:
+            stmt = stmt.where(Run.deleted_at.is_(None))
+        rows = self.session.execute(stmt).all()
+        return [
+            (int(run_id), category or "", list(tags or []))
+            for run_id, category, tags in rows
+        ]
+
+    def list_for_runs(self, run_ids: list[int]) -> list[ResearchBrief]:
+        if not run_ids:
+            return []
+        return list(
+            self.session.scalars(
+                select(ResearchBrief).where(
+                    ResearchBrief.tenant_id == self.tenant_id,
+                    ResearchBrief.run_id.in_(run_ids),
+                )
+            )
+        )
+
+    def update(self, brief: ResearchBrief, **fields) -> ResearchBrief:  # type: ignore[no-untyped-def]
+        for key, value in fields.items():
+            if value is not None and hasattr(brief, key):
+                setattr(brief, key, value)
+        self.session.commit()
+        self.session.refresh(brief)
+        return brief
+
 
 class SourceRepository:
     def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
@@ -462,6 +496,44 @@ class ArticleRepository:
                 Article.tenant_id == self.tenant_id, Article.run_id == run_id
             )
         )
+
+    def taxonomy(self, *, include_deleted: bool = False) -> list[tuple[int, str, list]]:
+        stmt = select(Article.run_id, Article.category, Article.tags).join(
+            Run, Run.id == Article.run_id
+        ).where(Article.tenant_id == self.tenant_id, Run.tenant_id == self.tenant_id)
+        if not include_deleted:
+            stmt = stmt.where(Run.deleted_at.is_(None))
+        rows = self.session.execute(stmt).all()
+        return [
+            (int(run_id), category or "", list(tags or []))
+            for run_id, category, tags in rows
+        ]
+
+    def list_for_runs(self, run_ids: list[int]) -> list[Article]:
+        if not run_ids:
+            return []
+        return list(
+            self.session.scalars(
+                select(Article).where(
+                    Article.tenant_id == self.tenant_id, Article.run_id.in_(run_ids)
+                )
+            )
+        )
+
+    def summaries_for_runs(
+        self, run_ids: list[int]
+    ) -> list[tuple[int, str, list, str]]:
+        if not run_ids:
+            return []
+        rows = self.session.execute(
+            select(Article.run_id, Article.category, Article.tags, Article.status).where(
+                Article.tenant_id == self.tenant_id, Article.run_id.in_(run_ids)
+            )
+        ).all()
+        return [
+            (int(run_id), category or "", list(tags or []), status or "")
+            for run_id, category, tags, status in rows
+        ]
 
     def update(self, article: Article, **fields) -> Article:  # type: ignore[no-untyped-def]
         for key, value in fields.items():
