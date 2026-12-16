@@ -736,10 +736,26 @@ class ResearchService:
                     "comment": run.verdict_comment or "",
                 }
             scopes_locked = bool(brief.scopes_locked)
+            source_rows = SourceRepository(session, self.tenant_id).list_for_run(run_id)
+            rejected_urls = {
+                source.url for source in source_rows if source.status == "rejected"
+            }
             sources = [
                 source_to_dict(source)
-                for source in SourceRepository(session, self.tenant_id).list_for_run(run_id)
+                for source in source_rows
+                if source.status != "rejected"
             ]
+            if rejected_urls:
+                kept_claims = []
+                for claim in brief_dict.get("key_claims") or []:
+                    urls = [
+                        url
+                        for url in (claim.get("source_urls") or [])
+                        if url not in rejected_urls
+                    ]
+                    if urls or not claim.get("source_urls"):
+                        kept_claims.append({**claim, "source_urls": urls})
+                brief_dict["key_claims"] = kept_claims
             profile = ProfileRepository(session, self.tenant_id).get()
             profile_dict = profile_to_dict(profile) if profile else None
             topic = run.topic
@@ -1180,8 +1196,8 @@ class ResearchService:
                 run,
                 status=status,
                 verdict=verdict,
-                verdict_reason="; ".join(reasons or []) or None,
-                verdict_comment=comment,
+                verdict_reason="; ".join(reasons or []),
+                verdict_comment=comment or "",
             )
             FeedbackRepository(session, self.tenant_id).create(
                 run_id,
@@ -1227,8 +1243,8 @@ class ResearchService:
                 run,
                 status=status,
                 verdict=verdict,
-                verdict_reason="; ".join(reasons or []) or None,
-                verdict_comment=comment,
+                verdict_reason="; ".join(reasons or []),
+                verdict_comment=comment or "",
             )
             FeedbackRepository(session, self.tenant_id).create(
                 run_id,

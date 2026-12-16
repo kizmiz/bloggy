@@ -689,3 +689,20 @@ def test_fetch_text_streams_with_limits(monkeypatch) -> None:
         ),
     )
     assert "Hello" in fetch_module.fetch_text("https://example.com")
+
+
+def test_rejected_source_is_not_passed_to_drafter(db: str) -> None:
+    captured: dict = {}
+    service = _service(drafter=fake_drafter_factory(captured))
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    with session_scope() as session:
+        from bloggy.core.repositories import SourceRepository
+
+        source = SourceRepository(session).list_for_run(run["id"])[0]
+        SourceRepository(session).update(source, status="rejected")
+        rejected_url = source.url
+    service.draft(run["id"])
+    urls = [source["url"] for source in captured["sources"]]
+    assert rejected_url not in urls
+    assert len(urls) == 1

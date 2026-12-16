@@ -667,6 +667,8 @@ export default function App() {
   useEffect(() => {
     setVersionIndex(null);
     setError(null);
+    setReasons([]);
+    setComment("");
   }, [selectedId]);
 
   const scopeSource = detail?.article ?? detail?.brief;
@@ -2431,7 +2433,7 @@ export default function App() {
                           rows={2}
                           value={comment}
                           onChange={(event) => setComment(event.target.value)}
-                          placeholder="Add a note for the researcher (optional)"
+                          placeholder="Note for the drafter, or why you're rejecting (optional)"
                           className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6"
                         />
 
