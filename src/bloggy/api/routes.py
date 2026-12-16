@@ -939,7 +939,11 @@ def telegram_status(
     service: TelegramService = Depends(get_telegram_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    return service.status()
+    try:
+        return service.status()
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
 
 
 @router.post("/api/v1/telegram/link")
@@ -947,7 +951,11 @@ def telegram_link(
     service: TelegramService = Depends(get_telegram_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    return service.link()
+    try:
+        return service.link()
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
 
 
 @router.delete("/api/v1/telegram/unlink")
@@ -955,7 +963,11 @@ def telegram_unlink(
     service: TelegramService = Depends(get_telegram_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    return service.unlink()
+    try:
+        return service.unlink()
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
 
 
 @router.get("/api/v1/connectors")

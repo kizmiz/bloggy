@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import os
 import secrets
 import threading
 import time
@@ -85,6 +86,7 @@ class TelegramService:
         self.video = video or VideoService(config=self.config)
         self.audio = audio or AudioService(config=self.config)
         self.transport = transport
+        self._injected_transport = transport is not None
         self.base_url = base_url.rstrip("/")
         self._worker: threading.Thread | None = None
         self._stop = threading.Event()
@@ -92,6 +94,14 @@ class TelegramService:
     # ---- pairing / status ----------------------------------------------
 
     def link(self) -> dict[str, Any]:
+        if not self._injected_transport:
+            if not get_key("telegram"):
+                raise InvalidState(
+                    "Telegram bot token is not configured. Run `bloggy init` or set "
+                    "TELEGRAM_BOT_TOKEN."
+                )
+            self.start_worker()
+        polling = bool(self._worker and self._worker.is_alive())
         code = secrets.token_hex(3).upper()
         expires = utcnow() + PAIRING_TTL
         with session_scope() as session:
@@ -102,15 +112,21 @@ class TelegramService:
             "code": code,
             "expires_at": expires.isoformat(),
             "bot": self.config.telegram_bot_username or None,
+            "polling": polling,
             "instruction": f"Send /start {code} to your Telegram bot.",
         }
 
     def status(self) -> dict[str, Any]:
+        token = bool(get_key("telegram"))
+        if token and not self._injected_transport:
+            self.start_worker()
+        polling = bool(self._worker and self._worker.is_alive())
         with session_scope() as session:
             links = ChannelRepository(session, self.tenant_id).linked("telegram")
             rows = [channel_to_dict(link) for link in links]
         return {
-            "token_configured": bool(get_key("telegram")),
+            "token_configured": token,
+            "polling": polling,
             "bot": self.config.telegram_bot_username or None,
             "linked": rows,
         }
@@ -384,6 +400,10 @@ class TelegramService:
     # ---- long-poll worker ----------------------------------------------
 
     def start_worker(self) -> bool:
+        if os.environ.get("BLOGGY_DISABLE_TELEGRAM"):
+            return False
+        if self._injected_transport:
+            return False
         if self.transport is None:
             token = get_key("telegram")
             if not token:

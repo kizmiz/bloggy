@@ -62,6 +62,14 @@ class FakeTTS:
         return []
 
 
+class FakeTelegramTransport:
+    def send_message(self, chat_id: str, text: str, reply_markup=None):
+        return {"ok": True}
+
+    def answer_callback(self, callback_id: str, text: str = ""):
+        return {"ok": True}
+
+
 class FakeWordPress:
     def publish(self, title: str, content: str, status: str = "draft", **kwargs) -> dict:
         return {"id": 7, "link": "https://site.example/post-7", "status": status}
@@ -162,6 +170,7 @@ def main() -> int:
         research=app.state.research_service,
         video=video_service,
         audio=audio_service,
+        transport=FakeTelegramTransport(),
     )
     write_runtime(Runtime(host="127.0.0.1", port=port, pid=os.getpid()))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

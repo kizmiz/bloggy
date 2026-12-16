@@ -48,7 +48,8 @@ class PromptStore:
         category: str | None = None,
         tags: list[str] | None = None,
     ) -> list[dict[str, Any]]:
-        tags = tags or []
+        category_key = (category or "").strip().casefold()
+        tag_keys = {tag.strip().casefold() for tag in (tags or []) if tag.strip()}
         with session_scope() as session:
             repo = PromptRepository(session, self.tenant_id)
             rows = [
@@ -57,8 +58,15 @@ class PromptStore:
                 if fragment.agent_role == agent_role
                 and (
                     fragment.scope_type == "global"
-                    or (fragment.scope_type == "category" and fragment.scope_value == category)
-                    or (fragment.scope_type == "tag" and fragment.scope_value in tags)
+                    or (
+                        fragment.scope_type == "category"
+                        and fragment.scope_value.strip().casefold() == category_key
+                        and bool(category_key)
+                    )
+                    or (
+                        fragment.scope_type == "tag"
+                        and fragment.scope_value.strip().casefold() in tag_keys
+                    )
                 )
             ]
             rows.sort(key=lambda item: (SCOPE_RANK.get(item.scope_type, 9), item.id))
@@ -108,9 +116,15 @@ class PromptStore:
             repo = PromptRepository(session, self.tenant_id)
             for operation in proposal.operations:
                 if operation.op == "add" and operation.text.strip():
+                    scope_type = (operation.scope_type or "global").strip().lower()
+                    scope_value = (operation.scope_value or "").strip()
+                    if scope_type not in ("global", "category", "tag") or (
+                        scope_type != "global" and not scope_value
+                    ):
+                        scope_type, scope_value = "global", ""
                     repo.create_fragment(
-                        scope_type=operation.scope_type,
-                        scope_value=operation.scope_value,
+                        scope_type=scope_type,
+                        scope_value=scope_value,
                         agent_role=operation.agent_role,
                         text=operation.text.strip(),
                         rationale=operation.rationale,

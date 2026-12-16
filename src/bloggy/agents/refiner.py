@@ -9,6 +9,7 @@ from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
 from pydantic_ai.providers.anthropic import AnthropicProvider
 
+from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import RefinementProposal
 from bloggy.agents.settings import anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
@@ -42,6 +43,7 @@ def run_refiner(
     fragments: list[dict[str, Any]],
     profile: dict[str, Any] | None,
     config: Config,
+    known_scopes: dict[str, Any] | None = None,
 ) -> tuple[RefinementProposal, dict[str, Any]]:
     if config.provider != "anthropic":
         raise RefinerError(f"Provider {config.provider!r} is not wired yet.")
@@ -49,13 +51,14 @@ def run_refiner(
     if not key:
         raise RefinerError("No Anthropic API key found. Run `bloggy init`.")
 
-    prompt = "\n\n".join(
-        [
-            "Recent decisions:\n" + json.dumps(feedback, indent=2),
-            "Current fragments:\n" + json.dumps(fragments, indent=2),
-            "Propose the fragment changes now.",
-        ]
-    )
+    blocks = [
+        "Recent decisions:\n" + json.dumps(feedback, indent=2),
+        "Current fragments:\n" + json.dumps(fragments, indent=2),
+    ]
+    if known_scopes:
+        blocks.append("Known categories and tags:\n" + json.dumps(known_scopes, indent=2))
+    blocks.append("Propose the fragment changes now.")
+    prompt = "\n\n".join(blocks)
     agent = Agent(
         model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
         output_type=RefinementProposal,
@@ -66,5 +69,5 @@ def run_refiner(
     try:
         result = agent.run_sync(prompt)
     except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
-        raise RefinerError(f"Prompt refiner failed: {exc}") from exc
+        raise RefinerError(f"Prompt refiner failed: {clean_provider_error(exc)}") from exc
     return result.output, usage_to_dict(result.usage)

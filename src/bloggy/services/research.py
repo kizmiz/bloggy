@@ -254,7 +254,7 @@ class ResearchService:
             raise ValueError(f"Reference not found: {path}")
         data = path.read_bytes()
         safe_name = path.name.replace("/", "_")
-        asset_key = f"references/{run_id}/{safe_name}"
+        asset_key = f"references/{run_id}/{uuid.uuid4().hex[:8]}-{safe_name}"
         self.assets.put(asset_key, data)
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
         text = extract_reference_text(path.name, content_type, data)
@@ -974,6 +974,21 @@ class ResearchService:
             with _refine_lock:
                 with session_scope() as session:
                     feedback_rows = FeedbackRepository(session, self.tenant_id).recent(20)
+                    evidence: dict[int, dict[str, Any]] = {}
+                    for row in feedback_rows:
+                        if row.run_id in evidence:
+                            continue
+                        run_row = RunRepository(session, self.tenant_id).get(
+                            row.run_id, include_deleted=True
+                        )
+                        article_row = ArticleRepository(session, self.tenant_id).get_for_run(
+                            row.run_id
+                        )
+                        evidence[row.run_id] = {
+                            "topic": run_row.topic if run_row else "",
+                            "category": article_row.category if article_row else "",
+                            "tags": list(article_row.tags or []) if article_row else [],
+                        }
                     feedback = [
                         {
                             "id": row.id,
@@ -983,9 +998,26 @@ class ResearchService:
                             "verdict": row.verdict,
                             "reasons": row.reasons,
                             "comment": row.comment,
+                            **evidence.get(row.run_id, {}),
                         }
                         for row in feedback_rows
                     ]
+                    known_categories: set[str] = set()
+                    known_tags: set[str] = set()
+                    article_repo = ArticleRepository(session, self.tenant_id)
+                    for run_row in RunRepository(session, self.tenant_id).list(
+                        include_deleted=True, limit=200
+                    ):
+                        article_row = article_repo.get_for_run(run_row.id)
+                        if article_row is None:
+                            continue
+                        if article_row.category:
+                            known_categories.add(article_row.category)
+                        known_tags.update(article_row.tags or [])
+                    known_scopes = {
+                        "categories": sorted(known_categories),
+                        "tags": sorted(known_tags),
+                    }
                     profile = ProfileRepository(session, self.tenant_id).get()
                     profile_dict = profile_to_dict(profile) if profile else None
                 fragments = self.prompts.snapshot()
@@ -994,6 +1026,7 @@ class ResearchService:
                     fragments=fragments,
                     profile=profile_dict,
                     config=self.config,
+                    known_scopes=known_scopes,
                 )
                 self._record_agent(run_id, "refiner", usage)
                 provenance = [item["id"] for item in feedback]

@@ -232,3 +232,68 @@ def test_resume_incomplete_marks_interrupted_research_failed(db: str) -> None:
     detail = service.get_run(run["id"])
     assert detail["status"] == "failed"
     assert "restarted" in detail["error"]
+
+
+def test_same_named_references_get_distinct_asset_keys(db: str, tmp_path) -> None:
+    from bloggy.core.repositories import ReferenceRepository
+
+    first = tmp_path / "one"
+    second = tmp_path / "two"
+    first.mkdir()
+    second.mkdir()
+    (first / "image.png").write_bytes(b"first")
+    (second / "image.png").write_bytes(b"second")
+    service = _service()
+    run = service.create_run(
+        "topic", [str(first / "image.png"), str(second / "image.png")]
+    )
+    with session_scope() as session:
+        rows = ReferenceRepository(session).list_for_run(run["id"])
+        assert len({row.asset_key for row in rows}) == 2
+
+
+def test_applying_proposal_supersedes_other_proposed_ones(db: str) -> None:
+    from bloggy.agents.schemas import EditProposalBatch, EditProposalItem
+
+    def two_proposals(**kwargs):
+        item = EditProposalItem(
+            headline="Edit",
+            rationale="why",
+            evidence="data",
+            proposed_markdown="## New\n\nBody",
+        )
+        return EditProposalBatch(summary="", proposals=[item, item]), {}
+
+    research = _service()
+    run = research.create_run("topic", direct_draft=True)
+    research.execute(run["id"])
+    service = PerformanceService(config=_config(), managing_editor=two_proposals)
+    proposals = service.generate_proposals(run["id"])["proposals"]
+    service.apply_proposal(proposals[0]["id"])
+    remaining = service.get_proposal(proposals[1]["id"])
+    assert remaining["status"] == "superseded"
+
+
+def test_prompt_scopes_are_case_insensitive(db: str) -> None:
+    from bloggy.agents.schemas import FragmentOperation, RefinementProposal
+    from bloggy.services.prompts import PromptStore
+
+    store = PromptStore()
+    store.apply(
+        RefinementProposal(
+            message="scope",
+            operations=[
+                FragmentOperation(
+                    op="add",
+                    scope_type="Category",
+                    scope_value="Machine Learning",
+                    agent_role="drafter",
+                    text="Use concrete examples.",
+                    rationale="test",
+                )
+            ],
+        ),
+        [1],
+    )
+    fragments = store.active_for("drafter", category="machine learning")
+    assert fragments and fragments[0]["scope_type"] == "category"

@@ -534,6 +534,9 @@ class PerformanceService:
                 note=proposal.headline,
             )
             repo.update(proposal, status="applied", applied_version=version.version)
+            for other in repo.for_run(proposal.run_id):
+                if other.id != proposal.id and other.status == "proposed":
+                    repo.update(other, status="superseded")
             EventRepository(session, self.tenant_id).append(
                 "proposal.applied",
                 entity="run",
