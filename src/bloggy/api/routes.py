@@ -549,6 +549,39 @@ def retry_research(
         raise
 
 
+@router.post("/api/v1/runs/{run_id}/article/redo")
+def redo_article(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.redo_article(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/references/{ref_id}/file")
+def reference_file(
+    run_id: int,
+    ref_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> FileResponse:
+    try:
+        path, media_type, filename = service.reference_file(run_id, ref_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    return FileResponse(
+        path,
+        media_type=media_type,
+        filename=filename,
+        content_disposition_type="inline",
+    )
+
+
 @router.post("/api/v1/runs/{run_id}/research/redo")
 def redo_research(
     run_id: int,

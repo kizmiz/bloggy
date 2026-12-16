@@ -1506,4 +1506,5 @@ def reference_to_dict(reference: Reference) -> dict:
         "content_type": reference.content_type,
         "size": reference.size,
         "has_text": bool(reference.text),
+        "url": f"/api/v1/runs/{reference.run_id}/references/{reference.id}/file",
     }

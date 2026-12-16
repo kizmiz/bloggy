@@ -197,6 +197,16 @@ def build_dataset(
     counts: dict[str, int] = {}
     for record in records:
         counts[record["type"]] = counts.get(record["type"], 0) + 1
+    if fmt in ("anthropic", "openai"):
+        # Chat formats are used for supervised fine-tuning; never train on unapproved drafts.
+        records = [
+            record
+            for record in records
+            if not (record["type"] == "instruction" and record.get("verdict"))
+        ]
+        counts = {}
+        for record in records:
+            counts[record["type"]] = counts.get(record["type"], 0) + 1
     lines = [_format_record(record, fmt) for record in records]
     return {
         "format": fmt,

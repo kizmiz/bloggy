@@ -20,9 +20,11 @@ learn from every decision.
    attempt, `bloggy_redo_research(run_id)` starts a new run that carries the rejection notes and
    skips rejected sources. Per-source calls use `bloggy_update_source`.
 5. Wait for `article_ready`, then present the draft, category/tags, SEO score and section blocks.
-6. Record decisions with `bloggy_submit_feedback` (targets: `article`, `section`, `source`,
+6. After `bloggy_reject_article`, `bloggy_redraft_article(run_id)` redrafts in place from the
+   rejection notes and the previous version; `bloggy_retry_draft` restarts a failed draft.
+   Record decisions with `bloggy_submit_feedback` (targets: `article`, `section`, `source`,
    `scene`, `audio`, `research`) and `bloggy_accept_article` / `bloggy_reject_article`.
-7. `bloggy_refine` (or automatic refinement) turns the feedback into learned prompt commits.
+7. `bloggy_refine(run_id)` (or automatic refinement) turns the feedback into learned prompt commits.
 8. Browse the ontology with `bloggy_taxonomy` and filter runs with
    `bloggy_list_runs(category=..., tag=..., verdict=...)`; fix scopes before drafting with
    `bloggy_set_brief_scopes`.

@@ -752,6 +752,53 @@ class ResearchService:
         self.start_async(new_id)
         return self.get_run(new_id)
 
+    def reference_file(self, run_id: int, ref_id: int) -> tuple[str, str, str]:
+        with session_scope() as session:
+            if RunRepository(session, self.tenant_id).get(run_id) is None:
+                raise NotFound(f"Run {run_id} not found")
+            ref = next(
+                (
+                    row
+                    for row in ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
+                    if row.id == ref_id
+                ),
+                None,
+            )
+            if ref is None:
+                raise NotFound(f"Reference {ref_id} not found on run {run_id}")
+            key, media_type, filename = ref.asset_key, ref.content_type, ref.filename
+        if not self.assets.exists(key):
+            raise NotFound(f"Reference file {filename} is missing")
+        return self.assets.location(key), media_type, filename
+
+    def redo_article(self, run_id: int) -> dict:
+        """Redraft a rejected article in place, using the rejection notes and previous draft."""
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status != "article_rejected":
+                raise InvalidState(f"Run {run_id} is {run.status}, not article_rejected")
+            if ArticleRepository(session, self.tenant_id).get_for_run(run_id) is None:
+                raise InvalidState(f"Run {run_id} has no draft to redo")
+            config = dict(run.config or {})
+            config["redraft"] = True
+            RunRepository(session, self.tenant_id).update(
+                run, status="research_accepted", config=config, clear_error=True
+            )
+            EventRepository(session, self.tenant_id).append(
+                "article.redraft",
+                entity="run",
+                entity_id=str(run_id),
+                payload={
+                    "reasons": run.verdict_reason or "",
+                    "comment": run.verdict_comment or "",
+                },
+            )
+        if not self.start_draft_async(run_id):
+            raise InvalidState(f"Run {run_id} is already drafting")
+        return self.get_run(run_id)
+
     def resume_incomplete(self) -> int:
         queued_ids: list[int] = []
         interrupted_ids: list[int] = []
@@ -853,6 +900,14 @@ class ResearchService:
             if brief is None:
                 raise InvalidState(f"Run {run_id} has no research brief")
             brief_dict = brief_to_dict(brief)
+            redraft_previous: dict[str, Any] | None = None
+            run_config = dict(run.config or {})
+            if run_config.get("redraft"):
+                existing_article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+                if existing_article is not None:
+                    redraft_previous = {"markdown": existing_article.markdown}
+                run_config.pop("redraft", None)
+                RunRepository(session, self.tenant_id).update(run, config=run_config)
             if run.verdict_reason or run.verdict_comment:
                 brief_dict["editor_notes"] = {
                     "reasons": run.verdict_reason or "",
@@ -899,6 +954,9 @@ class ResearchService:
                 category=brief_dict.get("category") or None,
                 tags=brief_dict.get("tags") or None,
             )
+            extra: dict[str, Any] = {}
+            if redraft_previous is not None:
+                extra["previous"] = redraft_previous
             current, usage = self.drafter(
                 topic=topic,
                 brief=brief_dict,
@@ -907,6 +965,7 @@ class ResearchService:
                 config=self.config,
                 system_prompt=system_text,
                 known_scopes=known_scopes,
+                **extra,
             )
         except Exception as exc:  # noqa: BLE001 - surface on the run
             self._fail_draft(run_id, job.id, exc)

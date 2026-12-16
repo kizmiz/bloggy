@@ -64,6 +64,8 @@ bloggy show 1
 bloggy accept 1
 bloggy reject 1 --reason "Sources are too old" --comment "Prefer 2026 material"
 bloggy redo 1                                # research again with the rejection notes
+bloggy redraft 1                             # redraft a rejected article with your notes
+bloggy refs 1 --open 3                       # open an attached reference file
 bloggy source 1 2 --reject --note "Not a primary source"
 bloggy draft 1
 bloggy article-accept 1
@@ -125,7 +127,9 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   WordPress publishing sends the excerpt, category, tags (created if missing) and SEO meta
   (Yoast/Rank Math description and focus keyword) with the post.
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
-  `--refresh` reads the optional WordPress stats endpoint when available.
+  `--refresh` reads view counts from WordPress once you install the small
+  `wordpress/bloggy-stats.php` plugin (copy it into `wp-content/mu-plugins/`). It reads Jetpack
+  Stats or a post-views plugin; without it, enter metrics by hand.
 - **Managing editor**: `bloggy proposals generate <run>` compares the article's metrics to the
   cohort and proposes edits with rationale and evidence; `bloggy proposals apply <id>` creates a
   new article version, and `bloggy digest` (or the Desk tab) shows the performance summary.

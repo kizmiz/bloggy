@@ -354,10 +354,14 @@ class TelegramService:
         keyboard = None
         if event_type == "research.ready":
             if detail.get("status") != "research_ready":
-                text = (
-                    f"Research done for run #{run_id}: {detail.get('topic', '')} "
-                    "(drafting started)."
-                )
+                state = {
+                    "research_rejected": "brief rejected",
+                    "research_accepted": "brief accepted",
+                    "drafting": "drafting started",
+                    "seo_review": "drafting started",
+                    "article_ready": "draft ready",
+                }.get(str(detail.get("status")), str(detail.get("status") or "updated"))
+                text = f"Research done for run #{run_id}: {detail.get('topic', '')} ({state})."
             else:
                 suggestions = (detail.get("brief") or {}).get("suggested_feedback") or []
                 text = f"Research ready for run #{run_id}: {detail.get('topic', '')}"

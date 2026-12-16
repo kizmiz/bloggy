@@ -65,6 +65,7 @@ bloggy show 1
 bloggy accept 1
 bloggy reject 1 --reason "Sources are too old" --comment "Prefer 2026 material"
 bloggy redo 1                                # research again with the rejection notes
+bloggy redraft 2                             # redraft a rejected article with your notes
 bloggy source 1 2 --reject --note "Not a primary source"
 bloggy article-accept 2                      # accept the draft
 bloggy article-reject 2 --reason "Lede is slow" --comment "Answer first"

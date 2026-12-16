@@ -106,6 +106,31 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("POST", f"/api/v1/runs/{run_id}/research/redo")
 
+    @server.tool(
+        description="Redraft a rejected article in place, using the rejection notes."
+    )
+    def bloggy_redraft_article(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/article/redo")
+
+    @server.tool(description="Start or retry drafting for a run whose research is accepted.")
+    def bloggy_retry_draft(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/draft")
+
+    @server.tool(
+        description="Refine the learned prompt fragments now from recent feedback for a run."
+    )
+    def bloggy_refine(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", "/api/v1/prompts/refine", json_body={"run_id": run_id})
+
+    @server.tool(description="List a run's attached reference files with their open URLs.")
+    def bloggy_references(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        detail = client.request("GET", f"/api/v1/runs/{run_id}")
+        return {"references": detail.get("references") or []}
+
     @server.tool(description="Retry a failed research run.")
     def bloggy_retry_research(run_id: int) -> dict[str, Any]:
         client.ensure_daemon()

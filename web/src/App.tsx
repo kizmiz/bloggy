@@ -182,6 +182,7 @@ type RunDetail = RunSummary & {
     filename: string;
     content_type?: string;
     has_text?: boolean;
+    url?: string;
   }[];
   usage: Record<string, number | null>;
   agent_usage: AgentUsage;
@@ -942,6 +943,21 @@ export default function App() {
     }
   }
 
+  async function redraftArticle() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/article/redo`, { method: "POST" });
+      await loadDetail(selectedId);
+      await loadRuns();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function redoResearch() {
     if (selectedId === null) return;
     setBusy(true);
@@ -1601,9 +1617,13 @@ export default function App() {
                 {detail.references.length ? (
                   <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--muted)]">
                     {detail.references.map((ref) => (
-                      <span
+                      <a
                         key={ref.id}
-                        className="rounded-full border border-[var(--rule)] px-2.5 py-0.5"
+                        href={ref.url ?? `/api/v1/runs/${detail.id}/references/${ref.id}/file`}
+                        target="_blank"
+                        rel="noreferrer"
+                        title={`Open ${ref.filename}`}
+                        className="rounded-full border border-[var(--rule)] px-2.5 py-0.5 hover:border-[var(--ink)] hover:text-[var(--ink)]"
                       >
                         {ref.filename}
                         {ref.has_text === false
@@ -1615,7 +1635,7 @@ export default function App() {
                               ? " (pdf)"
                               : " (not readable)"
                           : ""}
-                      </span>
+                      </a>
                     ))}
                   </div>
                 ) : null}
@@ -1656,6 +1676,22 @@ export default function App() {
                       className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
                     >
                       {detail.error ? "Retry draft" : "Start draft"}
+                    </button>
+                  </div>
+                ) : null}
+
+                {detail.status === "article_rejected" ? (
+                  <div className="mt-8 border-l-2 border-[var(--rule)] pl-3">
+                    <p className="text-sm text-[var(--body)]">
+                      Draft rejected. Redraft it and the drafter will work from your notes and the
+                      previous version.
+                    </p>
+                    <button
+                      onClick={redraftArticle}
+                      disabled={busy}
+                      className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                    >
+                      Redraft with these notes
                     </button>
                   </div>
                 ) : null}

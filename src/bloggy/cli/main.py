@@ -674,6 +674,70 @@ def delete(
 
 
 @app.command()
+def redraft(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id of a rejected article."),
+) -> None:
+    """Redraft a rejected article using the rejection notes."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("POST", f"/api/v1/runs/{run_id}/article/redo"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Run #{run_id} redrafting with your notes.")
+
+
+@app.command()
+def refs(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    open_id: int | None = typer.Option(None, "--open", help="Reference id to open."),
+) -> None:
+    """List a run's reference files, or open one."""
+    detail = _guard(
+        lambda: (client.ensure_daemon(), client.request("GET", f"/api/v1/runs/{run_id}"))[1]
+    )
+    references = detail.get("references") or []
+    if open_id is None:
+        if _json(ctx):
+            typer.echo(json.dumps(references, indent=2))
+            return
+        if not references:
+            typer.echo("No references attached.")
+        for ref in references:
+            typer.echo(f"{ref['id']}  {ref['filename']}  ({ref['content_type']}, {ref['size']} B)")
+        return
+    ref = next((row for row in references if row["id"] == open_id), None)
+    if ref is None:
+        typer.echo(f"Reference {open_id} not found on run #{run_id}.", err=True)
+        raise typer.Exit(code=1)
+    data = _guard(
+        lambda: client.request_bytes(
+            "GET", f"/api/v1/runs/{run_id}/references/{open_id}/file"
+        )
+    )
+    from bloggy.core.config import bloggy_home
+
+    out_dir = bloggy_home() / "tmp" / "references"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / f"{run_id}-{open_id}-{Path(ref['filename']).name}"
+    target.write_bytes(data)
+    typer.echo(str(target))
+    import subprocess
+    import sys
+
+    opener = "open" if sys.platform == "darwin" else "xdg-open"
+    try:
+        subprocess.Popen([opener, str(target)])  # noqa: S603
+    except OSError:
+        typer.echo("Could not launch a viewer; open the path above.", err=True)
+
+
+@app.command()
 def redo(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id of a rejected brief."),

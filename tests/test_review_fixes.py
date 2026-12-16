@@ -1013,3 +1013,57 @@ def test_training_export_formats_preference_and_revisions() -> None:
     }
     formatted = json.loads(_format_record(rejected_instruction, "openai"))
     assert formatted["verdict"] == "pending"
+
+
+def test_redraft_rejected_article_uses_notes_and_previous(db: str) -> None:
+    calls: list[dict] = []
+    base = fake_drafter_factory()
+
+    def drafter(**kwargs):
+        calls.append(kwargs)
+        return base(**kwargs)
+
+    service = _service(drafter=drafter)
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    with pytest.raises(InvalidState):
+        service.redo_article(run["id"])
+    service.decide_article(run["id"], "reject", reasons=["Lede is slow"], comment="Answer first")
+    calls.clear()
+    service.redo_article(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        time.sleep(0.05)
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "article_ready"
+    assert calls[0]["previous"]["markdown"]
+    assert calls[0]["brief"]["editor_notes"]["reasons"] == "Lede is slow"
+    assert len(detail["versions"]) >= 2
+
+
+def test_reference_file_served_only_for_its_run(db: str, tmp_path) -> None:
+    from bloggy.services.research import NotFound
+
+    service = _service()
+    note = tmp_path / "notes.txt"
+    note.write_text("hello")
+    run = service.create_run("topic", [str(note)])
+    other = service.create_run("other")
+    ref = service.get_run(run["id"])["references"][0]
+    path, media_type, filename = service.reference_file(run["id"], ref["id"])
+    assert filename == "notes.txt" and media_type.startswith("text/")
+    assert ref["url"].endswith(f"/references/{ref['id']}/file")
+    with pytest.raises(NotFound):
+        service.reference_file(other["id"], ref["id"])
+
+
+def test_chat_training_formats_skip_unapproved_instructions(db: str) -> None:
+    from bloggy.services.training import build_dataset
+
+    service = _service()
+    pending = service.create_run("pending topic", direct_draft=True)
+    service.execute(pending["id"])
+    jsonl = build_dataset(fmt="jsonl", status="all")
+    assert '"verdict": "pending"' in jsonl["jsonl"]
+    chat = build_dataset(fmt="openai", status="all")
+    assert "pending topic" not in chat["jsonl"]

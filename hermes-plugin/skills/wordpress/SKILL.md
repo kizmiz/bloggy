@@ -68,7 +68,8 @@ When the WordPress.com MCP tools are available (tools such as `wpcom-user-sites`
 ## Loop back into Bloggy
 
 - Record performance with `bloggy metrics <run> --views ... --clicks ... --impressions ...`
-  (`--refresh` reads the optional WordPress stats endpoint when available).
+  (`--refresh` reads views once the repo's `wordpress/bloggy-stats.php` is installed in
+  `wp-content/mu-plugins/`; it uses Jetpack Stats or a post-views plugin).
 - Ask the managing editor for edits with `bloggy proposals generate <run>`; apply with
   `bloggy proposals apply <id>`, then republish.
 - Use the same WordPress post for the article so metrics and edit proposals stay linked.
