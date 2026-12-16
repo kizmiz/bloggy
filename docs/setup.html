@@ -129,6 +129,15 @@ uv run bloggy ping           # starts the daemon and records a test event</code>
       <pre><code>./startup.sh</code></pre>
       <p>Open <code>http://127.0.0.1:7373</code>. Everything local lives under <code>~/.bloggy</code>.</p>
 
+      <h3>Voice (ElevenLabs) and WordPress</h3>
+      <p>
+        For narration, either run <code>bloggy tts setup</code> (offers the official ElevenLabs
+        CLI login, or pastes the key ElevenLabs names <code>ELEVENLABS_API_KEY</code>) or sign in
+        from the web UI <strong>Connectors</strong> page. WordPress can be connected with REST
+        (application password) or WP-CLI (<code>bloggy wordpress connect --mode cli --path
+        /var/www/wordpress</code>), during <code>bloggy init</code>, or from Connectors.
+      </p>
+
       <h3>Docker (one-line deployment)</h3>
       <pre><code>cp .env.example .env      # fill in ANTHROPIC_API_KEY locally
 docker compose up -d --build</code></pre>

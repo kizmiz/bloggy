@@ -80,11 +80,13 @@ bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-chang
 bloggy prompts refine 2
 
 # M6 integrations
+bloggy tts setup                          # ElevenLabs CLI login or ELEVENLABS_API_KEY
 bloggy audio 2 --provider elevenlabs --voice <voice-id> --wait
 bloggy audio-script 2 --generate | --file script.txt
 bloggy train export --format jsonl --out training.jsonl
 bloggy wordpress connect --url https://site --username editor --app-password <app-password>
 bloggy wordpress connect --mode cli --path /var/www/wordpress  # or --ssh user@host
+# Or sign in from the web UI Connectors page (ElevenLabs + WordPress)
 bloggy publish 2 --target wordpress --mode publish
 bloggy publish 2 --target manual --url https://site/post
 bloggy metrics 2 --views 120 --clicks 4 --impressions 500

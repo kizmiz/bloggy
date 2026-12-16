@@ -593,3 +593,75 @@ def test_wp_cli_client_and_service_connect(db: str, home: Path, monkeypatch) -> 
     publication = service.publish(run_id, target="wordpress", mode="publish")
     assert publication["status"] == "published"
     assert publication["wp_post_id"] == 55
+
+
+def test_connectors_api_lists_and_connects_elevenlabs(
+    app_client, auth: dict[str, str], monkeypatch
+) -> None:
+    import bloggy.services.connectors as connectors
+
+    stored: dict[str, str] = {}
+    monkeypatch.setattr(
+        connectors, "store_key", lambda provider, key: stored.update({provider: key}) or "file"
+    )
+    monkeypatch.setattr(connectors, "get_key", lambda provider: stored.get(provider))
+    monkeypatch.setattr(connectors, "delete_key", lambda provider: stored.pop(provider, None))
+
+    overview = app_client.get("/api/v1/connectors", headers=auth)
+    assert overview.status_code == 200
+    body = overview.json()
+    assert body["elevenlabs"]["configured"] is False
+    assert body["elevenlabs"]["env_var"] == "ELEVENLABS_API_KEY"
+    assert "wordpress" in body
+
+    connected = app_client.post(
+        "/api/v1/connectors/elevenlabs",
+        headers=auth,
+        json={"api_key": "xi-test-key", "voice": "voice-1"},
+    )
+    assert connected.status_code == 200
+    assert connected.json()["configured"] is True
+    assert connected.json()["voice"] == "voice-1"
+    assert stored["elevenlabs"] == "xi-test-key"
+
+    disconnected = app_client.delete("/api/v1/connectors/elevenlabs", headers=auth)
+    assert disconnected.json()["configured"] is False
+    assert "elevenlabs" not in stored
+
+
+def test_elevenlabs_setup_uses_cli_login_and_key_name(monkeypatch) -> None:
+    import bloggy.cli.voice_setup as voice_setup
+
+    stored: dict[str, str] = {}
+    calls: list[list[str]] = []
+
+    class Result:
+        def __init__(self, returncode: int) -> None:
+            self.returncode = returncode
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if cmd[-2:] == ["auth", "status"]:
+            return Result(1)
+        if cmd[-2:] == ["auth", "login"]:
+            return Result(0)
+        return Result(0)
+
+    monkeypatch.setattr(voice_setup, "get_stored_key", lambda provider: stored.get(provider))
+    monkeypatch.setattr(voice_setup, "get_dotenv_key", lambda provider: None)
+    monkeypatch.setattr(
+        voice_setup, "store_key", lambda provider, key: stored.update({provider: key}) or "file"
+    )
+    monkeypatch.setattr(voice_setup.shutil, "which", lambda name: "/usr/local/bin/elevenlabs")
+    monkeypatch.setattr(voice_setup.subprocess, "run", fake_run)
+    monkeypatch.setattr(voice_setup.typer, "prompt", lambda *args, **kwargs: "xi-from-prompt")
+
+    result = voice_setup.setup_elevenlabs(interactive=True, use_cli=True)
+    assert result["configured"] is True
+    assert result["env_var"] == "ELEVENLABS_API_KEY"
+    assert stored["elevenlabs"] == "xi-from-prompt"
+    assert any(cmd[-2:] == ["auth", "login"] for cmd in calls)
+
+    direct = voice_setup.setup_elevenlabs(interactive=False, api_key="xi-direct")
+    assert direct["source"] == "key"
+    assert stored["elevenlabs"] == "xi-direct"

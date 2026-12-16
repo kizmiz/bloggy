@@ -94,6 +94,7 @@ def run_init(
     tts_provider: str | None = None,
     tts_voice: str | None = None,
     voice_consent: bool = False,
+    elevenlabs_cli: bool = False,
     telegram_token: str | None = None,
     telegram_bot: str | None = None,
     wordpress_mode: str | None = None,
@@ -186,7 +187,11 @@ def run_init(
     if tts_provider in ("", "none", None):
         tts_provider = None
     if tts_provider:
-        if get_stored_key(tts_provider) is None:
+        if tts_provider == "elevenlabs":
+            from bloggy.cli.voice_setup import setup_elevenlabs
+
+            setup_elevenlabs(interactive=interactive, use_cli=elevenlabs_cli)
+        elif get_stored_key(tts_provider) is None:
             found_tts = get_dotenv_key(tts_provider)
             if found_tts:
                 typer.echo(f"Using {ENV_KEYS.get(tts_provider, 'TTS key')} from {found_tts[1]}")

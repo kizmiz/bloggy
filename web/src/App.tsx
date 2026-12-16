@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Composer } from "./Composer";
+import { ElevenLabsIcon } from "./ElevenLabsIcon";
 import { Newsroom } from "./Newsroom";
 import { WordPressIcon } from "./WordPressIcon";
 
@@ -102,6 +103,13 @@ type Proposal = {
   proposed_markdown: string;
   applied_version: number | null;
 };
+type ElevenLabsStatus = {
+  configured: boolean;
+  has_key: boolean;
+  provider: string;
+  voice: string;
+  env_var: string;
+};
 type WordPressStatus = {
   connected: boolean;
   mode: string;
@@ -202,8 +210,16 @@ type Profile = {
   audience: string;
   tone: string;
 };
-type Tab = "write" | "research" | "activity" | "costs" | "prompts" | "desk";
-const TABS: Tab[] = ["write", "research", "activity", "costs", "prompts", "desk"];
+type Tab = "write" | "research" | "activity" | "costs" | "prompts" | "desk" | "connectors";
+const TABS: Tab[] = [
+  "write",
+  "research",
+  "activity",
+  "costs",
+  "prompts",
+  "desk",
+  "connectors",
+];
 
 function readRoute(): { tab: Tab; run: number | null } {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -353,12 +369,13 @@ export default function App() {
     tone: "",
   });
   const [audioScript, setAudioScript] = useState("");
-  const [audioProvider, setAudioProvider] = useState("elevenlabs");
   const [audioVoice, setAudioVoice] = useState("");
   const [publishUrl, setPublishUrl] = useState("");
   const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
   const [digest, setDigest] = useState<Digest | null>(null);
   const [wpStatus, setWpStatus] = useState<WordPressStatus | null>(null);
+  const [elevenlabsStatus, setElevenlabsStatus] = useState<ElevenLabsStatus | null>(null);
+  const [elevenlabsForm, setElevenlabsForm] = useState({ api_key: "", voice: "" });
   const [wpForm, setWpForm] = useState({
     mode: "rest",
     url: "",
@@ -434,8 +451,11 @@ export default function App() {
         });
       })
       .catch(() => undefined);
-    api<WordPressStatus>("/api/v1/wordpress/status")
-      .then(setWpStatus)
+    api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
+      .then((data) => {
+        setElevenlabsStatus(data.elevenlabs);
+        setWpStatus(data.wordpress);
+      })
       .catch(() => undefined);
   }, [loadRuns]);
 
@@ -513,8 +533,7 @@ export default function App() {
 
   useEffect(() => {
     setAudioScript(detail?.audio?.script ?? "");
-    setAudioProvider(detail?.audio?.provider || "elevenlabs");
-    setAudioVoice(detail?.audio?.voice || "");
+    setAudioVoice(detail?.audio?.voice || elevenlabsStatus?.voice || "");
     setMetricForm({
       views: detail?.metrics ? String(detail.metrics.views) : "",
       clicks: detail?.metrics ? String(detail.metrics.clicks) : "",
@@ -526,8 +545,8 @@ export default function App() {
     selectedId,
     detail?.audio?.id,
     detail?.audio?.script,
-    detail?.audio?.provider,
     detail?.audio?.voice,
+    elevenlabsStatus?.voice,
     detail?.metrics?.id,
     detail?.publication?.id,
   ]);
@@ -781,7 +800,7 @@ export default function App() {
     try {
       await api(`/api/v1/runs/${selectedId}/audio/script`, {
         method: "POST",
-        body: JSON.stringify({ provider: audioProvider, voice: audioVoice }),
+        body: JSON.stringify({ provider: "elevenlabs", voice: audioVoice }),
       });
       await loadDetail(selectedId);
     } catch (exc) {
@@ -816,7 +835,7 @@ export default function App() {
       await api(`/api/v1/runs/${selectedId}/audio`, {
         method: "POST",
         body: JSON.stringify({
-          provider: audioProvider,
+          provider: "elevenlabs",
           voice: audioVoice,
           script: audioScript || null,
         }),
@@ -945,6 +964,38 @@ export default function App() {
     }
   }
 
+  async function connectElevenLabs() {
+    setBusy(true);
+    setError(null);
+    try {
+      const status = await api<ElevenLabsStatus>("/api/v1/connectors/elevenlabs", {
+        method: "POST",
+        body: JSON.stringify(elevenlabsForm),
+      });
+      setElevenlabsStatus(status);
+      setElevenlabsForm((form) => ({ ...form, api_key: "" }));
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnectElevenLabs() {
+    setBusy(true);
+    setError(null);
+    try {
+      const status = await api<ElevenLabsStatus>("/api/v1/connectors/elevenlabs", {
+        method: "DELETE",
+      });
+      setElevenlabsStatus(status);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function deleteRun() {
     if (selectedId === null) return;
     try {
@@ -1014,6 +1065,7 @@ export default function App() {
                   ["costs", "Costs"],
                   ["prompts", "Prompts"],
                   ["desk", "Desk"],
+                  ["connectors", "Connectors"],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -1475,20 +1527,13 @@ export default function App() {
                             </span>
                           ) : null}
                         </div>
-                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                        <div className="mt-3 flex flex-wrap items-end gap-3">
+                          <span className="flex items-center gap-2 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]">
+                            <ElevenLabsIcon size={18} />
+                            ElevenLabs
+                          </span>
                           <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                            Provider
-                            <select
-                              value={audioProvider}
-                              onChange={(event) => setAudioProvider(event.target.value)}
-                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
-                            >
-                              <option value="elevenlabs">ElevenLabs</option>
-                              <option value="fish">Fish Audio</option>
-                            </select>
-                          </label>
-                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                            Voice / reference id
+                            Voice id
                             <input
                               value={audioVoice}
                               onChange={(event) => setAudioVoice(event.target.value)}
@@ -1496,6 +1541,12 @@ export default function App() {
                               className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
                             />
                           </label>
+                          <button
+                            onClick={() => setTab("connectors")}
+                            className="pb-2 text-xs text-[var(--blue)] underline underline-offset-4"
+                          >
+                            Manage in Connectors
+                          </button>
                         </div>
                         <label className="mt-3 block text-xs text-[var(--muted)]">
                           Narration script
@@ -1553,139 +1604,32 @@ export default function App() {
                     {detail.article ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <h2 className="text-sm text-[var(--muted)]">Publish and performance</h2>
-                        {wpStatus?.connected ? (
-                          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5">
-                            <span className="flex items-center gap-2 text-sm text-[var(--body)]">
-                              <WordPressIcon size={20} />
-                              WordPress connected
-                              <span className="text-[var(--muted)]">
-                                ({wpStatus.mode === "cli" ? "WP-CLI" : "REST"})
-                                {wpStatus.url ? ` ${wpStatus.url}` : wpStatus.path ? ` ${wpStatus.path}` : ""}
-                              </span>
-                            </span>
-                            <button
-                              onClick={disconnectWordPress}
-                              disabled={busy}
-                              className="text-xs text-[var(--muted)] underline underline-offset-4 hover:text-[var(--red)]"
-                            >
-                              Disconnect
-                            </button>
-                          </div>
-                        ) : (
-                          <div className="mt-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
-                            <div className="flex items-center gap-2">
-                              <WordPressIcon size={22} />
-                              <p className="text-sm text-[var(--ink)]">Connect WordPress</p>
-                            </div>
-                            <p className="mt-1 text-xs text-[var(--muted)]">
-                              Use the REST API with an application password, or publish through
-                              WP-CLI (<code>wp post create</code>).
-                            </p>
-                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                              <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                                Method
-                                <select
-                                  value={wpForm.mode}
-                                  onChange={(event) =>
-                                    setWpForm((form) => ({ ...form, mode: event.target.value }))
-                                  }
-                                  className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-                                >
-                                  <option value="rest">REST (application password)</option>
-                                  <option value="cli">WP-CLI (local or SSH)</option>
-                                </select>
-                              </label>
-                              {wpForm.mode === "rest" ? (
-                                <>
-                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                                    Site URL
-                                    <input
-                                      value={wpForm.url}
-                                      onChange={(event) =>
-                                        setWpForm((form) => ({ ...form, url: event.target.value }))
-                                      }
-                                      placeholder="https://site.example"
-                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-                                    />
-                                  </label>
-                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                                    Username
-                                    <input
-                                      value={wpForm.username}
-                                      onChange={(event) =>
-                                        setWpForm((form) => ({
-                                          ...form,
-                                          username: event.target.value,
-                                        }))
-                                      }
-                                      placeholder="editor"
-                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-                                    />
-                                  </label>
-                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                                    Application password
-                                    <input
-                                      type="password"
-                                      value={wpForm.app_password}
-                                      onChange={(event) =>
-                                        setWpForm((form) => ({
-                                          ...form,
-                                          app_password: event.target.value,
-                                        }))
-                                      }
-                                      placeholder="xxxx xxxx xxxx xxxx"
-                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-                                    />
-                                  </label>
-                                </>
-                              ) : (
-                                <>
-                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                                    WordPress files path (optional)
-                                    <input
-                                      value={wpForm.path}
-                                      onChange={(event) =>
-                                        setWpForm((form) => ({ ...form, path: event.target.value }))
-                                      }
-                                      placeholder="/var/www/wordpress"
-                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-                                    />
-                                  </label>
-                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                                    SSH target (optional)
-                                    <input
-                                      value={wpForm.ssh}
-                                      onChange={(event) =>
-                                        setWpForm((form) => ({ ...form, ssh: event.target.value }))
-                                      }
-                                      placeholder="user@host:/var/www/wordpress"
-                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
-                                    />
-                                  </label>
-                                </>
-                              )}
-                            </div>
-                            <div className="mt-3 flex items-center gap-3">
-                              <button
-                                onClick={connectWordPress}
-                                disabled={busy}
-                                className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
-                              >
-                                <WordPressIcon size={16} />
-                                Sign in to WordPress
-                              </button>
-                              <button
-                                onClick={() => {
-                                  setWpForm({ ...wpForm, app_password: "" });
-                                  setError(null);
-                                }}
-                                className="text-xs text-[var(--muted)] underline underline-offset-4"
-                              >
-                                Clear
-                              </button>
-                            </div>
-                          </div>
-                        )}
+                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5">
+                          <span className="flex items-center gap-2 text-sm text-[var(--body)]">
+                            <WordPressIcon size={20} />
+                            {wpStatus?.connected ? (
+                              <>
+                                WordPress connected
+                                <span className="text-[var(--muted)]">
+                                  ({wpStatus.mode === "cli" ? "WP-CLI" : "REST"})
+                                  {wpStatus.url
+                                    ? ` ${wpStatus.url}`
+                                    : wpStatus.path
+                                      ? ` ${wpStatus.path}`
+                                      : ""}
+                                </span>
+                              </>
+                            ) : (
+                              "WordPress not connected"
+                            )}
+                          </span>
+                          <button
+                            onClick={() => setTab("connectors")}
+                            className="text-xs text-[var(--blue)] underline underline-offset-4"
+                          >
+                            Manage in Connectors
+                          </button>
+                        </div>
                         <div className="mt-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="text-sm text-[var(--body)]">
@@ -2380,6 +2324,215 @@ export default function App() {
           ) : (
             <p className="mt-3 text-[15px] text-[var(--body)]">No pending proposals.</p>
           )}
+        </main>
+      ) : null}
+
+      {tab === "connectors" ? (
+        <main className="mx-auto w-full max-w-6xl px-6 py-8 flex-1">
+          <h1 className="serif text-4xl leading-tight tracking-tight">Connectors</h1>
+          <p className="mt-2 max-w-[60ch] text-[15px] text-[var(--body)]">
+            Sign in to the services Bloggy uses. Keys are stored in your OS keychain (or
+            ~/.bloggy/secrets.json as a 0600 fallback) and never leave this machine.
+          </p>
+
+          <div className="mt-8 grid gap-6 md:grid-cols-2">
+            <section className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] p-5">
+              <div className="flex items-center gap-2">
+                <ElevenLabsIcon size={24} />
+                <h2 className="serif text-xl">ElevenLabs</h2>
+              </div>
+              {elevenlabsStatus?.configured ? (
+                <>
+                  <p className="mt-3 text-sm text-[var(--body)]">
+                    Connected. Voice{" "}
+                    <code className="rounded bg-[var(--band)] px-1.5 py-0.5 text-xs">
+                      {elevenlabsStatus.voice || "not set"}
+                    </code>
+                  </p>
+                  <p className="mt-1 text-xs text-[var(--muted)]">
+                    Key found via <code>{elevenlabsStatus.env_var}</code> or the keychain.
+                  </p>
+                  <div className="mt-4 flex items-center gap-3">
+                    <button
+                      onClick={disconnectElevenLabs}
+                      disabled={busy}
+                      className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="mt-2 text-sm leading-6 text-[var(--body)]">
+                    Paste your <code>ELEVENLABS_API_KEY</code> (the name ElevenLabs uses in its
+                    CLI and docs), or run <code>bloggy tts setup</code> to use the official
+                    ElevenLabs CLI login.
+                  </p>
+                  <div className="mt-3 grid gap-3">
+                    <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                      ELEVENLABS_API_KEY
+                      <input
+                        type="password"
+                        value={elevenlabsForm.api_key}
+                        onChange={(event) =>
+                          setElevenlabsForm((form) => ({
+                            ...form,
+                            api_key: event.target.value,
+                          }))
+                        }
+                        placeholder="xi-..."
+                        className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                      Default voice id (optional)
+                      <input
+                        value={elevenlabsForm.voice}
+                        onChange={(event) =>
+                          setElevenlabsForm((form) => ({
+                            ...form,
+                            voice: event.target.value,
+                          }))
+                        }
+                        placeholder="voice id"
+                        className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                      />
+                    </label>
+                  </div>
+                  <button
+                    onClick={connectElevenLabs}
+                    disabled={busy || !elevenlabsForm.api_key.trim()}
+                    className="mt-4 flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                  >
+                    <ElevenLabsIcon size={16} />
+                    Connect ElevenLabs
+                  </button>
+                </>
+              )}
+            </section>
+
+            <section className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] p-5">
+              <div className="flex items-center gap-2">
+                <WordPressIcon size={24} />
+                <h2 className="serif text-xl">WordPress</h2>
+              </div>
+              {wpStatus?.connected ? (
+                <>
+                  <p className="mt-3 text-sm text-[var(--body)]">
+                    Connected via {wpStatus.mode === "cli" ? "WP-CLI" : "REST"}
+                    {wpStatus.url ? ` at ${wpStatus.url}` : wpStatus.path ? ` at ${wpStatus.path}` : ""}
+                  </p>
+                  <div className="mt-4 flex items-center gap-3">
+                    <button
+                      onClick={disconnectWordPress}
+                      disabled={busy}
+                      className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                    >
+                      Disconnect
+                    </button>
+                  </div>
+                </>
+              ) : (
+                <>
+                  <p className="mt-2 text-sm leading-6 text-[var(--body)]">
+                    Use the REST API with an application password, or publish through WP-CLI
+                    (<code>wp post create</code>). You can also connect during{" "}
+                    <code>bloggy init</code>.
+                  </p>
+                  <div className="mt-3 grid gap-3">
+                    <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                      Method
+                      <select
+                        value={wpForm.mode}
+                        onChange={(event) =>
+                          setWpForm((form) => ({ ...form, mode: event.target.value }))
+                        }
+                        className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                      >
+                        <option value="rest">REST (application password)</option>
+                        <option value="cli">WP-CLI (local or SSH)</option>
+                      </select>
+                    </label>
+                    {wpForm.mode === "rest" ? (
+                      <>
+                        <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                          Site URL
+                          <input
+                            value={wpForm.url}
+                            onChange={(event) =>
+                              setWpForm((form) => ({ ...form, url: event.target.value }))
+                            }
+                            placeholder="https://site.example"
+                            className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                          Username
+                          <input
+                            value={wpForm.username}
+                            onChange={(event) =>
+                              setWpForm((form) => ({ ...form, username: event.target.value }))
+                            }
+                            placeholder="editor"
+                            className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                          Application password
+                          <input
+                            type="password"
+                            value={wpForm.app_password}
+                            onChange={(event) =>
+                              setWpForm((form) => ({
+                                ...form,
+                                app_password: event.target.value,
+                              }))
+                            }
+                            placeholder="xxxx xxxx xxxx xxxx"
+                            className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                          />
+                        </label>
+                      </>
+                    ) : (
+                      <>
+                        <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                          WordPress files path (optional)
+                          <input
+                            value={wpForm.path}
+                            onChange={(event) =>
+                              setWpForm((form) => ({ ...form, path: event.target.value }))
+                            }
+                            placeholder="/var/www/wordpress"
+                            className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                          />
+                        </label>
+                        <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                          SSH target (optional)
+                          <input
+                            value={wpForm.ssh}
+                            onChange={(event) =>
+                              setWpForm((form) => ({ ...form, ssh: event.target.value }))
+                            }
+                            placeholder="user@host:/var/www/wordpress"
+                            className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                          />
+                        </label>
+                      </>
+                    )}
+                  </div>
+                  <button
+                    onClick={connectWordPress}
+                    disabled={busy}
+                    className="mt-4 flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                  >
+                    <WordPressIcon size={16} />
+                    Sign in to WordPress
+                  </button>
+                </>
+              )}
+            </section>
+          </div>
         </main>
       ) : null}
 

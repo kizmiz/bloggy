@@ -118,6 +118,11 @@ class PublishRequest(BaseModel):
     url: str | None = None
 
 
+class ElevenLabsConnectRequest(BaseModel):
+    api_key: str
+    voice: str | None = None
+
+
 class MetricsRequest(BaseModel):
     views: int = 0
     clicks: int = 0
@@ -928,3 +933,37 @@ def telegram_unlink(
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     return service.unlink()
+
+
+@router.get("/api/v1/connectors")
+def connectors_status(
+    performance: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    from bloggy.services.connectors import elevenlabs_status
+
+    return {
+        "elevenlabs": elevenlabs_status(),
+        "wordpress": performance.wordpress_status(),
+    }
+
+
+@router.post("/api/v1/connectors/elevenlabs")
+def connect_elevenlabs(
+    body: ElevenLabsConnectRequest,
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    from bloggy.services.connectors import connect_elevenlabs as do_connect
+
+    try:
+        return do_connect(body.api_key, body.voice)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.delete("/api/v1/connectors/elevenlabs")
+def disconnect_elevenlabs(tenant: str = Depends(require_auth)) -> dict[str, Any]:
+    from bloggy.services.connectors import disconnect_elevenlabs as do_disconnect
+
+    return do_disconnect()

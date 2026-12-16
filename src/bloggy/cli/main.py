@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import sys
 import time
 import zipfile
 from pathlib import Path
@@ -75,6 +76,9 @@ def init(
     voice_consent: bool = typer.Option(
         False, "--voice-consent", help="Confirm any cloned voice is yours or licensed."
     ),
+    elevenlabs_cli: bool = typer.Option(
+        False, "--elevenlabs-cli", help="Use the official ElevenLabs CLI login for voice setup."
+    ),
     telegram_token: str | None = typer.Option(
         None, "--telegram-token", help="Telegram bot token (optional)."
     ),
@@ -119,6 +123,7 @@ def init(
         tts_provider=tts_provider,
         tts_voice=tts_voice,
         voice_consent=voice_consent,
+        elevenlabs_cli=elevenlabs_cli,
         telegram_token=telegram_token,
         telegram_bot=telegram_bot,
         wordpress_mode=wordpress_mode,
@@ -959,6 +964,67 @@ def profile_set(
         typer.echo(json.dumps(data, indent=2))
     else:
         typer.echo("Profile updated.")
+
+
+tts_app = typer.Typer(help="Voice provider setup (ElevenLabs CLI or API key).")
+app.add_typer(tts_app, name="tts")
+
+
+@tts_app.command("setup")
+def tts_setup(
+    ctx: typer.Context,
+    provider: str = typer.Option("elevenlabs", "--provider", help="elevenlabs or fish."),
+    api_key: str | None = typer.Option(
+        None, "--api-key", help="API key (ELEVENLABS_API_KEY for ElevenLabs)."
+    ),
+    use_cli: bool = typer.Option(
+        False, "--use-cli", help="Use the official ElevenLabs CLI login."
+    ),
+    voice: str | None = typer.Option(None, "--voice", help="Default voice / reference id."),
+) -> None:
+    """Set up a voice provider key (ElevenLabs CLI login or ELEVENLABS_API_KEY)."""
+    from bloggy.cli.voice_setup import setup_elevenlabs
+    from bloggy.core.config import load_config, save_config
+    from bloggy.core.secrets import store_key
+
+    provider = provider.strip().lower()
+    if provider not in ("elevenlabs", "fish"):
+        typer.echo("provider must be elevenlabs or fish", err=True)
+        raise typer.Exit(code=2)
+    if provider == "elevenlabs":
+        result = setup_elevenlabs(
+            interactive=not _json(ctx), use_cli=use_cli, api_key=api_key
+        )
+    else:
+        key = api_key.strip() if api_key and api_key.strip() else None
+        if key is None and sys.stdin.isatty():
+            entered = typer.prompt(
+                "FISH_AUDIO_API_KEY (leave blank to skip)", hide_input=True, default=""
+            )
+            key = entered.strip() or None
+        if key:
+            store_key("fish", key)
+        result = {
+            "configured": bool(key),
+            "source": "key" if key else "none",
+            "env_var": "FISH_AUDIO_API_KEY",
+        }
+    config = load_config()
+    config.tts_provider = provider
+    if voice is not None:
+        config.tts_voice = voice.strip() or None
+    save_config(config)
+    if _json(ctx):
+        typer.echo(json.dumps({**result, "provider": provider}, indent=2))
+    elif result.get("configured"):
+        typer.echo(
+            f"{provider} ready ({result.get('source')}); env var {result.get('env_var')}."
+        )
+    else:
+        env_var = result.get("env_var")
+        typer.echo(
+            f"{provider} not configured yet. Set {env_var} in .env or run `bloggy tts setup`."
+        )
 
 
 train_app = typer.Typer(help="Training dataset export.")
