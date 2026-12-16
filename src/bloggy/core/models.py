@@ -38,6 +38,8 @@ class Profile(Base):
     about: Mapped[str] = mapped_column(Text, default="")
     interests: Mapped[list] = mapped_column(JSON, default=list)
     audience: Mapped[str] = mapped_column(Text, default="")
+    website: Mapped[str] = mapped_column(String(500), default="")
+    publisher: Mapped[str] = mapped_column(String(100), default="")
     tone: Mapped[str] = mapped_column(String(200), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(

@@ -50,7 +50,7 @@ Or step by step:
 ```bash
 cp .env.example .env      # keys stay local; .env is gitignored
 uv sync --extra dev
-uv run bloggy init
+uv run bloggy init          # -y says yes to all prompts
 uv run bloggy serve
 ```
 

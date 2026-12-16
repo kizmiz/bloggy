@@ -14,6 +14,7 @@ from bloggy.core.secrets import store_key
 WP_CLI_INSTALL = (
     "Install WP-CLI with `brew install wp-cli` (macOS) or follow https://wp-cli.org/#installing"
 )
+WP_CLI_PHAR_URL = "https://raw.githubusercontent.com/wp-cli/builds/gh-pages/phar/wp-cli.phar"
 
 
 def wp_cli_version(wp_bin: str) -> str | None:
@@ -49,6 +50,56 @@ def wp_cli_site_url(wp_bin: str, path: str | None = None, ssh: str | None = None
     return result.stdout.strip() or None
 
 
+def ensure_wp_cli() -> str | None:
+    """Install WP-CLI automatically: Homebrew first, then the phar via curl."""
+    found = shutil.which("wp")
+    if found:
+        return found
+    brew = shutil.which("brew")
+    if brew:
+        typer.echo("WP-CLI (`wp`) not found; installing with Homebrew…")
+        try:
+            result = subprocess.run(
+                [brew, "install", "wp-cli"],
+                capture_output=True,
+                text=True,
+                timeout=900,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            typer.echo(f"Homebrew install failed: {exc}")
+            result = None
+        if result is not None and result.returncode == 0 and shutil.which("wp"):
+            typer.echo("WP-CLI installed with Homebrew.")
+            return shutil.which("wp")
+        typer.echo("Homebrew install did not finish; trying the WP-CLI phar with curl…")
+    curl = shutil.which("curl")
+    if curl:
+        from bloggy.core.config import bloggy_home
+
+        target = bloggy_home() / "bin" / "wp"
+        target.parent.mkdir(parents=True, exist_ok=True)
+        typer.echo("Downloading WP-CLI with curl…")
+        try:
+            result = subprocess.run(
+                [curl, "-fsSL", "-o", str(target), WP_CLI_PHAR_URL],
+                capture_output=True,
+                text=True,
+                timeout=300,
+                check=False,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            typer.echo(f"curl download failed: {exc}")
+            result = None
+        if result is not None and result.returncode == 0 and target.exists():
+            target.chmod(0o755)
+            if wp_cli_version(str(target)):
+                typer.echo(f"WP-CLI installed at {target}")
+                return str(target)
+        typer.echo("Could not download WP-CLI automatically.")
+    return None
+
+
 def setup_wordpress(
     config: Config,
     *,
@@ -67,7 +118,7 @@ def setup_wordpress(
     the path/SSH target and then offer REST (application password) as a fallback.
     """
     if mode in ("", "none"):
-        mode = None
+        return {"mode": None}
     if mode is None and interactive:
         default = (
             "wordpress"
@@ -116,9 +167,12 @@ def setup_wordpress(
             "app_password": app_password,
             "path": path,
             "ssh": ssh,
+            "wp_bin": shutil.which("wp"),
         }
 
     wp_bin = shutil.which("wp")
+    if not wp_bin:
+        wp_bin = ensure_wp_cli()
     if wp_bin:
         version = wp_cli_version(wp_bin)
         if version:
@@ -157,6 +211,7 @@ def setup_wordpress(
             "app_password": app_password,
             "path": path,
             "ssh": ssh,
+            "wp_bin": wp_bin,
         }
 
     typer.echo(

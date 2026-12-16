@@ -29,3 +29,15 @@ def test_runtime_key_falls_back_to_dotenv(home: Path, monkeypatch, tmp_path: Pat
     monkeypatch.setattr(secrets, "get_stored_key", lambda provider: None)
 
     assert get_key("anthropic") == "sk-ant-runtime"
+
+
+def test_write_dotenv_key_updates_file(home: Path, tmp_path: Path) -> None:
+    work = tmp_path / "work"
+    work.mkdir()
+    env = work / ".env"
+    env.write_text("ANTHROPIC_API_KEY=keep-me\n")
+    path = secrets.write_dotenv_key("ELEVENLABS_API_KEY", "xi-test", work)
+    text = path.read_text()
+    assert "ANTHROPIC_API_KEY=keep-me" in text
+    assert "ELEVENLABS_API_KEY=xi-test" in text
+    assert path.stat().st_mode & 0o777 == 0o600

@@ -6,7 +6,8 @@ test("init → research accept → draft → feedback → refine → video", asy
   // First-run profile card.
   await expect(page.getByText("First, a little about you")).toBeVisible();
   await page.getByLabel("Your name").fill("Editor");
-  await page.getByLabel("Who it is for").fill("engineers");
+  await page.getByLabel("Blog website").fill("https://blog.example");
+  await page.getByLabel("Blog publisher").selectOption("wordpress");
   await page.getByLabel("What do you write about?").fill("ML systems");
   await page.getByRole("button", { name: "Save and start writing" }).click();
   await expect(page.getByText("First, a little about you")).toBeHidden();

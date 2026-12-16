@@ -54,6 +54,8 @@ class ProfileUpdate(BaseModel):
     about: str | None = None
     interests: list[str] | None = None
     audience: str | None = None
+    website: str | None = None
+    publisher: str | None = None
     tone: str | None = None
 
 

@@ -46,6 +46,8 @@ class ProfileRepository:
         about: str | None = None,
         interests: list[str] | None = None,
         audience: str | None = None,
+        website: str | None = None,
+        publisher: str | None = None,
         tone: str | None = None,
     ) -> Profile:
         profile = self.get()
@@ -60,6 +62,10 @@ class ProfileRepository:
             profile.interests = interests
         if audience is not None:
             profile.audience = audience
+        if website is not None:
+            profile.website = website
+        if publisher is not None:
+            profile.publisher = publisher
         if tone is not None:
             profile.tone = tone
         self.session.commit()
@@ -176,6 +182,8 @@ def profile_to_dict(profile: Profile) -> dict:
         "about": profile.about,
         "interests": profile.interests or [],
         "audience": profile.audience,
+        "website": profile.website or "",
+        "publisher": profile.publisher or "",
         "tone": profile.tone,
         "updated_at": profile.updated_at.isoformat() if profile.updated_at else None,
     }

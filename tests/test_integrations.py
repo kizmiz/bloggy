@@ -713,6 +713,7 @@ def test_wordpress_setup_falls_back_to_rest(monkeypatch) -> None:
     answers = iter(["wordpress", "https://rest.example", "editor", "app-pass"])
 
     monkeypatch.setattr(wp_setup.shutil, "which", lambda name: None)
+    monkeypatch.setattr(wp_setup, "ensure_wp_cli", lambda: None)
     monkeypatch.setattr(wp_setup.typer, "prompt", lambda *args, **kwargs: next(answers))
     monkeypatch.setattr(wp_setup.typer, "confirm", lambda *args, **kwargs: True)
     monkeypatch.setattr(
@@ -724,3 +725,32 @@ def test_wordpress_setup_falls_back_to_rest(monkeypatch) -> None:
     assert result["url"] == "https://rest.example"
     assert result["username"] == "editor"
     assert stored["wordpress"] == "app-pass"
+
+
+def test_ensure_wp_cli_falls_back_to_curl(home: Path, monkeypatch) -> None:
+    import bloggy.cli.wordpress_setup as wp_setup
+
+    target = home / "bin" / "wp"
+
+    class Result:
+        def __init__(self, returncode: int, stdout: str = "") -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+
+    def fake_which(name):
+        return "/usr/bin/curl" if name == "curl" else None
+
+    def fake_run(cmd, **kwargs):
+        if cmd[0] == "/usr/bin/curl":
+            target.write_text("#!/bin/sh\n")
+            return Result(0)
+        if cmd[0] == str(target) and "version" in cmd:
+            return Result(0, "WP-CLI 2.11.0")
+        return Result(1)
+
+    monkeypatch.setattr(wp_setup.shutil, "which", fake_which)
+    monkeypatch.setattr(wp_setup.subprocess, "run", fake_run)
+
+    installed = wp_setup.ensure_wp_cli()
+    assert installed == str(target)
+    assert target.exists()

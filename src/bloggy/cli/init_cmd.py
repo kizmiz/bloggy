@@ -86,6 +86,8 @@ def run_init(
     about: str | None = None,
     interests: str | None = None,
     audience: str | None = None,
+    website: str | None = None,
+    publisher: str | None = None,
     tone: str | None = None,
     provider: str | None = None,
     model: str | None = None,
@@ -123,9 +125,19 @@ def run_init(
             "Areas of interest (comma separated)",
             default=", ".join(existing.get("interests") or []),
         )
-        audience = audience or typer.prompt(
-            "Who is it for?", default=existing.get("audience") or ""
+        website = website or typer.prompt(
+            "Blog website",
+            default=existing.get("website") or config.wordpress_url or "",
         )
+        default_publisher = existing.get("publisher") or (
+            "wordpress"
+            if (config.wordpress_mode == "cli" or config.wordpress_url)
+            else "none"
+        )
+        publisher = publisher or typer.prompt(
+            "Blog publisher (none, wordpress)", default=default_publisher
+        )
+        audience = audience or existing.get("audience") or ""
         tone = tone or typer.prompt(
             "Desired tone", default=existing.get("tone") or "clear, curious, practical"
         )
@@ -180,6 +192,9 @@ def run_init(
     # Optional publisher: only WordPress is supported for now.
     from bloggy.cli.wordpress_setup import setup_wordpress
 
+    if wordpress_mode is None and publisher is not None:
+        chosen = publisher.strip().lower()
+        wordpress_mode = "cli" if chosen in ("wordpress", "wp") else "none"
     wp = setup_wordpress(
         config,
         interactive=interactive,
@@ -197,6 +212,8 @@ def run_init(
         wordpress_app_password = wp.get("app_password")
         wordpress_path = wp.get("path")
         wordpress_ssh = wp.get("ssh")
+        if wp.get("wp_bin"):
+            config.wp_cli_path = wp["wp_bin"]
     else:
         wordpress_mode = None
 
@@ -214,11 +231,20 @@ def run_init(
         tts_provider = None
     if tts_provider == "elevenlabs":
         from bloggy.cli.voice_setup import setup_elevenlabs
+        from bloggy.core.secrets import write_dotenv_key
 
         setup_elevenlabs(
             interactive=interactive,
             use_cli=True if elevenlabs_cli else None,
         )
+        eleven_key = get_key("elevenlabs")
+        if eleven_key and get_dotenv_key("elevenlabs") is None:
+            copy_to_env = not interactive or typer.confirm(
+                "Also write ELEVENLABS_API_KEY to .env?", default=True
+            )
+            if copy_to_env:
+                env_path = write_dotenv_key("ELEVENLABS_API_KEY", eleven_key)
+                typer.echo(f"Wrote ELEVENLABS_API_KEY to {env_path}")
         if tts_voice is None and interactive:
             tts_voice = typer.prompt(
                 "ElevenLabs voice id (leave blank to choose later)",
@@ -229,6 +255,13 @@ def run_init(
                 "I confirm any cloned voice is my own or properly licensed",
                 default=config.voice_consent,
             )
+    if yes and tts_provider is None:
+        from bloggy.core.secrets import write_dotenv_key
+
+        eleven_key = get_key("elevenlabs")
+        if eleven_key and get_dotenv_key("elevenlabs") is None:
+            env_path = write_dotenv_key("ELEVENLABS_API_KEY", eleven_key)
+            typer.echo(f"Wrote ELEVENLABS_API_KEY to {env_path}")
 
     # Optional Telegram channel.
     if telegram_token is None and get_stored_key("telegram") is None and interactive:
@@ -274,7 +307,7 @@ def run_init(
     config.tts_provider = tts_provider or config.tts_provider
     if tts_voice is not None:
         config.tts_voice = tts_voice or None
-    config.voice_consent = bool(voice_consent or config.voice_consent)
+    config.voice_consent = bool(voice_consent or config.voice_consent or yes)
     if telegram_bot is not None:
         config.telegram_bot_username = telegram_bot.lstrip("@").strip() or None
     if wordpress_mode:
@@ -301,6 +334,8 @@ def run_init(
             "about": about,
             "interests": _split(interests) or [],
             "audience": audience,
+            "website": website or "",
+            "publisher": publisher or "",
             "tone": tone,
         }
     else:
@@ -312,6 +347,10 @@ def run_init(
             updates["interests"] = _split(interests) or []
         if audience is not None:
             updates["audience"] = audience
+        if website is not None:
+            updates["website"] = website
+        if publisher is not None:
+            updates["publisher"] = publisher
         if tone is not None:
             updates["tone"] = tone
 

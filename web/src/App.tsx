@@ -208,6 +208,8 @@ type Profile = {
   about: string;
   interests: string[];
   audience: string;
+  website: string;
+  publisher: string;
   tone: string;
 };
 type Tab = "write" | "research" | "activity" | "costs" | "prompts" | "desk" | "connectors";
@@ -366,6 +368,8 @@ export default function App() {
     name: "",
     about: "",
     audience: "",
+    website: "",
+    publisher: "none",
     tone: "",
   });
   const [audioScript, setAudioScript] = useState("");
@@ -447,6 +451,8 @@ export default function App() {
           name: data.name ?? "",
           about: data.about ?? "",
           audience: data.audience ?? "",
+          website: data.website ?? "",
+          publisher: data.publisher || "none",
           tone: data.tone ?? "",
         });
       })
@@ -1129,15 +1135,28 @@ export default function App() {
                     />
                   </label>
                   <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                    Who it is for
+                    Blog website
                     <input
-                      value={profileForm.audience}
+                      value={profileForm.website}
                       onChange={(event) =>
-                        setProfileForm((form) => ({ ...form, audience: event.target.value }))
+                        setProfileForm((form) => ({ ...form, website: event.target.value }))
                       }
-                      placeholder="engineers and builders"
+                      placeholder="https://yourblog.example"
                       className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
                     />
+                  </label>
+                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                    Blog publisher
+                    <select
+                      value={profileForm.publisher}
+                      onChange={(event) =>
+                        setProfileForm((form) => ({ ...form, publisher: event.target.value }))
+                      }
+                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                    >
+                      <option value="none">None for now</option>
+                      <option value="wordpress">WordPress</option>
+                    </select>
                   </label>
                   <label className="flex flex-col gap-1 text-xs text-[var(--muted)] sm:col-span-2">
                     What do you write about?

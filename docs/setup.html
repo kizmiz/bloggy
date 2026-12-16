@@ -121,7 +121,7 @@ uv sync --extra dev
 cd web &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; cd ..
 
 # Guided setup: profile, provider key, database, optional voice/Telegram/Logfire
-uv run bloggy init
+uv run bloggy init          # -y / --yes says yes to all prompts
 uv run bloggy doctor
 uv run bloggy video-setup    # optional: reuse existing Manim or create ~/.bloggy/render/env
 uv run bloggy ping           # starts the daemon and records a test event</code></pre>
@@ -132,9 +132,12 @@ uv run bloggy ping           # starts the daemon and records a test event</code>
       <h3>Publisher, then voice</h3>
       <p>
         <code>bloggy init</code> asks for the publisher first (only WordPress is supported for
-        now). It checks whether the WordPress CLI (<code>wp</code>) is installed and can reach a
-        site; if not, it prompts for the WordPress path or SSH target and then offers the REST API
-        with an application password as a fallback.
+        now). If the WordPress CLI (<code>wp</code>) is missing it installs it automatically with
+        <code>brew install wp-cli</code> (or downloads the WP-CLI phar with <code>curl</code> into
+        <code>~/.bloggy/bin/wp</code>). It then checks whether WP-CLI can reach a site, prompts for
+        the WordPress path or SSH target if needed, and offers the REST API with an application
+        password as a fallback. For ElevenLabs, after the CLI/key step it asks whether to also copy
+        <code>ELEVENLABS_API_KEY</code> into <code>.env</code> (yes by default).
       </p>
       <p>
         Next it asks for the voice TTS platform (only ElevenLabs is supported for now). It checks

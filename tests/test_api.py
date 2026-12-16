@@ -40,6 +40,8 @@ def test_profile_roundtrip_and_event(app_client: TestClient, auth: dict[str, str
             "about": "ML systems and developer tools",
             "interests": ["machine learning", "publishing"],
             "audience": "engineers",
+            "website": "https://blog.example",
+            "publisher": "wordpress",
             "tone": "direct",
         },
     )
@@ -48,6 +50,8 @@ def test_profile_roundtrip_and_event(app_client: TestClient, auth: dict[str, str
 
     profile = app_client.get("/api/v1/profile", headers=auth).json()
     assert profile["interests"] == ["machine learning", "publishing"]
+    assert profile["website"] == "https://blog.example"
+    assert profile["publisher"] == "wordpress"
 
     events = app_client.get("/api/v1/events/recent", headers=auth).json()["events"]
     assert [event["type"] for event in events] == ["profile.updated"]

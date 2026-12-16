@@ -85,6 +85,7 @@ class Config(BaseModel):
     wordpress_mode: str = "rest"
     wordpress_path: str | None = None
     wordpress_ssh: str | None = None
+    wp_cli_path: str | None = None
     telegram_bot_username: str | None = None
     defaults: Defaults = Field(default_factory=Defaults)
 

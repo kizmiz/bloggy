@@ -110,6 +110,31 @@ def get_key(provider: str) -> str | None:
     return found[0] if found else None
 
 
+def write_dotenv_key(
+    env_name: str, value: str, directory: Path | None = None
+) -> Path:
+    """Write or update KEY=value in a local .env file (0600 when possible)."""
+    path = (directory or Path.cwd()) / ".env"
+    lines = path.read_text().splitlines() if path.exists() else []
+    prefix = f"{env_name}="
+    replaced = False
+    out: list[str] = []
+    for line in lines:
+        if line.strip().startswith(prefix):
+            out.append(f"{env_name}={value}")
+            replaced = True
+        else:
+            out.append(line)
+    if not replaced:
+        out.append(f"{env_name}={value}")
+    path.write_text("\n".join(out) + "\n")
+    try:
+        path.chmod(0o600)
+    except OSError:
+        pass
+    return path
+
+
 def delete_key(provider: str) -> None:
     try:
         import keyring

@@ -62,6 +62,8 @@ def init(
     about: str | None = typer.Option(None, help="What you write about."),
     interests: str | None = typer.Option(None, help="Comma-separated interests."),
     audience: str | None = typer.Option(None, help="Who the writing is for."),
+    website: str | None = typer.Option(None, help="Blog website URL."),
+    publisher: str | None = typer.Option(None, help="Blog publisher (e.g. wordpress)."),
     tone: str | None = typer.Option(None, help="Desired tone."),
     provider: str | None = typer.Option(None, help="Model provider."),
     model: str | None = typer.Option(None, help="Model name."),
@@ -103,7 +105,9 @@ def init(
     ),
     search_provider: str | None = typer.Option(None, help="Search provider."),
     database_url: str | None = typer.Option(None, help="Postgres URL (default: local SQLite)."),
-    yes: bool = typer.Option(False, "--yes", help="Non-interactive; use defaults."),
+    yes: bool = typer.Option(
+        False, "--yes", "-y", help="Non-interactive; say yes to all prompts."
+    ),
     skip_validation: bool = typer.Option(
         False, "--skip-validation", help="Do not call the provider to check the key."
     ),
@@ -115,6 +119,8 @@ def init(
         about=about,
         interests=interests,
         audience=audience,
+        website=website,
+        publisher=publisher,
         tone=tone,
         provider=provider,
         model=model,
@@ -923,7 +929,7 @@ def profile_show(ctx: typer.Context) -> None:
     if _json(ctx):
         typer.echo(json.dumps(data, indent=2))
         return
-    for key in ("name", "about", "interests", "audience", "tone"):
+    for key in ("name", "about", "interests", "website", "publisher", "audience", "tone"):
         value = data.get(key)
         if isinstance(value, list):
             value = ", ".join(value)
@@ -937,6 +943,8 @@ def profile_set(
     about: str | None = typer.Option(None),
     interests: str | None = typer.Option(None, help="Comma-separated."),
     audience: str | None = typer.Option(None),
+    website: str | None = typer.Option(None, help="Blog website URL."),
+    publisher: str | None = typer.Option(None, help="Blog publisher (e.g. wordpress)."),
     tone: str | None = typer.Option(None),
 ) -> None:
     """Update your editor profile."""
@@ -949,6 +957,10 @@ def profile_set(
         body["interests"] = [part.strip() for part in interests.split(",") if part.strip()]
     if audience is not None:
         body["audience"] = audience
+    if website is not None:
+        body["website"] = website
+    if publisher is not None:
+        body["publisher"] = publisher
     if tone is not None:
         body["tone"] = tone
     if not body:

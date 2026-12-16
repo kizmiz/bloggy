@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import shutil
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from bloggy.agents.managing_editor import ManagingEditorError, run_managing_editor
@@ -52,7 +53,11 @@ class PerformanceService:
 
     def _make_wordpress_client(self, config: Config) -> Any:
         if config.wordpress_mode == "cli":
-            return WordPressCliClient(path=config.wordpress_path, ssh=config.wordpress_ssh)
+            return WordPressCliClient(
+                path=config.wordpress_path,
+                ssh=config.wordpress_ssh,
+                wp_bin=config.wp_cli_path,
+            )
         if not config.wordpress_url or not config.wordpress_username:
             raise InvalidState("WordPress is not connected. Run `bloggy wordpress connect`.")
         password = get_key("wordpress")
@@ -66,7 +71,12 @@ class PerformanceService:
         config = load_config()
         mode = config.wordpress_mode or "rest"
         if mode == "cli":
-            connected = bool(shutil.which("wp"))
+            wp_bin = shutil.which("wp") or (
+                config.wp_cli_path
+                if config.wp_cli_path and Path(config.wp_cli_path).exists()
+                else None
+            )
+            connected = bool(wp_bin)
             return {
                 "connected": connected,
                 "mode": "cli",
@@ -75,7 +85,7 @@ class PerformanceService:
                 "path": config.wordpress_path or None,
                 "ssh": config.wordpress_ssh or None,
                 "has_password": bool(get_key("wordpress")),
-                "wp_cli": shutil.which("wp"),
+                "wp_cli": wp_bin,
             }
         return {
             "connected": bool(
@@ -105,7 +115,9 @@ class PerformanceService:
             raise ValueError("mode must be 'rest' or 'cli'")
         config = load_config()
         if mode == "cli":
-            client = WordPressCliClient(path=path, ssh=ssh)
+            client = WordPressCliClient(
+                path=path, ssh=ssh, wp_bin=config.wp_cli_path
+            )
             detected_url = url
             if validate or not detected_url:
                 info = client.me()
