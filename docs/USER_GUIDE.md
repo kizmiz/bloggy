@@ -10,8 +10,10 @@ You can hand setup to a coding agent with the prompt in [setup.html](setup.html)
 in the README), or set it up manually:
 
 1. `./startup.sh` (or `uv sync --extra dev && uv run bloggy init && uv run bloggy serve`).
-2. `bloggy init` walks through your profile, model provider and API key, database, optional Logfire
-   tracing, and starts the local daemon on http://127.0.0.1:7373.
+2. `bloggy init` walks through your profile, model provider and API key, optional Logfire
+   tracing, publisher (WordPress: checks WP-CLI first, then REST fallback), voice TTS platform
+   (ElevenLabs: checks the ElevenLabs CLI login, then asks for `ELEVENLABS_API_KEY`), optional
+   Telegram, database, and starts the local daemon on http://127.0.0.1:7373.
 3. Open the web UI. If your profile is empty, the Write tab offers a short first-run card; fill in
    your name, audience and subject, or skip it and set it later with `bloggy profile set`.
 

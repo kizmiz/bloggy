@@ -655,6 +655,7 @@ def test_elevenlabs_setup_uses_cli_login_and_key_name(monkeypatch) -> None:
     monkeypatch.setattr(voice_setup.shutil, "which", lambda name: "/usr/local/bin/elevenlabs")
     monkeypatch.setattr(voice_setup.subprocess, "run", fake_run)
     monkeypatch.setattr(voice_setup.typer, "prompt", lambda *args, **kwargs: "xi-from-prompt")
+    monkeypatch.setattr(voice_setup.typer, "confirm", lambda *args, **kwargs: True)
 
     result = voice_setup.setup_elevenlabs(interactive=True, use_cli=True)
     assert result["configured"] is True
@@ -665,3 +666,61 @@ def test_elevenlabs_setup_uses_cli_login_and_key_name(monkeypatch) -> None:
     direct = voice_setup.setup_elevenlabs(interactive=False, api_key="xi-direct")
     assert direct["source"] == "key"
     assert stored["elevenlabs"] == "xi-direct"
+
+
+def test_wordpress_setup_checks_wp_cli_then_prompts_path(monkeypatch) -> None:
+    import bloggy.cli.wordpress_setup as wp_setup
+
+    prompts: list[str] = []
+
+    class Result:
+        def __init__(self, returncode: int, stdout: str = "") -> None:
+            self.returncode = returncode
+            self.stdout = stdout
+
+    def fake_run(cmd, **kwargs):
+        if "version" in cmd:
+            return Result(0, "WP-CLI 2.11.0")
+        if "option" in cmd and "siteurl" in cmd:
+            if any(arg.startswith("--path=/var/www/wp") for arg in cmd):
+                return Result(0, "https://cli.example")
+            return Result(1)
+        return Result(1)
+
+    def fake_prompt(label, **kwargs):
+        prompts.append(label)
+        if label.startswith("Publisher"):
+            return "wordpress"
+        if label.startswith("WordPress files path"):
+            return "/var/www/wp"
+        return ""
+
+    monkeypatch.setattr(wp_setup.shutil, "which", lambda name: "/usr/local/bin/wp")
+    monkeypatch.setattr(wp_setup.subprocess, "run", fake_run)
+    monkeypatch.setattr(wp_setup.typer, "prompt", fake_prompt)
+
+    result = wp_setup.setup_wordpress(_config(), interactive=True)
+    assert prompts[0].startswith("Publisher")
+    assert result["mode"] == "cli"
+    assert result["url"] == "https://cli.example"
+    assert result["path"] == "/var/www/wp"
+
+
+def test_wordpress_setup_falls_back_to_rest(monkeypatch) -> None:
+    import bloggy.cli.wordpress_setup as wp_setup
+
+    stored: dict[str, str] = {}
+    answers = iter(["wordpress", "https://rest.example", "editor", "app-pass"])
+
+    monkeypatch.setattr(wp_setup.shutil, "which", lambda name: None)
+    monkeypatch.setattr(wp_setup.typer, "prompt", lambda *args, **kwargs: next(answers))
+    monkeypatch.setattr(wp_setup.typer, "confirm", lambda *args, **kwargs: True)
+    monkeypatch.setattr(
+        wp_setup, "store_key", lambda provider, key: stored.update({provider: key}) or "file"
+    )
+
+    result = wp_setup.setup_wordpress(_config(), interactive=True)
+    assert result["mode"] == "rest"
+    assert result["url"] == "https://rest.example"
+    assert result["username"] == "editor"
+    assert stored["wordpress"] == "app-pass"

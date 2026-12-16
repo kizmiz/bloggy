@@ -132,10 +132,13 @@
       <h2 class="serif">Connectors</h2>
       <p>
         The <strong>Connectors</strong> page in the web UI lists sign-ins for ElevenLabs and
-        WordPress. ElevenLabs uses the <code>ELEVENLABS_API_KEY</code> name from its own CLI and
-        docs; <code>bloggy tts setup</code> can also open the official ElevenLabs CLI login
-        (<code>elevenlabs auth login</code>) before storing the key. WordPress supports REST with an
-        application password and WP-CLI (<code>wp post create</code>) for local or SSH installs.
+        WordPress. During <code>bloggy init</code> you choose the publisher first (WordPress): it
+        checks WP-CLI status and prompts for a path/SSH target or REST application password if
+        needed. Then you choose the voice TTS platform (ElevenLabs): it checks
+        <code>elevenlabs auth status</code>, prompts for <code>elevenlabs auth login</code> if
+        needed, and asks for the key ElevenLabs names <code>ELEVENLABS_API_KEY</code>. WordPress
+        supports REST with an application password and WP-CLI (<code>wp post create</code>) for
+        local or SSH installs.
       </p>
 
       <h2 class="serif">CLI</h2>

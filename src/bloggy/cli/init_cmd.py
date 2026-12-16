@@ -177,33 +177,51 @@ def run_init(
     if logfire_to_store:
         store_key("logfire", logfire_to_store)
 
-    # Optional voice narration (TTS) and consent attestation.
+    # Optional publisher: only WordPress is supported for now.
+    from bloggy.cli.wordpress_setup import setup_wordpress
+
+    wp = setup_wordpress(
+        config,
+        interactive=interactive,
+        mode=wordpress_mode,
+        url=wordpress_url,
+        username=wordpress_username,
+        app_password=wordpress_app_password,
+        path=wordpress_path,
+        ssh=wordpress_ssh,
+    )
+    if wp.get("mode"):
+        wordpress_mode = wp["mode"]
+        wordpress_url = wp.get("url")
+        wordpress_username = wp.get("username")
+        wordpress_app_password = wp.get("app_password")
+        wordpress_path = wp.get("path")
+        wordpress_ssh = wp.get("ssh")
+    else:
+        wordpress_mode = None
+
+    # Optional voice narration: only ElevenLabs is supported for now.
     if tts_provider is None and interactive:
         choice = typer.prompt(
-            "Voice narration provider (none, elevenlabs, fish)",
+            "Voice TTS platform (none, elevenlabs)",
             default=config.tts_provider or "none",
         )
         tts_provider = choice.strip().lower()
     if tts_provider in ("", "none", None):
         tts_provider = None
-    if tts_provider:
-        if tts_provider == "elevenlabs":
-            from bloggy.cli.voice_setup import setup_elevenlabs
+    if tts_provider and tts_provider != "elevenlabs":
+        typer.echo("Only ElevenLabs is supported for voice narration right now.")
+        tts_provider = None
+    if tts_provider == "elevenlabs":
+        from bloggy.cli.voice_setup import setup_elevenlabs
 
-            setup_elevenlabs(interactive=interactive, use_cli=elevenlabs_cli)
-        elif get_stored_key(tts_provider) is None:
-            found_tts = get_dotenv_key(tts_provider)
-            if found_tts:
-                typer.echo(f"Using {ENV_KEYS.get(tts_provider, 'TTS key')} from {found_tts[1]}")
-            elif interactive:
-                entered = typer.prompt(
-                    f"{tts_provider} API key (leave blank to skip)", hide_input=True, default=""
-                )
-                if entered.strip():
-                    store_key(tts_provider, entered.strip())
+        setup_elevenlabs(
+            interactive=interactive,
+            use_cli=True if elevenlabs_cli else None,
+        )
         if tts_voice is None and interactive:
             tts_voice = typer.prompt(
-                "Voice / reference id (leave blank to choose later)",
+                "ElevenLabs voice id (leave blank to choose later)",
                 default=config.tts_voice or "",
             )
         if not voice_consent and interactive:
@@ -225,40 +243,6 @@ def run_init(
             "Telegram bot username (optional, without @)",
             default=config.telegram_bot_username or "",
         )
-
-    # Optional WordPress publishing (REST application password or WP-CLI).
-    if wordpress_mode is None and interactive:
-        default_mode = "rest" if config.wordpress_url else "none"
-        choice = typer.prompt(
-            "Connect WordPress? (none, rest, cli)", default=default_mode
-        ).strip().lower()
-        wordpress_mode = choice if choice in ("rest", "cli") else None
-    if wordpress_mode in ("", "none", None):
-        wordpress_mode = None
-    if wordpress_mode == "rest":
-        if wordpress_url is None and interactive:
-            wordpress_url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
-        if wordpress_username is None and interactive:
-            wordpress_username = typer.prompt(
-                "WordPress username", default=config.wordpress_username or ""
-            )
-        if wordpress_app_password is None and interactive:
-            entered = typer.prompt(
-                "WordPress application password", hide_input=True, default=""
-            )
-            wordpress_app_password = entered.strip() or None
-        if wordpress_app_password:
-            store_key("wordpress", wordpress_app_password)
-    elif wordpress_mode == "cli":
-        if wordpress_path is None and interactive:
-            wordpress_path = typer.prompt(
-                "WordPress files path for WP-CLI (leave blank if wp is configured)",
-                default=config.wordpress_path or "",
-            )
-        if wordpress_ssh is None and interactive:
-            wordpress_ssh = typer.prompt(
-                "WP-CLI --ssh target (optional)", default=config.wordpress_ssh or ""
-            )
 
     effective_key = get_key(provider)
     if effective_key and not skip_validation:

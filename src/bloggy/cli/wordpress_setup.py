@@ -1,0 +1,189 @@
+"""Interactive WordPress setup for `bloggy init`: check WP-CLI, fall back to REST."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from typing import Any
+
+import typer
+
+from bloggy.core.config import Config
+from bloggy.core.secrets import store_key
+
+WP_CLI_INSTALL = (
+    "Install WP-CLI with `brew install wp-cli` (macOS) or follow https://wp-cli.org/#installing"
+)
+
+
+def wp_cli_version(wp_bin: str) -> str | None:
+    try:
+        result = subprocess.run(
+            [wp_bin, "cli", "version"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def wp_cli_site_url(wp_bin: str, path: str | None = None, ssh: str | None = None) -> str | None:
+    command = [wp_bin, "option", "get", "siteurl"]
+    if path:
+        command.append(f"--path={path}")
+    if ssh:
+        command.append(f"--ssh={ssh}")
+    try:
+        result = subprocess.run(
+            command, capture_output=True, text=True, timeout=30, check=False
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() or None
+
+
+def setup_wordpress(
+    config: Config,
+    *,
+    interactive: bool,
+    mode: str | None = None,
+    url: str | None = None,
+    username: str | None = None,
+    app_password: str | None = None,
+    path: str | None = None,
+    ssh: str | None = None,
+) -> dict[str, Any]:
+    """Resolve WordPress connection details.
+
+    Interactive flow: ask the publisher (only WordPress for now), check the WP-CLI
+    install and whether it can reach a site; if not logged-in/reachable, prompt for
+    the path/SSH target and then offer REST (application password) as a fallback.
+    """
+    if mode in ("", "none"):
+        mode = None
+    if mode is None and interactive:
+        default = (
+            "wordpress"
+            if (config.wordpress_url or config.wordpress_path or config.wordpress_mode == "cli")
+            else "none"
+        )
+        publisher = typer.prompt("Publisher (none, wordpress)", default=default).strip().lower()
+        if publisher in ("wordpress", "wp"):
+            mode = "cli"
+        else:
+            return {"mode": None}
+
+    if mode is None:
+        return {"mode": None}
+
+    if mode == "rest":
+        if interactive:
+            if url is None:
+                url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
+            if username is None:
+                username = typer.prompt(
+                    "WordPress username", default=config.wordpress_username or ""
+                )
+            if app_password is None:
+                entered = typer.prompt(
+                    "WordPress application password", hide_input=True, default=""
+                )
+                app_password = entered.strip() or None
+        if app_password:
+            store_key("wordpress", app_password)
+        return {
+            "mode": "rest",
+            "url": url,
+            "username": username,
+            "app_password": app_password,
+            "path": None,
+            "ssh": None,
+        }
+
+    # mode == "cli" (or interactive publisher choice)
+    if not interactive:
+        return {
+            "mode": "cli",
+            "url": url,
+            "username": username,
+            "app_password": app_password,
+            "path": path,
+            "ssh": ssh,
+        }
+
+    wp_bin = shutil.which("wp")
+    if wp_bin:
+        version = wp_cli_version(wp_bin)
+        if version:
+            typer.echo(f"WordPress CLI found: {version}")
+        else:
+            typer.echo("WordPress CLI (`wp`) is installed but did not respond.")
+            wp_bin = None
+    else:
+        typer.echo("WordPress CLI (`wp`) is not installed.")
+        typer.echo(WP_CLI_INSTALL)
+
+    connected = False
+    detected_url: str | None = None
+    if wp_bin:
+        detected_url = wp_cli_site_url(wp_bin, config.wordpress_path, config.wordpress_ssh)
+        if not detected_url:
+            entered_path = typer.prompt(
+                "WordPress files path for WP-CLI (leave blank to use REST API)",
+                default=config.wordpress_path or "",
+            ).strip()
+            entered_ssh = typer.prompt(
+                "WP-CLI --ssh target (optional)", default=config.wordpress_ssh or ""
+            ).strip()
+            path = entered_path or path
+            ssh = entered_ssh or ssh
+            detected_url = wp_cli_site_url(wp_bin, path, ssh)
+        if detected_url:
+            typer.echo(f"WordPress CLI connected: {detected_url}")
+            connected = True
+
+    if connected:
+        return {
+            "mode": "cli",
+            "url": url or detected_url,
+            "username": username,
+            "app_password": app_password,
+            "path": path,
+            "ssh": ssh,
+        }
+
+    typer.echo(
+        "WP-CLI is not connected to a WordPress install yet."
+        if wp_bin
+        else "WP-CLI is unavailable."
+    )
+    if not typer.confirm(
+        "Connect WordPress via the REST API (application password) instead?", default=True
+    ):
+        return {"mode": None}
+    if url is None:
+        url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
+    if username is None:
+        username = typer.prompt("WordPress username", default=config.wordpress_username or "")
+    if app_password is None:
+        entered = typer.prompt(
+            "WordPress application password", hide_input=True, default=""
+        )
+        app_password = entered.strip() or None
+    if app_password:
+        store_key("wordpress", app_password)
+    return {
+        "mode": "rest",
+        "url": url,
+        "username": username,
+        "app_password": app_password,
+        "path": None,
+        "ssh": None,
+    }

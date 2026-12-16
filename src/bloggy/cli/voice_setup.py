@@ -48,14 +48,14 @@ def _login_with_cli(cli: str) -> bool:
 def setup_elevenlabs(
     *,
     interactive: bool = True,
-    use_cli: bool = False,
+    use_cli: bool | None = None,
     api_key: str | None = None,
 ) -> dict[str, Any]:
-    """Resolve an ElevenLabs key via CLI login, ELEVENLABS_API_KEY, or a prompt.
+    """Set up ElevenLabs: check the CLI login, then resolve ELEVENLABS_API_KEY.
 
     ElevenLabs names the environment variable `ELEVENLABS_API_KEY` and stores
-    CLI logins in the OS keyring. Bloggy's TTS adapter still needs the API key
-    itself, so the CLI path logs in and then asks for (or finds in `.env`) the
+    CLI logins in the OS keyring. Bloggy's TTS adapter calls the API directly,
+    so the CLI path logs in first and then asks for (or finds in `.env`) the
     same `ELEVENLABS_API_KEY`.
     """
     if api_key and api_key.strip():
@@ -71,44 +71,33 @@ def setup_elevenlabs(
         return {"configured": True, "source": "env", "env_var": ELEVENLABS_ENV}
 
     cli = elevenlabs_cli_path()
-    method = "key"
-    if use_cli:
-        method = "cli"
-    elif interactive:
-        choice = typer.prompt(
-            "ElevenLabs setup: [1] CLI login, [2] ELEVENLABS_API_KEY, [3] skip",
-            default="1" if cli else "2",
-        ).strip()
-        method = {"1": "cli", "2": "key", "3": "skip"}.get(choice, "key")
-
-    if method == "skip":
-        return {"configured": False, "source": "skipped", "env_var": ELEVENLABS_ENV}
-
+    check_cli = use_cli if use_cli is not None else bool(interactive and cli)
     cli_authenticated = False
-    if method == "cli":
+    if check_cli:
         if not cli:
             typer.echo("ElevenLabs CLI (`elevenlabs`) was not found.")
             typer.echo(ELEVENLABS_CLI_INSTALL)
             if not interactive:
-                return {"configured": False, "source": "cli_missing", "env_var": ELEVENLABS_ENV}
-            typer.echo("Falling back to the API key.")
-            method = "key"
+                return {
+                    "configured": False,
+                    "source": "cli_missing",
+                    "env_var": ELEVENLABS_ENV,
+                }
         else:
             cli_authenticated = elevenlabs_cli_authenticated(cli)
-            if not cli_authenticated and interactive:
-                typer.echo("Opening ElevenLabs CLI login (browser)…")
-                cli_authenticated = _login_with_cli(cli)
+            if not cli_authenticated:
+                typer.echo("ElevenLabs CLI is installed but not logged in.")
+                if interactive and typer.confirm(
+                    "Run `elevenlabs auth login` now?", default=True
+                ):
+                    cli_authenticated = _login_with_cli(cli)
+                if not cli_authenticated:
+                    typer.echo(
+                        "ElevenLabs CLI is not logged in. Run `elevenlabs auth login`, "
+                        "then re-run setup."
+                    )
             if cli_authenticated:
                 typer.echo("ElevenLabs CLI is authenticated.")
-                typer.echo(
-                    "Bloggy's TTS adapter also needs ELEVENLABS_API_KEY. "
-                    "Add it to .env or paste it below."
-                )
-            else:
-                typer.echo(
-                    "ElevenLabs CLI is not authenticated. Run `elevenlabs auth login`, "
-                    "then re-run `bloggy tts setup`."
-                )
 
     if interactive:
         entered = typer.prompt(
@@ -126,8 +115,8 @@ def setup_elevenlabs(
                 "cli_authenticated": cli_authenticated,
             }
     return {
-        "configured": cli_authenticated,
-        "source": "cli" if cli_authenticated else "none",
+        "configured": False,
+        "source": "cli_no_key" if cli_authenticated else "none",
         "env_var": ELEVENLABS_ENV,
         "cli_authenticated": cli_authenticated,
     }
