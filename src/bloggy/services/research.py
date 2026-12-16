@@ -1200,8 +1200,10 @@ class ResearchService:
             detail = self.detail(session, run)
 
         if verdict == "accept":
+            self.refine_async(run_id, f"research {verdict}")
             self.start_draft_async(run_id)
-        self.refine_async(run_id, f"research {verdict}")
+        else:
+            self.refine_async(run_id, f"research {verdict}")
         return detail
 
     def decide_article(

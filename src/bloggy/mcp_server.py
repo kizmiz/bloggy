@@ -104,10 +104,18 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("POST", f"/api/v1/runs/{run_id}/research/retry")
 
-    @server.tool(description="Accept the research brief for a run.")
-    def bloggy_accept_research(run_id: int) -> dict[str, Any]:
+    @server.tool(description="Accept the research brief, with optional notes for the drafter.")
+    def bloggy_accept_research(
+        run_id: int,
+        reasons: list[str] | None = None,
+        comment: str | None = None,
+    ) -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("POST", f"/api/v1/runs/{run_id}/research/accept")
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/research/accept",
+            json_body={"reasons": reasons or [], "comment": comment},
+        )
 
     @server.tool(description="Reject the research brief with reasons and an optional comment.")
     def bloggy_reject_research(
@@ -122,10 +130,18 @@ def build_server() -> MCPServer:
             json_body={"reasons": reasons or [], "comment": comment},
         )
 
-    @server.tool(description="Accept the drafted article for a run.")
-    def bloggy_accept_article(run_id: int) -> dict[str, Any]:
+    @server.tool(description="Accept the drafted article, with optional notes.")
+    def bloggy_accept_article(
+        run_id: int,
+        reasons: list[str] | None = None,
+        comment: str | None = None,
+    ) -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("POST", f"/api/v1/runs/{run_id}/article/accept")
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/article/accept",
+            json_body={"reasons": reasons or [], "comment": comment},
+        )
 
     @server.tool(description="Reject the drafted article with reasons and an optional comment.")
     def bloggy_reject_article(

@@ -449,11 +449,17 @@ def export_bundle(
 @router.post("/api/v1/runs/{run_id}/article/accept")
 def accept_article(
     run_id: int,
+    body: ResearchVerdict | None = None,
     service: ResearchService = Depends(get_research_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     try:
-        return service.decide_article(run_id, "accept")
+        return service.decide_article(
+            run_id,
+            "accept",
+            reasons=body.reasons if body else None,
+            comment=body.comment if body else None,
+        )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
@@ -546,11 +552,17 @@ def retry_research(
 @router.post("/api/v1/runs/{run_id}/research/accept")
 def accept_research(
     run_id: int,
+    body: ResearchVerdict | None = None,
     service: ResearchService = Depends(get_research_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     try:
-        return service.decide_research(run_id, "accept")
+        return service.decide_research(
+            run_id,
+            "accept",
+            reasons=body.reasons if body else None,
+            comment=body.comment if body else None,
+        )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise

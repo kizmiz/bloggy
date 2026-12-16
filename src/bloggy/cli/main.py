@@ -695,12 +695,18 @@ def retry_research(
 def accept(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
+    reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
+    comment: str | None = typer.Option(None, "--comment"),
 ) -> None:
     """Accept the research brief."""
 
     def run() -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("POST", f"/api/v1/runs/{run_id}/research/accept")
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/research/accept",
+            json_body={"reasons": reason or [], "comment": comment},
+        )
 
     data = _guard(run)
     if _json(ctx):
@@ -737,12 +743,18 @@ def reject(
 def article_accept(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
+    reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
+    comment: str | None = typer.Option(None, "--comment"),
 ) -> None:
     """Accept the drafted article."""
 
     def run() -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("POST", f"/api/v1/runs/{run_id}/article/accept")
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/article/accept",
+            json_body={"reasons": reason or [], "comment": comment},
+        )
 
     data = _guard(run)
     if _json(ctx):

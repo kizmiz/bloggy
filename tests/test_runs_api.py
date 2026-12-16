@@ -284,3 +284,25 @@ def test_list_runs(run_client: TestClient, auth: dict[str, str]) -> None:
     listed = run_client.get("/api/v1/runs", headers=auth)
     assert listed.status_code == 200
     assert listed.json()["runs"][0]["topic"] == "one"
+
+
+def test_accept_research_keeps_notes(run_client: TestClient, auth: dict[str, str]) -> None:
+    created = run_client.post("/api/v1/runs", headers=auth, json={"topic": "topic"})
+    run_id = created.json()["id"]
+    wait_for_status(run_client, run_id, "research_ready", auth)
+    accepted = run_client.post(
+        f"/api/v1/runs/{run_id}/research/accept",
+        headers=auth,
+        json={"reasons": ["Lead with benchmarks"], "comment": "Numbers first."},
+    )
+    assert accepted.status_code == 200
+    assert accepted.json()["verdict_reason"] == "Lead with benchmarks"
+    detail = wait_for_status(run_client, run_id, "article_ready", auth)
+    research_feedback = [
+        row
+        for row in detail["feedback"]
+        if row["target_type"] == "research" and row["verdict"] == "accept"
+    ]
+    assert research_feedback
+    assert research_feedback[0]["reasons"] == ["Lead with benchmarks"]
+    assert research_feedback[0]["comment"] == "Numbers first."

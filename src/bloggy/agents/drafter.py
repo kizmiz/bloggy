@@ -24,6 +24,8 @@ Rules:
 - Markdown only. Open with a short lede, then sections with clear headings.
 - Defend the thesis. Do not turn it into a survey.
 - Use only facts from the brief and its sources. Never invent a statistic, quote or URL.
+- If the brief includes `editor_notes`, follow them; they override the outline and angle where
+  they conflict.
 - Cite sources inline as Markdown links: [short label](url).
 - Match the editor's audience and tone when provided.
 - Aim for 900-1400 words. No meta commentary, no "as an AI", no closing summary of the process.
