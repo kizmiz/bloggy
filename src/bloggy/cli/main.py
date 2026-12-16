@@ -1,0 +1,925 @@
+"""Bloggy CLI. Every command is a thin client of the local daemon."""
+
+from __future__ import annotations
+
+import io
+import json
+import time
+import zipfile
+from pathlib import Path
+from typing import Any
+
+import typer
+
+from bloggy import __version__
+from bloggy.cli import client
+from bloggy.cli.doctor_cmd import collect as doctor_checks
+from bloggy.cli.doctor_cmd import render as render_doctor
+from bloggy.cli.init_cmd import run_init
+from bloggy.services.export import display_markdown
+
+app = typer.Typer(
+    name="bloggy",
+    help="Ship SLOP — Self-Learning Orchestrated Publishing.",
+    no_args_is_help=True,
+)
+profile_app = typer.Typer(help="Show or update your editor profile.")
+app.add_typer(profile_app, name="profile")
+
+EXIT_DAEMON = 4
+
+
+def _json(ctx: typer.Context) -> bool:
+    return bool((ctx.obj or {}).get("json"))
+
+
+def _guard(fn):  # type: ignore[no-untyped-def]
+    try:
+        return fn()
+    except client.DaemonUnavailable as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=EXIT_DAEMON) from exc
+
+
+@app.callback()
+def main(
+    ctx: typer.Context,
+    json_output: bool = typer.Option(False, "--json", help="Machine-readable output."),
+) -> None:
+    ctx.obj = {"json": json_output}
+
+
+@app.command()
+def version() -> None:
+    """Print the Bloggy version."""
+    typer.echo(__version__)
+
+
+@app.command()
+def init(
+    name: str | None = typer.Option(None, help="Your name."),
+    about: str | None = typer.Option(None, help="What you write about."),
+    interests: str | None = typer.Option(None, help="Comma-separated interests."),
+    audience: str | None = typer.Option(None, help="Who the writing is for."),
+    tone: str | None = typer.Option(None, help="Desired tone."),
+    provider: str | None = typer.Option(None, help="Model provider."),
+    model: str | None = typer.Option(None, help="Model name."),
+    api_key: str | None = typer.Option(None, help="Provider API key (stored in keychain)."),
+    logfire_token: str | None = typer.Option(
+        None, "--logfire-token", help="Logfire token for optional trace tracking."
+    ),
+    search_provider: str | None = typer.Option(None, help="Search provider."),
+    database_url: str | None = typer.Option(None, help="Postgres URL (default: local SQLite)."),
+    yes: bool = typer.Option(False, "--yes", help="Non-interactive; use defaults."),
+    skip_validation: bool = typer.Option(
+        False, "--skip-validation", help="Do not call the provider to check the key."
+    ),
+    no_start: bool = typer.Option(False, "--no-start", help="Do not start the daemon."),
+) -> None:
+    """Set up Bloggy step by step."""
+    run_init(
+        name=name,
+        about=about,
+        interests=interests,
+        audience=audience,
+        tone=tone,
+        provider=provider,
+        model=model,
+        api_key=api_key,
+        logfire_token=logfire_token,
+        search_provider=search_provider,
+        database_url=database_url,
+        yes=yes,
+        skip_validation=skip_validation,
+        no_start=no_start,
+    )
+
+
+@app.command()
+def serve(
+    host: str | None = typer.Option(None, help="Bind host (default 127.0.0.1)."),
+    port: int | None = typer.Option(None, help="Bind port (default 7373)."),
+) -> None:
+    """Run the daemon in the foreground."""
+    from bloggy.daemon import serve as run
+
+    raise typer.Exit(code=run(host=host, port=port))
+
+
+@app.command()
+def doctor(ctx: typer.Context) -> None:
+    """Check keys, database, dependencies and the daemon."""
+    render_doctor(doctor_checks(), _json(ctx))
+
+
+@app.command()
+def status(ctx: typer.Context) -> None:
+    """Show daemon, profile and recent activity."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return {
+            "health": client.request("GET", "/health"),
+            "config": client.request("GET", "/api/v1/config"),
+            "profile": client.request("GET", "/api/v1/profile"),
+            "events": client.request("GET", "/api/v1/events/recent?after=0&limit=5"),
+            "url": client.base_url(),
+        }
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+
+    health = data["health"]
+    profile = data["profile"]
+    typer.echo(f"Bloggy {health['version']} — daemon {data['url']} ({health['database']})")
+    typer.echo(f"  editor   {profile.get('name') or 'not set'}")
+    if profile.get("about"):
+        typer.echo(f"  writes   {profile['about']}")
+    if profile.get("interests"):
+        typer.echo(f"  topics   {', '.join(profile['interests'])}")
+    events = data["events"].get("events", [])
+    typer.echo(f"  activity {len(events)} recent event(s)")
+    for event in events[-5:]:
+        typer.echo(f"    #{event['id']:<4} {event['type']:<18} {event.get('payload') or ''}")
+
+
+@app.command()
+def ping(
+    ctx: typer.Context,
+    message: str = typer.Argument("hello", help="Message to record."),
+) -> None:
+    """Append a test event (useful to see live sync)."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", "/api/v1/ping", json_body={"message": message})
+
+    event = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(event, indent=2))
+    else:
+        typer.echo(f"event #{event['id']} recorded")
+
+
+@app.command()
+def events(
+    ctx: typer.Context,
+    after: int = typer.Option(0, help="Start after this event id."),
+    follow: bool = typer.Option(False, "--follow", "-f", help="Stream new events."),
+    limit: int = typer.Option(20, help="How many recent events to show."),
+) -> None:
+    """Show the event stream."""
+    if follow:
+        _guard(client.ensure_daemon)
+        try:
+            for event in client.stream_events(after=after):
+                if _json(ctx):
+                    typer.echo(json.dumps(event))
+                else:
+                    typer.echo(
+                        f"#{event['id']:<5} {event['type']:<20} {event.get('payload') or ''}"
+                    )
+        except KeyboardInterrupt:
+            return
+        return
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/events/recent?after={after}&limit={limit}")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    for event in data.get("events", []):
+        typer.echo(f"#{event['id']:<5} {event['type']:<20} {event.get('payload') or ''}")
+
+
+@app.command()
+def new(
+    ctx: typer.Context,
+    topic: str = typer.Argument(..., help="What to research."),
+    ref: list[str] | None = typer.Option(None, "--ref", help="Reference file (repeatable)."),
+    direct_draft: bool = typer.Option(
+        False, "--direct-draft", help="Skip the research review and draft immediately."
+    ),
+    wait: bool = typer.Option(False, "--wait", help="Wait for the research brief."),
+) -> None:
+    """Start a research run."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            "/api/v1/runs",
+            json_body={
+                "topic": topic,
+                "references": ref or [],
+                "direct_draft": direct_draft,
+            },
+        )
+
+    data = _guard(run)
+    if not (wait and _json(ctx)):
+        if _json(ctx):
+            typer.echo(json.dumps(data, indent=2))
+        else:
+            typer.echo(f"Run #{data['id']} started: {data['topic']}")
+            typer.echo(f"  status {data['status']}")
+
+    if wait:
+        _watch_run(ctx, data["id"])
+
+
+def _watch_run(ctx: typer.Context, run_id: int) -> dict[str, Any]:
+    import time
+
+    terminal = {"research_ready", "research_rejected", "article_ready", "failed"}
+    last = None
+    while True:
+        data = _guard(lambda: client.request("GET", f"/api/v1/runs/{run_id}"))
+        if data["status"] != last:
+            if not _json(ctx):
+                typer.echo(f"  status {data['status']}")
+            last = data["status"]
+        if data["status"] in terminal:
+            if _json(ctx):
+                typer.echo(json.dumps(data, indent=2))
+            else:
+                _print_run(data)
+            return data
+        if data["status"] == "research_accepted" and data.get("error"):
+            if not _json(ctx):
+                typer.echo(f"  draft failed: {data['error']}")
+            return data
+        time.sleep(1.0)
+
+
+@app.command("list")
+def list_runs(
+    ctx: typer.Context,
+    status: str | None = typer.Option(None, help="Filter by status."),
+    limit: int = typer.Option(20),
+) -> None:
+    """List runs."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        query = f"?limit={limit}" + (f"&status={status}" if status else "")
+        return client.request("GET", f"/api/v1/runs{query}")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    runs = data.get("runs", [])
+    if not runs:
+        typer.echo("No runs yet. Start one with `bloggy new \"<topic>\"`.")
+        return
+    for item in runs:
+        typer.echo(f"#{item['id']:<4} {item['status']:<18} {item['topic']}")
+
+
+@app.command()
+def show(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    watch: bool = typer.Option(False, "--watch", help="Wait for the research brief."),
+) -> None:
+    """Show a run, its brief and sources."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/runs/{run_id}")
+
+    if watch:
+        data = _watch_run(ctx, run_id)
+        if _json(ctx):
+            return
+        return
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        _print_run(data)
+
+
+@app.command()
+def export(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    out: Path | None = typer.Option(None, "--out", help="Write to a file instead of stdout."),
+    bundle: bool = typer.Option(
+        False, "--bundle", help="Export a zip bundle: article, storyboard, metadata and assets."
+    ),
+) -> None:
+    """Export the drafted article as Markdown with YAML frontmatter, or a full bundle."""
+
+    def run() -> str:
+        client.ensure_daemon()
+        return client.request_text("GET", f"/api/v1/runs/{run_id}/export")
+
+    def run_bundle() -> bytes:
+        client.ensure_daemon()
+        return client.request_bytes("GET", f"/api/v1/runs/{run_id}/export/bundle")
+
+    if bundle:
+        try:
+            data = run_bundle()
+        except client.DaemonUnavailable as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=EXIT_DAEMON) from exc
+        except Exception as exc:  # noqa: BLE001 - user-facing error
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        target = out or Path(f"bloggy-run-{run_id}-bundle")
+        if _json(ctx):
+            typer.echo(json.dumps({"run_id": run_id, "out": str(target), "bytes": len(data)}))
+            return
+        if target.suffix.lower() == ".zip":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            typer.echo(f"Wrote {target}")
+            return
+        target.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            archive.extractall(target)
+            names = archive.namelist()
+        typer.echo(f"Exported {len(names)} files to {target}")
+        for name in names:
+            typer.echo(f"  {name}")
+        return
+
+    try:
+        document = run()
+    except client.DaemonUnavailable as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=EXIT_DAEMON) from exc
+    except Exception as exc:  # noqa: BLE001 - user-facing error
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if _json(ctx):
+        typer.echo(json.dumps({"run_id": run_id, "document": document}))
+        return
+    if out is not None:
+        out.write_text(document, encoding="utf-8")
+        typer.echo(f"Wrote {out}")
+        return
+    typer.echo(document, nl=False)
+
+
+@app.command()
+def video(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    quality: str = typer.Option("final", "--quality", help="draft or final."),
+    wait: bool = typer.Option(False, "--wait", help="Wait for the render to finish."),
+) -> None:
+    """Render the article's storyboard as a Manim explainer video."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST", f"/api/v1/runs/{run_id}/video", json_body={"quality": quality}
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    typer.echo(f"Video #{data['id']} queued for run #{run_id} ({quality}).")
+    if not wait:
+        return
+    last_progress = -1
+    while True:
+        current = _guard(
+            lambda: client.request("GET", f"/api/v1/runs/{run_id}/video")
+        )["video"]
+        if current is None:
+            typer.echo("No video found for this run.", err=True)
+            raise typer.Exit(code=1)
+        progress = int(current.get("progress") or 0)
+        if progress != last_progress:
+            typer.echo(f"  {current['status']} {progress}%")
+            last_progress = progress
+        if current["status"] in ("ready", "failed", "cancelled"):
+            if current["status"] == "failed":
+                typer.echo(current.get("error") or "Render failed.", err=True)
+                raise typer.Exit(code=1)
+            typer.echo(f"Video {current['status']}.")
+            return
+        time.sleep(1.0)
+
+
+@app.command("video-cancel")
+def video_cancel(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """Cancel an active video render."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/video/cancel")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Cancelling video #{data.get('video_id')}.")
+
+
+@app.command("video-setup")
+def video_setup(ctx: typer.Context) -> None:
+    """Create the isolated Manim render environment."""
+
+    from bloggy.video.renderer import RenderError, ensure_render_env
+
+    try:
+        python = ensure_render_env()
+    except RenderError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
+    if _json(ctx):
+        typer.echo(json.dumps({"python": str(python)}))
+    else:
+        typer.echo(f"Render environment ready: {python}")
+        from bloggy.video.renderer import render_available, tex_available
+
+        ok, detail = render_available()
+        typer.echo(f"  manim + ffmpeg  {detail if not ok else 'ok'}")
+        latex = "ok" if tex_available() else "not found (equations render as plain text)"
+        typer.echo(f"  latex           {latex}")
+
+
+def _print_run(data: dict[str, Any]) -> None:
+    typer.echo(f"Run #{data['id']} [{data['status']}] {data['topic']}")
+    for agent, usage in (data.get("agent_usage") or {}).items():
+        typer.echo(
+            f"  {agent:<10} ${usage.get('cost_usd') or 0:.4f} · "
+            f"{usage.get('total_tokens') or 0} tokens"
+        )
+    if data.get("error"):
+        typer.echo(f"  error: {data['error']}")
+    brief = data.get("brief")
+    if brief:
+        typer.echo("")
+        typer.echo(f"Angle: {brief['angle']}")
+        typer.echo(f"Thesis: {brief['thesis']}")
+        if brief.get("outline"):
+            typer.echo("Outline:")
+            for index, item in enumerate(brief["outline"], start=1):
+                typer.echo(f"  {index}. {item}")
+        if brief.get("key_claims"):
+            typer.echo("Key claims:")
+            for claim in brief["key_claims"]:
+                urls = ", ".join(claim.get("source_urls") or [])
+                typer.echo(f"  - {claim['claim']}" + (f" ({urls})" if urls else ""))
+        if brief.get("uncertainties"):
+            typer.echo("Uncertainties:")
+            for item in brief["uncertainties"]:
+                typer.echo(f"  - {item}")
+        if brief.get("suggested_feedback"):
+            typer.echo("Suggested feedback:")
+            for item in brief["suggested_feedback"]:
+                typer.echo(f"  - [{item.get('target')}] {item.get('label')}")
+    sources = data.get("sources") or []
+    if sources:
+        typer.echo("")
+        typer.echo("Sources:")
+        for source in sources:
+            typer.echo(
+                f"  [{source['id']}] {source['title'] or '(untitled)'} — {source['url']} "
+                f"({source['status']})"
+            )
+    article = data.get("article")
+    if article:
+        typer.echo("")
+        typer.echo(f"Draft: {article['title']}")
+        if article.get("category") or article.get("tags"):
+            typer.echo(
+                f"  category {article.get('category') or '-'} · "
+                f"tags {', '.join(article.get('tags') or []) or '-'}"
+            )
+        reviews = (article.get("seo_review") or {}).get("reviews") or []
+        if reviews and reviews[0].get("score") is not None:
+            typer.echo(f"  SEO score {reviews[0]['score']}/10")
+        typer.echo("")
+        typer.echo(display_markdown(article["markdown"]))
+    if data.get("usage"):
+        typer.echo("")
+        typer.echo(f"Usage: {data['usage']}")
+
+
+@app.command()
+def draft(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """Start or restart drafting for an accepted run."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/draft")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Drafting run #{run_id}.")
+
+
+@app.command()
+def delete(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask for confirmation."),
+) -> None:
+    """Delete a run from the workspace. Its learning data is kept."""
+    if not yes:
+        typer.confirm(
+            f"Delete run #{run_id} from the workspace? Its brief and article stay as memory.",
+            abort=True,
+        )
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("DELETE", f"/api/v1/runs/{run_id}")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Run #{run_id} deleted. Its learning data is kept.")
+
+
+@app.command()
+def accept(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """Accept the research brief."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/research/accept")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Run #{run_id} research accepted.")
+
+
+@app.command()
+def reject(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
+    comment: str | None = typer.Option(None, "--comment"),
+) -> None:
+    """Reject the research brief with reasons and a comment."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/research/reject",
+            json_body={"reasons": reason or [], "comment": comment},
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Run #{run_id} research rejected.")
+
+
+@app.command("article-accept")
+def article_accept(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """Accept the drafted article."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/article/accept")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Run #{run_id} article accepted.")
+
+
+@app.command("article-reject")
+def article_reject(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
+    comment: str | None = typer.Option(None, "--comment"),
+) -> None:
+    """Reject the drafted article with reasons and a comment."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/article/reject",
+            json_body={"reasons": reason or [], "comment": comment},
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Run #{run_id} article rejected.")
+
+
+@app.command()
+def feedback(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    target: str = typer.Option("article", help="article, section, source, visual or research."),
+    target_id: str | None = typer.Option(None, "--target-id", help="Block or source id."),
+    verdict: str = typer.Option("note", help="note, accept or reject."),
+    reason: list[str] | None = typer.Option(None, "--reason"),
+    comment: str = typer.Option("", "--comment"),
+) -> None:
+    """Record feedback on a run, article, section or source."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            "/api/v1/feedback",
+            json_body={
+                "run_id": run_id,
+                "target_type": target,
+                "target_id": target_id,
+                "verdict": verdict,
+                "reasons": reason or [],
+                "comment": comment,
+            },
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Feedback recorded on {target}.")
+
+
+@app.command()
+def versions(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """List article versions for a run."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/runs/{run_id}/versions")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    for row in data.get("versions", []):
+        typer.echo(f"v{row['version']:<3} {row['author']:<8} {row.get('note') or ''}")
+
+
+@app.command()
+def costs(
+    ctx: typer.Context,
+    days: int = typer.Option(30, help="Window in days."),
+) -> None:
+    """Show spend by agent and by run."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/costs?days={days}")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    totals = data.get("totals", {})
+    typer.echo(
+        f"Total ${totals.get('cost_usd') or 0:.4f} · {totals.get('total_tokens') or 0} tokens"
+    )
+    for agent, usage in data.get("agents", {}).items():
+        typer.echo(
+            f"  {agent:<10} ${usage.get('cost_usd') or 0:.4f} · "
+            f"{usage.get('total_tokens') or 0} tokens"
+        )
+    typer.echo("Runs:")
+    for row in data.get("runs", [])[:20]:
+        typer.echo(f"  #{row['id']:<4} ${row['cost_usd']:.4f}  {row['topic']}")
+
+
+prompts_app = typer.Typer(help="Inspect and move the learned instructions.")
+app.add_typer(prompts_app, name="prompts")
+
+
+@prompts_app.command("list")
+def prompts_list(ctx: typer.Context) -> None:
+    """List active instruction fragments."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", "/api/v1/prompts")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    for item in data.get("fragments", []):
+        scope = item["scope_type"] + (f":{item['scope_value']}" if item["scope_value"] else "")
+        typer.echo(f"#{item['id']:<4} [{scope}] {item['agent_role']}: {item['text']}")
+
+
+@prompts_app.command("timeline")
+def prompts_timeline(ctx: typer.Context) -> None:
+    """Show the commit history."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", "/api/v1/prompts/timeline")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    for commit in data.get("commits", []):
+        tag = f" [{commit['tag']}]" if commit.get("tag") else ""
+        typer.echo(f"#{commit['id']:<4}{tag} {commit['message']} ({commit['fragments']} fragments)")
+
+
+@prompts_app.command("diff")
+def prompts_diff(
+    ctx: typer.Context,
+    a: int = typer.Argument(...),
+    b: int = typer.Argument(...),
+) -> None:
+    """Diff two commits."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/prompts/diff?a={a}&b={b}")
+
+    data = _guard(run)
+    typer.echo(data.get("diff") or "(no difference)")
+
+
+@prompts_app.command("checkout")
+def prompts_checkout(
+    ctx: typer.Context,
+    commit_id: int = typer.Argument(...),
+) -> None:
+    """Move the instructions to an earlier commit."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST", "/api/v1/prompts/checkout", json_body={"commit_id": commit_id}
+        )
+
+    data = _guard(run)
+    typer.echo(f"Checked out commit {commit_id}; new head #{data['id']}.")
+
+
+@prompts_app.command("tag")
+def prompts_tag(
+    ctx: typer.Context,
+    commit_id: int = typer.Argument(...),
+    name: str = typer.Argument(...),
+) -> None:
+    """Name a commit."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST", "/api/v1/prompts/tag", json_body={"commit_id": commit_id, "name": name}
+        )
+
+    data = _guard(run)
+    typer.echo(f"Tagged commit {commit_id} as {data['tag']}.")
+
+
+@prompts_app.command("refine")
+def prompts_refine(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(...),
+) -> None:
+    """Refine the instructions from a run's feedback now."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", "/api/v1/prompts/refine", json_body={"run_id": run_id})
+
+    _guard(run)
+    typer.echo("Refinement queued.")
+
+
+@app.command()
+def source(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    source_id: int = typer.Argument(..., help="Source id."),
+    accept: bool = typer.Option(False, "--accept"),
+    reject: bool = typer.Option(False, "--reject"),
+    note: str | None = typer.Option(None, "--note"),
+) -> None:
+    """Accept or reject one source on a run."""
+    if accept == reject:
+        typer.echo("Pass exactly one of --accept or --reject.", err=True)
+        raise typer.Exit(code=2)
+    status = "accepted" if accept else "rejected"
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "PATCH",
+            f"/api/v1/runs/{run_id}/sources/{source_id}",
+            json_body={"status": status, "note": note},
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Source {source_id} {status}.")
+
+
+@app.command()
+def mcp() -> None:
+    """Run the MCP server over stdio (for Hermes and other agents)."""
+    import asyncio
+
+    from bloggy.mcp_server import build_server
+
+    asyncio.run(build_server().run_stdio_async())
+
+
+@profile_app.command("show")
+def profile_show(ctx: typer.Context) -> None:
+    """Show your editor profile."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", "/api/v1/profile")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    for key in ("name", "about", "interests", "audience", "tone"):
+        value = data.get(key)
+        if isinstance(value, list):
+            value = ", ".join(value)
+        typer.echo(f"{key:<10} {value or ''}")
+
+
+@profile_app.command("set")
+def profile_set(
+    ctx: typer.Context,
+    name: str | None = typer.Option(None),
+    about: str | None = typer.Option(None),
+    interests: str | None = typer.Option(None, help="Comma-separated."),
+    audience: str | None = typer.Option(None),
+    tone: str | None = typer.Option(None),
+) -> None:
+    """Update your editor profile."""
+    body: dict[str, Any] = {}
+    if name is not None:
+        body["name"] = name
+    if about is not None:
+        body["about"] = about
+    if interests is not None:
+        body["interests"] = [part.strip() for part in interests.split(",") if part.strip()]
+    if audience is not None:
+        body["audience"] = audience
+    if tone is not None:
+        body["tone"] = tone
+    if not body:
+        typer.echo("Nothing to update. Pass at least one option.", err=True)
+        raise typer.Exit(code=2)
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("PUT", "/api/v1/profile", json_body=body)
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo("Profile updated.")
+
+
+if __name__ == "__main__":
+    app()

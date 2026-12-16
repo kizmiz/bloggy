@@ -1,0 +1,1040 @@
+"""Run orchestration: research, draft, SEO review, feedback, prompt learning and costs."""
+
+from __future__ import annotations
+
+import io
+import json
+import logging
+import mimetypes
+import threading
+import uuid
+import zipfile
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+from bloggy.agents.drafter import DraftError, drafter_system_prompt, run_drafter
+from bloggy.agents.refiner import RefinerError, run_refiner
+from bloggy.agents.researcher import ResearchError, run_researcher
+from bloggy.agents.schemas import (
+    ArticleDraft,
+    RefinementProposal,
+    SeoReview,
+)
+from bloggy.agents.schemas import ResearchBrief as BriefOutput
+from bloggy.agents.seo import SeoError, run_seo
+from bloggy.agents.usage import merge_usage
+from bloggy.core.assets import LocalAssetStore
+from bloggy.core.config import Config, load_config
+from bloggy.core.db import session_scope
+from bloggy.core.jsonutil import jsonable
+from bloggy.core.models import DEFAULT_TENANT
+from bloggy.core.prompts import researcher_system_prompt
+from bloggy.core.repositories import (
+    ArticleRepository,
+    BriefRepository,
+    EventRepository,
+    FeedbackRepository,
+    JobRepository,
+    ProfileRepository,
+    ReferenceRepository,
+    RunRepository,
+    SnapshotRepository,
+    SourceRepository,
+    VideoRepository,
+    article_to_dict,
+    brief_to_dict,
+    profile_to_dict,
+    reference_to_dict,
+    run_to_dict,
+    source_to_dict,
+    video_to_dict,
+)
+from bloggy.core.telemetry import span
+from bloggy.providers.search import SearchError, get_search_provider
+from bloggy.services.export import embed_storyboard, render_article_document
+from bloggy.services.prompts import PromptStore
+from bloggy.video.storyboard import normalize_storyboard
+
+log = logging.getLogger("bloggy.research")
+
+TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".csv", ".json", ".yaml", ".yml"}
+DRAFT_TERMINAL = {"research_ready", "research_rejected", "article_ready", "failed"}
+
+_refine_lock = threading.Lock()
+
+
+class NotFound(LookupError):
+    pass
+
+
+class InvalidState(RuntimeError):
+    pass
+
+
+def _cost(usage: dict[str, Any] | None) -> float:
+    return float((usage or {}).get("cost_usd") or 0)
+
+
+def _total_cost(agent_usage: dict[str, Any] | None) -> float:
+    return sum(_cost(value) for value in (agent_usage or {}).values())
+
+
+def add_block_markers(markdown: str) -> tuple[str, list[dict[str, str]]]:
+    """Wrap each H2 section in stable markers for section-level feedback."""
+    lines = markdown.splitlines()
+    out: list[str] = []
+    blocks: list[dict[str, str]] = []
+    open_block = False
+    for line in lines:
+        if line.startswith("## "):
+            if open_block:
+                out.append("<!-- /bloggy:block -->")
+            block_id = uuid.uuid4().hex[:8]
+            heading = line[3:].strip()
+            out.append(f"<!-- bloggy:block={block_id} -->")
+            blocks.append({"id": block_id, "heading": heading})
+            open_block = True
+        out.append(line)
+    if open_block:
+        out.append("<!-- /bloggy:block -->")
+    if not blocks:
+        block_id = uuid.uuid4().hex[:8]
+        out = [f"<!-- bloggy:block={block_id} -->", *out, "<!-- /bloggy:block -->"]
+        blocks = [{"id": block_id, "heading": "Article"}]
+    return "\n".join(out), blocks
+
+
+class ResearchService:
+    def __init__(
+        self,
+        *,
+        config: Config | None = None,
+        tenant_id: str = DEFAULT_TENANT,
+        search_factory: Callable[[Config], Any] | None = None,
+        researcher: Callable[..., tuple[BriefOutput, dict]] | None = None,
+        drafter: Callable[..., tuple[ArticleDraft, dict]] | None = None,
+        seo: Callable[..., tuple[SeoReview, dict]] | None = None,
+        refiner: Callable[..., tuple[RefinementProposal, dict]] | None = None,
+        assets: LocalAssetStore | None = None,
+        prompts: PromptStore | None = None,
+    ) -> None:
+        self.config = config or load_config()
+        self.tenant_id = tenant_id
+        self.search_factory = search_factory or get_search_provider
+        self.researcher = researcher or run_researcher
+        self.drafter = drafter or run_drafter
+        self.seo = seo or run_seo
+        self.refiner = refiner or run_refiner
+        self.assets = assets or LocalAssetStore()
+        self.prompts = prompts or PromptStore(tenant_id)
+        self.prompts.ensure_initial()
+
+    # ---- creation -------------------------------------------------------
+
+    def create_run(
+        self,
+        topic: str,
+        reference_paths: list[str] | None = None,
+        *,
+        direct_draft: bool = False,
+    ) -> dict:
+        topic = topic.strip()
+        if not topic:
+            raise ValueError("Topic cannot be empty")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).create(
+                topic,
+                config={
+                    "provider": self.config.provider,
+                    "model": self.config.model,
+                    "search_provider": self.config.search_provider,
+                    "direct_draft": bool(direct_draft),
+                },
+            )
+            for path in reference_paths or []:
+                self._store_reference(session, run.id, path)
+            EventRepository(session, self.tenant_id).append(
+                "run.created",
+                entity="run",
+                entity_id=str(run.id),
+                payload={"topic": topic, "references": len(reference_paths or [])},
+            )
+            return self.detail(session, run)
+
+    def _store_reference(self, session, run_id: int, raw_path: str) -> None:
+        path = Path(raw_path).expanduser()
+        if not path.is_file():
+            raise ValueError(f"Reference not found: {path}")
+        data = path.read_bytes()
+        safe_name = path.name.replace("/", "_")
+        asset_key = f"references/{run_id}/{safe_name}"
+        self.assets.put(asset_key, data)
+        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+        text = None
+        if path.suffix.lower() in TEXT_SUFFIXES or content_type.startswith("text/"):
+            text = data.decode("utf-8", errors="replace")[:20000]
+        ReferenceRepository(session, self.tenant_id).create(
+            run_id,
+            filename=path.name,
+            asset_key=asset_key,
+            content_type=content_type,
+            size=len(data),
+            text=text,
+        )
+
+    # ---- execution ------------------------------------------------------
+
+    def start_async(self, run_id: int) -> None:
+        thread = threading.Thread(target=self._execute_safe, args=(run_id,), daemon=True)
+        thread.start()
+
+    def _execute_safe(self, run_id: int) -> None:
+        with span("research.run", run_id=run_id):
+            try:
+                self.execute(run_id)
+            except Exception:  # noqa: BLE001 - recorded on the run already
+                log.exception("Research run %s failed", run_id)
+
+    def execute(self, run_id: int) -> None:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            RunRepository(session, self.tenant_id).update(run, status="researching")
+            job = JobRepository(session, self.tenant_id).create("research", {"run_id": run_id})
+            EventRepository(session, self.tenant_id).append(
+                "research.started", entity="run", entity_id=str(run_id)
+            )
+            topic = run.topic
+            references = [
+                ref.text
+                for ref in ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
+                if ref.text
+            ]
+            profile = ProfileRepository(session, self.tenant_id).get()
+            profile_dict = profile_to_dict(profile) if profile else None
+
+        system_text, fragment_ids = self.prompts.assemble(
+            researcher_system_prompt(profile_dict), "researcher"
+        )
+        try:
+            search = self.search_factory(self.config)
+            sources = search.search(topic)
+            if not sources:
+                raise SearchError("No sources found for this topic")
+            brief, usage = self.researcher(
+                topic=topic,
+                sources=sources,
+                references=references,
+                profile=profile_dict,
+                config=self.config,
+                system_prompt=system_text,
+            )
+        except Exception as exc:  # noqa: BLE001 - surface on the run
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None:
+                    RunRepository(session, self.tenant_id).update(
+                        run, status="failed", error=str(exc)[:2000]
+                    )
+                job_row = JobRepository(session, self.tenant_id).get(job.id)
+                if job_row is not None:
+                    JobRepository(session, self.tenant_id).update(
+                        job_row, status="failed", error=str(exc)[:2000]
+                    )
+                EventRepository(session, self.tenant_id).append(
+                    "run.failed",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"error": str(exc)[:500]},
+                )
+            return
+
+        capped = _cost(usage) >= self.config.defaults.cost_cap_usd
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            brief_row = BriefRepository(session, self.tenant_id).create(
+                run_id,
+                angle=brief.angle,
+                thesis=brief.thesis,
+                outline=brief.outline,
+                key_claims=[claim.model_dump() for claim in brief.key_claims],
+                open_questions=brief.open_questions,
+                uncertainties=brief.uncertainties,
+                suggested_feedback=[item.model_dump() for item in brief.suggested_feedback],
+            )
+            SourceRepository(session, self.tenant_id).create_many(
+                run_id,
+                brief_row.id,
+                [source.model_dump(exclude={"content"}) for source in sources],
+            )
+            SnapshotRepository(session, self.tenant_id).create(
+                run_id,
+                "researcher",
+                system_text,
+                {
+                    "model": self.config.model,
+                    "search_provider": self.config.search_provider,
+                    "sources": len(sources),
+                    "fragments": fragment_ids,
+                },
+            )
+            direct = bool(run.config.get("direct_draft")) if run is not None else False
+            agent_usage = {"research": jsonable(usage)}
+            if run is not None:
+                RunRepository(session, self.tenant_id).update(
+                    run,
+                    status="drafting" if direct and not capped else "research_ready",
+                    usage=jsonable(usage),
+                    agent_usage=agent_usage,
+                    error=(
+                        f"Cost cap ${self.config.defaults.cost_cap_usd:.2f} reached during "
+                        "research; drafting blocked."
+                        if capped
+                        else None
+                    ),
+                    clear_error=not capped,
+                )
+                if direct and not capped:
+                    RunRepository(session, self.tenant_id).update(run, verdict="accept")
+            job_row = JobRepository(session, self.tenant_id).get(job.id)
+            if job_row is not None:
+                JobRepository(session, self.tenant_id).update(
+                    job_row, status="completed", progress=100
+                )
+            EventRepository(session, self.tenant_id).append(
+                "research.ready",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"sources": len(sources), "cost_usd": _cost(usage)},
+            )
+            if direct and not capped:
+                EventRepository(session, self.tenant_id).append(
+                    "research.accepted",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"auto": True},
+                )
+
+        if direct and not capped:
+            self.draft(run_id)
+
+    # ---- drafting -------------------------------------------------------
+
+    def start_draft_async(self, run_id: int) -> None:
+        thread = threading.Thread(target=self._draft_safe, args=(run_id,), daemon=True)
+        thread.start()
+
+    def retry_draft(self, run_id: int) -> dict:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status not in ("research_ready", "research_accepted"):
+                raise InvalidState(f"Run {run_id} is {run.status}, not ready to draft")
+            if ArticleRepository(session, self.tenant_id).get_for_run(run_id) is not None:
+                raise InvalidState(f"Run {run_id} already has a draft")
+        self.start_draft_async(run_id)
+        return self.get_run(run_id)
+
+    def resume_incomplete(self) -> int:
+        with session_scope() as session:
+            runs = RunRepository(session, self.tenant_id).list(status="drafting", limit=50)
+            run_ids = [run.id for run in runs]
+        for run_id in run_ids:
+            self.start_draft_async(run_id)
+        return len(run_ids)
+
+    def _draft_safe(self, run_id: int) -> None:
+        with span("draft.run", run_id=run_id):
+            try:
+                self.draft(run_id)
+            except Exception:  # noqa: BLE001 - recorded on the run already
+                log.exception("Drafting run %s failed", run_id)
+
+    def draft(self, run_id: int) -> None:
+        cap = self.config.defaults.cost_cap_usd
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status not in ("research_ready", "research_accepted", "drafting"):
+                raise InvalidState(f"Run {run_id} is {run.status}, not ready to draft")
+            if _total_cost(run.agent_usage) >= cap:
+                RunRepository(session, self.tenant_id).update(
+                    run,
+                    status="research_accepted",
+                    error=f"Cost cap ${cap:.2f} reached; drafting blocked.",
+                )
+                EventRepository(session, self.tenant_id).append(
+                    "draft.blocked",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"reason": "cost_cap"},
+                )
+                return
+            RunRepository(session, self.tenant_id).update(
+                run,
+                status="drafting",
+                verdict="accept" if run.status == "research_ready" else run.verdict,
+            )
+            job = JobRepository(session, self.tenant_id).create("draft", {"run_id": run_id})
+            EventRepository(session, self.tenant_id).append(
+                "draft.started", entity="run", entity_id=str(run_id)
+            )
+            brief = BriefRepository(session, self.tenant_id).get_for_run(run_id)
+            if brief is None:
+                raise InvalidState(f"Run {run_id} has no research brief")
+            brief_dict = brief_to_dict(brief)
+            sources = [
+                source_to_dict(source)
+                for source in SourceRepository(session, self.tenant_id).list_for_run(run_id)
+            ]
+            profile = ProfileRepository(session, self.tenant_id).get()
+            profile_dict = profile_to_dict(profile) if profile else None
+            topic = run.topic
+
+        try:
+            system_text, fragment_ids = self.prompts.assemble(
+                drafter_system_prompt(profile_dict), "drafter"
+            )
+            current, usage = self.drafter(
+                topic=topic,
+                brief=brief_dict,
+                sources=sources,
+                profile=profile_dict,
+                config=self.config,
+                system_prompt=system_text,
+            )
+        except Exception as exc:  # noqa: BLE001 - surface on the run
+            self._fail_draft(run_id, job.id, exc)
+            return
+
+        self._record_agent(run_id, "drafter", usage)
+        with session_scope() as session:
+            ArticleRepository(session, self.tenant_id).add_version(
+                run_id, title=current.title, markdown=current.markdown, author="drafter"
+            )
+            SnapshotRepository(session, self.tenant_id).create(
+                run_id,
+                "drafter",
+                system_text,
+                {"model": self.config.model, "fragments": fragment_ids},
+            )
+
+        reviews: list[dict[str, Any]] = []
+        cap_hit = False
+        for round_index in range(max(1, self.config.defaults.seo_rounds)):
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None:
+                    RunRepository(session, self.tenant_id).update(run, status="seo_review")
+                EventRepository(session, self.tenant_id).append(
+                    "seo.started",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"round": round_index + 1},
+                )
+            try:
+                seo_system, seo_fragments = self.prompts.assemble(
+                    "You are the SEO/AEO specialist in Bloggy.",
+                    "seo",
+                    category=current.category,
+                    tags=current.tags,
+                )
+                review, seo_usage = self.seo(
+                    topic=topic,
+                    article={"markdown": current.markdown, "title": current.title},
+                    brief=brief_dict,
+                    sources=sources,
+                    profile=profile_dict,
+                    config=self.config,
+                    system_prompt=seo_system,
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the draft
+                reviews.append({"error": str(exc)[:500]})
+                with session_scope() as session:
+                    EventRepository(session, self.tenant_id).append(
+                        "seo.failed",
+                        entity="run",
+                        entity_id=str(run_id),
+                        payload={"error": str(exc)[:300]},
+                    )
+                break
+            self._record_agent(run_id, "seo", seo_usage)
+            with session_scope() as session:
+                SnapshotRepository(session, self.tenant_id).create(
+                    run_id,
+                    "seo",
+                    seo_system,
+                    {"model": self.config.model, "fragments": seo_fragments},
+                )
+                EventRepository(session, self.tenant_id).append(
+                    "seo.reviewed",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"score": review.score, "issues": len(review.issues)},
+                )
+            reviews.append(review.model_dump())
+            blocking = [
+                issue for issue in review.issues if issue.severity in ("high", "medium")
+            ]
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None:
+                    RunRepository(session, self.tenant_id).update(run, status="drafting")
+            if not blocking:
+                break
+            if _total_cost(self._agent_usage(run_id)) >= cap:
+                cap_hit = True
+                with session_scope() as session:
+                    run = RunRepository(session, self.tenant_id).get(run_id)
+                    if run is not None:
+                        RunRepository(session, self.tenant_id).update(
+                            run, error=f"Cost cap ${cap:.2f} reached during SEO review."
+                        )
+                break
+            try:
+                revision, revision_usage = self.drafter(
+                    topic=topic,
+                    brief=brief_dict,
+                    sources=sources,
+                    profile=profile_dict,
+                    config=self.config,
+                    previous={"markdown": current.markdown},
+                    seo_notes=[issue.model_dump() for issue in blocking],
+                    system_prompt=system_text,
+                )
+            except Exception as exc:  # noqa: BLE001 - keep the current draft
+                reviews.append({"revision_error": str(exc)[:500]})
+                break
+            current = revision
+            self._record_agent(run_id, "drafter", revision_usage)
+            with session_scope() as session:
+                ArticleRepository(session, self.tenant_id).add_version(
+                    run_id,
+                    title=current.title,
+                    markdown=current.markdown,
+                    author="drafter",
+                    note=f"SEO revision {round_index + 1}",
+                )
+
+        marked, blocks = add_block_markers(current.markdown)
+        storyboard = normalize_storyboard(
+            current.storyboard.model_dump(), fallback_title=current.title
+        )
+        with session_scope() as session:
+            article_repo = ArticleRepository(session, self.tenant_id)
+            existing = article_repo.get_for_run(run_id)
+            payload = {
+                "title": current.title,
+                "markdown": embed_storyboard(marked, storyboard),
+                "summary": current.summary,
+                "category": current.category,
+                "tags": current.tags,
+                "storyboard": storyboard,
+                "seo_review": {"reviews": reviews},
+                "blocks": blocks,
+            }
+            if existing is None:
+                article = article_repo.create(run_id, **payload)
+            else:
+                article = article_repo.update(existing, **payload)
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is not None:
+                RunRepository(session, self.tenant_id).update(
+                    run,
+                    status="article_ready",
+                    usage=self._merged_usage(run_id),
+                    agent_usage=self._agent_usage(run_id),
+                    clear_error=not cap_hit,
+                )
+            job_row = JobRepository(session, self.tenant_id).get(job.id)
+            if job_row is not None:
+                JobRepository(session, self.tenant_id).update(
+                    job_row, status="completed", progress=100
+                )
+            EventRepository(session, self.tenant_id).append(
+                "article.ready",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"title": article.title, "blocks": len(blocks)},
+            )
+
+    def _fail_draft(self, run_id: int, job_id: int, exc: Exception) -> None:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is not None:
+                RunRepository(session, self.tenant_id).update(
+                    run, status="research_accepted", error=str(exc)[:2000]
+                )
+            job_row = JobRepository(session, self.tenant_id).get(job_id)
+            if job_row is not None:
+                JobRepository(session, self.tenant_id).update(
+                    job_row, status="failed", error=str(exc)[:2000]
+                )
+            EventRepository(session, self.tenant_id).append(
+                "draft.failed",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"error": str(exc)[:500]},
+            )
+
+    # ---- usage and costs ------------------------------------------------
+
+    def _agent_usage(self, run_id: int) -> dict[str, Any]:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            return dict(run.agent_usage or {}) if run else {}
+
+    def _merged_usage(self, run_id: int) -> dict[str, Any]:
+        return merge_usage(*self._agent_usage(run_id).values())
+
+    def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                return
+            agent_usage = dict(run.agent_usage or {})
+            agent_usage[agent] = merge_usage(agent_usage.get(agent), jsonable(usage))
+            RunRepository(session, self.tenant_id).update(
+                run,
+                agent_usage=agent_usage,
+                usage=merge_usage(*agent_usage.values()),
+            )
+
+    def costs(self, days: int = 30) -> dict[str, Any]:
+        with session_scope() as session:
+            runs = RunRepository(session, self.tenant_id).list(include_deleted=True, limit=500)
+            agents: dict[str, dict[str, Any]] = {}
+            rows = []
+            for run in runs:
+                usage = run.usage or {}
+                agent_usage = run.agent_usage or {}
+                for agent, value in agent_usage.items():
+                    agents[agent] = merge_usage(agents.get(agent), value)
+                rows.append(
+                    {
+                        "id": run.id,
+                        "topic": run.topic,
+                        "status": run.status,
+                        "created_at": run.created_at.isoformat() if run.created_at else None,
+                        "cost_usd": _cost(usage),
+                        "tokens": usage.get("total_tokens") or 0,
+                        "agents": {
+                            agent: {
+                                "cost_usd": _cost(value),
+                                "tokens": (value or {}).get("total_tokens") or 0,
+                            }
+                            for agent, value in agent_usage.items()
+                        },
+                    }
+                )
+            totals = merge_usage(*[run.usage for run in runs])
+            return {"totals": totals, "agents": agents, "runs": rows}
+
+    # ---- prompt learning ------------------------------------------------
+
+    def refine_async(self, run_id: int, reason: str, *, force: bool = False) -> None:
+        if not force and not self.config.defaults.auto_refine:
+            return
+        thread = threading.Thread(
+            target=self._refine_safe, args=(run_id, reason), daemon=True
+        )
+        thread.start()
+
+    def _refine_safe(self, run_id: int, reason: str) -> None:
+        with span("prompt.refine", run_id=run_id, reason=reason):
+            self._refine_locked(run_id, reason)
+
+    def _refine_locked(self, run_id: int, reason: str) -> None:
+        try:
+            with _refine_lock:
+                with session_scope() as session:
+                    feedback_rows = FeedbackRepository(session, self.tenant_id).recent(20)
+                    feedback = [
+                        {
+                            "id": row.id,
+                            "run_id": row.run_id,
+                            "target_type": row.target_type,
+                            "target_id": row.target_id,
+                            "verdict": row.verdict,
+                            "reasons": row.reasons,
+                            "comment": row.comment,
+                        }
+                        for row in feedback_rows
+                    ]
+                    profile = ProfileRepository(session, self.tenant_id).get()
+                    profile_dict = profile_to_dict(profile) if profile else None
+                fragments = self.prompts.snapshot()
+                proposal, usage = self.refiner(
+                    feedback=feedback,
+                    fragments=fragments,
+                    profile=profile_dict,
+                    config=self.config,
+                )
+                self._record_agent(run_id, "refiner", usage)
+                provenance = [item["id"] for item in feedback]
+                commit = self.prompts.apply(proposal, provenance)
+                with session_scope() as session:
+                    EventRepository(session, self.tenant_id).append(
+                        "prompt.refined" if commit else "prompt.unchanged",
+                        entity="run",
+                        entity_id=str(run_id),
+                        payload={
+                            "reason": reason,
+                            "commit": commit["id"] if commit else None,
+                            "message": proposal.message,
+                            "operations": len(proposal.operations),
+                        },
+                    )
+        except Exception as exc:  # noqa: BLE001 - learning must not break the run
+            log.exception("Prompt refinement failed")
+            with session_scope() as session:
+                EventRepository(session, self.tenant_id).append(
+                    "prompt.failed",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"error": str(exc)[:300]},
+                )
+
+    # ---- review ---------------------------------------------------------
+
+    def decide_research(
+        self,
+        run_id: int,
+        verdict: str,
+        *,
+        reasons: list[str] | None = None,
+        comment: str | None = None,
+    ) -> dict:
+        if verdict not in ("accept", "reject"):
+            raise ValueError("verdict must be 'accept' or 'reject'")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status != "research_ready":
+                raise InvalidState(f"Run {run_id} is {run.status}, not research_ready")
+            status = "research_accepted" if verdict == "accept" else "research_rejected"
+            RunRepository(session, self.tenant_id).update(
+                run,
+                status=status,
+                verdict=verdict,
+                verdict_reason="; ".join(reasons or []) or None,
+                verdict_comment=comment,
+            )
+            FeedbackRepository(session, self.tenant_id).create(
+                run_id,
+                target_type="research",
+                target_id=None,
+                verdict=verdict,
+                reasons=reasons,
+                comment=comment or "",
+            )
+            EventRepository(session, self.tenant_id).append(
+                f"research.{verdict}ed",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"reasons": reasons or [], "comment": comment or ""},
+            )
+            detail = self.detail(session, run)
+
+        if verdict == "accept":
+            self.start_draft_async(run_id)
+        self.refine_async(run_id, f"research {verdict}")
+        return detail
+
+    def decide_article(
+        self,
+        run_id: int,
+        verdict: str,
+        *,
+        reasons: list[str] | None = None,
+        comment: str | None = None,
+    ) -> dict:
+        if verdict not in ("accept", "reject"):
+            raise ValueError("verdict must be 'accept' or 'reject'")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status != "article_ready":
+                raise InvalidState(f"Run {run_id} is {run.status}, not article_ready")
+            status = "article_accepted" if verdict == "accept" else "article_rejected"
+            RunRepository(session, self.tenant_id).update(
+                run,
+                status=status,
+                verdict=verdict,
+                verdict_reason="; ".join(reasons or []) or None,
+                verdict_comment=comment,
+            )
+            FeedbackRepository(session, self.tenant_id).create(
+                run_id,
+                target_type="article",
+                target_id=None,
+                verdict=verdict,
+                reasons=reasons,
+                comment=comment or "",
+            )
+            EventRepository(session, self.tenant_id).append(
+                f"article.{verdict}ed",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"reasons": reasons or [], "comment": comment or ""},
+            )
+            detail = self.detail(session, run)
+        self.refine_async(run_id, f"article {verdict}")
+        return detail
+
+    def submit_feedback(
+        self,
+        run_id: int,
+        *,
+        target_type: str,
+        target_id: str | None,
+        verdict: str = "note",
+        reasons: list[str] | None = None,
+        comment: str = "",
+    ) -> dict:
+        if target_type not in ("article", "section", "visual", "source", "research", "scene"):
+            raise ValueError("Unknown feedback target")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            row = FeedbackRepository(session, self.tenant_id).create(
+                run_id,
+                target_type=target_type,
+                target_id=target_id,
+                verdict=verdict,
+                reasons=reasons,
+                comment=comment,
+            )
+            EventRepository(session, self.tenant_id).append(
+                "feedback.recorded",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"target_type": target_type, "verdict": verdict},
+            )
+            result = {
+                "id": row.id,
+                "target_type": row.target_type,
+                "target_id": row.target_id,
+                "verdict": row.verdict,
+                "reasons": row.reasons,
+                "comment": row.comment,
+            }
+        self.refine_async(run_id, "feedback")
+        return result
+
+    def update_source(
+        self, run_id: int, source_id: int, *, status: str, note: str | None = None
+    ) -> dict:
+        if status not in ("proposed", "accepted", "rejected"):
+            raise ValueError("status must be proposed, accepted or rejected")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            source = SourceRepository(session, self.tenant_id).get(source_id)
+            if source is None or source.run_id != run_id:
+                raise NotFound(f"Source {source_id} not found on run {run_id}")
+            SourceRepository(session, self.tenant_id).update(source, status=status, note=note)
+            if status in ("accepted", "rejected"):
+                FeedbackRepository(session, self.tenant_id).create(
+                    run_id,
+                    target_type="source",
+                    target_id=str(source_id),
+                    verdict=status,
+                    comment=note or "",
+                )
+            EventRepository(session, self.tenant_id).append(
+                "source.updated",
+                entity="source",
+                entity_id=str(source_id),
+                payload={"status": status, "run_id": run_id},
+            )
+            result = source_to_dict(source)
+        if status in ("accepted", "rejected"):
+            self.refine_async(run_id, "source decision")
+        return result
+
+    # ---- reads ----------------------------------------------------------
+
+    def list_runs(self, status: str | None = None, limit: int = 50) -> list[dict]:
+        with session_scope() as session:
+            runs = RunRepository(session, self.tenant_id).list(status=status, limit=limit)
+            return [run_to_dict(run) for run in runs]
+
+    def get_run(self, run_id: int) -> dict:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            return self.detail(session, run)
+
+    def versions(self, run_id: int) -> list[dict]:
+        with session_scope() as session:
+            rows = ArticleRepository(session, self.tenant_id).versions(run_id)
+            return [
+                {
+                    "version": row.version,
+                    "title": row.title,
+                    "markdown": row.markdown,
+                    "author": row.author,
+                    "note": row.note,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+                for row in rows
+            ]
+
+    def export_article(self, run_id: int) -> str:
+        """Render the article as a Markdown document with YAML frontmatter."""
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            if article is None:
+                raise NotFound(f"Run {run_id} has no article yet")
+            return render_article_document(article_to_dict(article))
+
+    def export_bundle(self, run_id: int) -> bytes:
+        """Build a zip bundle with the article, storyboard, metadata and video assets."""
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            if article is None:
+                raise NotFound(f"Run {run_id} has no article yet")
+            video = VideoRepository(session, self.tenant_id).latest_for_run(run_id)
+            references = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
+            article_dict = article_to_dict(article)
+            video_dict = video_to_dict(video) if video else None
+            metadata = {
+                "run_id": run.id,
+                "topic": run.topic,
+                "status": run.status,
+                "verdict": run.verdict,
+                "title": article.title,
+                "summary": article.summary,
+                "category": article.category,
+                "tags": article.tags or [],
+                "seo_review": article.seo_review or {},
+                "references": [
+                    {"filename": ref.filename, "content_type": ref.content_type}
+                    for ref in references
+                ],
+                "video": video_dict,
+            }
+            reference_files = [
+                (Path(ref.filename).name, ref.asset_key)
+                for ref in references
+                if ref.asset_key
+            ]
+
+        document = render_article_document(article_dict)
+        storyboard = article_dict.get("storyboard") or {}
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+            archive.writestr("article.md", document)
+            archive.writestr(
+                "storyboard.json",
+                json.dumps(storyboard, indent=2, ensure_ascii=False) + "\n",
+            )
+            archive.writestr(
+                "metadata.json",
+                json.dumps(metadata, indent=2, ensure_ascii=False, default=str) + "\n",
+            )
+            if video_dict:
+                assets = (
+                    ("final_key", "video/final.mp4"),
+                    ("preview_key", "video/preview.mp4"),
+                    ("thumbnail_key", "video/thumbnail.png"),
+                    ("source_key", "video/scene.py"),
+                    ("logs_key", "video/render.log"),
+                )
+                for field, name in assets:
+                    asset_key = video_dict.get(field)
+                    if asset_key and self.assets.exists(asset_key):
+                        with self.assets.open(asset_key) as handle:
+                            archive.writestr(name, handle.read())
+            for filename, asset_key in reference_files:
+                if self.assets.exists(asset_key):
+                    with self.assets.open(asset_key) as handle:
+                        archive.writestr(f"references/{filename}", handle.read())
+        return buffer.getvalue()
+
+    def delete_run(self, run_id: int) -> dict:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            RunRepository(session, self.tenant_id).soft_delete(run)
+            EventRepository(session, self.tenant_id).append(
+                "run.deleted",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"memory_kept": True},
+            )
+            return {"deleted": True, "run_id": run_id}
+
+    def detail(self, session, run) -> dict:
+        brief = BriefRepository(session, self.tenant_id).get_for_run(run.id)
+        sources = SourceRepository(session, self.tenant_id).list_for_run(run.id)
+        references = ReferenceRepository(session, self.tenant_id).list_for_run(run.id)
+        article = ArticleRepository(session, self.tenant_id).get_for_run(run.id)
+        versions = ArticleRepository(session, self.tenant_id).versions(run.id)
+        feedback = FeedbackRepository(session, self.tenant_id).for_run(run.id)
+        video = VideoRepository(session, self.tenant_id).latest_for_run(run.id)
+        return {
+            **run_to_dict(run),
+            "brief": brief_to_dict(brief) if brief else None,
+            "article": article_to_dict(article) if article else None,
+            "video": video_to_dict(video) if video else None,
+            "versions": [
+                {
+                    "version": row.version,
+                    "author": row.author,
+                    "note": row.note,
+                    "title": row.title,
+                    "markdown": row.markdown,
+                    "created_at": row.created_at.isoformat() if row.created_at else None,
+                }
+                for row in versions
+            ],
+            "feedback": [
+                {
+                    "id": row.id,
+                    "target_type": row.target_type,
+                    "target_id": row.target_id,
+                    "verdict": row.verdict,
+                    "reasons": row.reasons,
+                    "comment": row.comment,
+                }
+                for row in feedback
+            ],
+            "sources": [source_to_dict(source) for source in sources],
+            "references": [reference_to_dict(reference) for reference in references],
+        }
+
+
+def error_message(exc: Exception) -> str:
+    if isinstance(
+        exc,
+        (
+            NotFound,
+            InvalidState,
+            ValueError,
+            ResearchError,
+            SearchError,
+            DraftError,
+            SeoError,
+            RefinerError,
+        ),
+    ):
+        return str(exc)
+    return f"Unexpected error: {exc}"

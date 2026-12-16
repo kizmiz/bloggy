@@ -1,0 +1,115 @@
+"""Drafter agent: turns an accepted brief into a Markdown article."""
+
+from __future__ import annotations
+
+import json
+import os
+from typing import Any
+
+from pydantic_ai import Agent
+from pydantic_ai.models.anthropic import AnthropicModel
+
+from bloggy.agents.schemas import ArticleDraft
+from bloggy.agents.usage import usage_to_dict
+from bloggy.core.config import Config
+from bloggy.core.secrets import get_key
+
+DRAFTER_CORE = """You are the Drafter in Bloggy, a local newsroom run by a chief editor.
+
+Write the article from the approved research brief.
+
+Rules:
+- Markdown only. Open with a short lede, then sections with clear headings.
+- Defend the thesis. Do not turn it into a survey.
+- Use only facts from the brief and its sources. Never invent a statistic, quote or URL.
+- Cite sources inline as Markdown links: [short label](url).
+- Match the editor's audience and tone when provided.
+- Aim for 900-1400 words. No meta commentary, no "as an AI", no closing summary of the process.
+- Do not repeat the title as a heading inside the markdown; the title is a separate field.
+- Propose one main category, 3-6 topic tags, and a storyboard for a Manim explainer: scenes with
+  a heading, narration, visual description, any equations, and an estimated duration in seconds
+  (roughly 2.5 narration words per second; 0 lets Bloggy estimate).
+- Return the title, the full Markdown, a two-sentence summary, category, tags and storyboard.
+"""
+
+
+class DraftError(RuntimeError):
+    pass
+
+
+def drafter_system_prompt(profile: dict[str, Any] | None) -> str:
+    parts = [DRAFTER_CORE]
+    if profile:
+        context = []
+        if profile.get("about"):
+            context.append(f"Writes about: {profile['about']}")
+        if profile.get("audience"):
+            context.append(f"Audience: {profile['audience']}")
+        if profile.get("tone"):
+            context.append(f"Preferred tone: {profile['tone']}")
+        if context:
+            parts.append("Editor context:\n" + "\n".join(f"- {line}" for line in context))
+    return "\n\n".join(parts)
+
+
+def _user_prompt(
+    topic: str,
+    brief: dict[str, Any],
+    sources: list[dict[str, Any]],
+    previous: dict[str, Any] | None = None,
+    seo_notes: list[dict[str, Any]] | None = None,
+) -> str:
+    source_lines = [
+        f"[{index}] {source.get('title') or '(untitled)'} — {source.get('url')}"
+        for index, source in enumerate(sources, start=1)
+    ]
+    blocks = [
+        f"Topic: {topic}",
+        "Approved brief:\n" + json.dumps(brief, indent=2),
+        "Sources:\n" + "\n".join(source_lines),
+    ]
+    if previous:
+        blocks.append("Current draft:\n" + previous.get("markdown", ""))
+    if seo_notes:
+        blocks.append(
+            "SEO/AEO review to address:\n" + json.dumps(seo_notes, indent=2)
+        )
+        blocks.append(
+            "Revise the article to address these notes. Keep what works, change only what the "
+            "notes call for, and return the full revised article."
+        )
+    else:
+        blocks.append("Write the article now.")
+    return "\n\n".join(blocks)
+
+
+def run_drafter(
+    *,
+    topic: str,
+    brief: dict[str, Any],
+    sources: list[dict[str, Any]],
+    profile: dict[str, Any] | None,
+    config: Config,
+    previous: dict[str, Any] | None = None,
+    seo_notes: list[dict[str, Any]] | None = None,
+    system_prompt: str | None = None,
+) -> tuple[ArticleDraft, dict[str, Any]]:
+    if config.provider != "anthropic":
+        raise DraftError(f"Provider {config.provider!r} is not wired yet.")
+    key = get_key("anthropic")
+    if not key:
+        raise DraftError("No Anthropic API key found. Run `bloggy init`.")
+    os.environ.setdefault("ANTHROPIC_API_KEY", key)
+
+    agent = Agent(
+        model=AnthropicModel(config.model),
+        output_type=ArticleDraft,
+        system_prompt=system_prompt or drafter_system_prompt(profile),
+        name="drafter",
+    )
+    try:
+        result = agent.run_sync(_user_prompt(topic, brief, sources, previous, seo_notes))
+    except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
+        raise DraftError(f"Drafter failed: {exc}") from exc
+
+    return result.output, usage_to_dict(result.usage)

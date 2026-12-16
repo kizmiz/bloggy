@@ -10,3 +10,23 @@
 !.env.example.test
 !.env.example.production
 pycache/
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+node_modules/
+web/dist/
+*.db
+*.db-wal
+*.db-shm
+
+# Working design docs (kept local)
+docs/PLAN.md
+docs/DESIGN.md
+docs/CHECKLIST.md
+
+# Test artifacts
+web/test-results/
+web/playwright-report/
+test-results/

@@ -1,0 +1,123 @@
+"""Claude web-search provider using Anthropic's server-side web search tool."""
+
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+
+import httpx
+
+from bloggy.providers.fetch import fetch_text
+from bloggy.providers.search.base import SearchError, SearchResult
+
+API_URL = "https://api.anthropic.com/v1/messages"
+API_VERSION = "2023-06-01"
+
+
+class ClaudeSearchProvider:
+    name = "claude"
+
+    def __init__(
+        self,
+        *,
+        model: str,
+        api_key: str,
+        max_uses: int = 5,
+        fetch_pages: int = 6,
+        timeout: float = 120.0,
+    ) -> None:
+        self.model = model
+        self.api_key = api_key
+        self.max_uses = max_uses
+        self.fetch_pages = fetch_pages
+        self.timeout = timeout
+
+    def search(self, query: str, *, max_results: int = 8) -> list[SearchResult]:
+        payload = {
+            "model": self.model,
+            "max_tokens": 1500,
+            "tools": [
+                {
+                    "type": "web_search_20250305",
+                    "name": "web_search",
+                    "max_uses": self.max_uses,
+                }
+            ],
+            "messages": [
+                {
+                    "role": "user",
+                    "content": (
+                        "Research this topic and find recent, credible, primary sources: "
+                        f"{query}\n\nUse web search. Prefer primary sources, documentation "
+                        "and reputable publications."
+                    ),
+                }
+            ],
+        }
+        try:
+            response = httpx.post(
+                API_URL,
+                headers={
+                    "x-api-key": self.api_key,
+                    "anthropic-version": API_VERSION,
+                    "content-type": "application/json",
+                },
+                json=payload,
+                timeout=self.timeout,
+            )
+        except httpx.HTTPError as exc:
+            raise SearchError(f"Web search request failed: {exc}") from exc
+
+        if response.status_code != 200:
+            detail = response.text[:500]
+            raise SearchError(f"Web search failed ({response.status_code}): {detail}")
+
+        results = self._parse(response.json())
+        if not results:
+            return []
+        return self._enrich(results[:max_results])
+
+    def _parse(self, body: dict) -> list[SearchResult]:
+        found: dict[str, SearchResult] = {}
+        citations: dict[str, str] = {}
+
+        for block in body.get("content", []):
+            if block.get("type") == "text":
+                for citation in block.get("citations", []) or []:
+                    url = citation.get("url")
+                    text = citation.get("cited_text")
+                    if url and text:
+                        citations[url] = text[:600]
+
+            if block.get("type") != "web_search_tool_result":
+                continue
+            content = block.get("content")
+            if isinstance(content, dict):
+                # Tool error object, e.g. {"type": "web_search_tool_result_error"}
+                continue
+            for item in content or []:
+                if item.get("type") != "web_search_result":
+                    continue
+                url = item.get("url", "")
+                if not url:
+                    continue
+                found[url] = SearchResult(
+                    url=url,
+                    title=item.get("title", ""),
+                    page_age=item.get("page_age"),
+                )
+
+        for url, result in found.items():
+            result.snippet = citations.get(url, "")
+
+        return list(found.values())
+
+    def _enrich(self, results: list[SearchResult]) -> list[SearchResult]:
+        def fetch(result: SearchResult) -> SearchResult:
+            try:
+                result.content = fetch_text(result.url)
+            except RuntimeError:
+                result.content = None
+            return result
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            return list(pool.map(fetch, results))

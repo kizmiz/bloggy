@@ -1,0 +1,110 @@
+# Bloggy user guide
+
+Bloggy is a local-first research and drafting studio. You are the chief editor; the agents
+research, draft, check SEO/AEO fit, render a Manim explainer, and learn from every decision you
+make.
+
+## First run
+
+1. `./startup.sh` (or `uv sync --extra dev && uv run bloggy init && uv run bloggy serve`).
+2. `bloggy init` walks through your profile, model provider and API key, database, optional Logfire
+   tracing, and starts the local daemon on http://127.0.0.1:7373.
+3. Open the web UI. If your profile is empty, the Write tab offers a short first-run card; fill in
+   your name, audience and subject, or skip it and set it later with `bloggy profile set`.
+
+Everything lives under `~/.bloggy` (override with `BLOGGY_HOME`): config, SQLite database, local
+assets, render work dir, logs. API keys go to the OS keychain, with a `0600` file fallback.
+
+## The two gates
+
+Every topic starts as a research run:
+
+1. **Research gate** — the Researcher searches the web and returns a brief with sources, key
+   claims and uncertainties. Accept it to draft, or reject it with suggested reasons and a note.
+   Sources can be kept or dropped individually.
+2. **Article gate** — the Drafter writes the article, the SEO/AEO specialist reviews it and the
+   Drafter revises (up to 2 rounds by default). Accept or reject the draft, leave section notes, or
+   comment on storyboard scenes.
+
+Every decision (research verdict, source choice, section/scene note, article verdict) is recorded
+as feedback. The Refiner turns that feedback into learned prompt fragments after each decision,
+unless you disable auto-refine.
+
+**Direct draft** skips the research gate when you already know the angle: tick "Draft directly" on
+the Write tab or pass `--direct-draft` to `bloggy new`.
+
+## Web UI
+
+- **Write** — one composer: type a topic, attach images/documents as references, optionally draft
+  directly.
+- **Research** — run list, newsroom strip with the agents and live wire, brief/article views,
+  sources, section notes, storyboard, per-scene notes, video render controls and player.
+- **Activity** — the full one-line event wire.
+- **Costs** — total spend, tokens, per-agent bars and per-run breakdown.
+- **Prompts** — active learned instructions and the git-like commit history with checkout.
+
+The UI reconnects automatically after a daemon restart, backfills missed events, and resyncs when
+the tab becomes visible again.
+
+## CLI
+
+```bash
+bloggy new "Why prompt caching order matters" --wait
+bloggy new "A topic" --direct-draft --wait
+bloggy list
+bloggy show 1
+bloggy accept 1
+bloggy reject 1 --reason "Sources are too old" --comment "Prefer 2026 material"
+bloggy source 1 2 --reject --note "Not a primary source"
+bloggy draft 1
+bloggy article-accept 1
+bloggy article-reject 1 --reason "Lede is slow" --comment "Answer first"
+bloggy feedback 1 --target section --target-id <block-id> --comment "Name the query"
+bloggy versions 1
+bloggy export 1 --out draft.md          # Markdown + YAML frontmatter
+bloggy export 1 --bundle --out bundle/   # article + storyboard + metadata + video assets
+bloggy delete 1                          # hides the run; learning memory is kept
+bloggy costs
+bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-change
+bloggy prompts refine 1
+bloggy video 1 --wait
+bloggy video-cancel 1
+bloggy video-setup
+bloggy profile show
+bloggy profile set --name "Editor" --about "ML systems" --audience "engineers"
+bloggy doctor
+bloggy mcp                               # stdio MCP server for agents
+```
+
+Add `--json` before the subcommand (`bloggy --json show 1`) for machine-readable output. The CLI is
+a thin client of the daemon; every command works while the UI is open and changes appear in both.
+
+## Video
+
+Articles carry a storyboard (scenes with heading, narration, visual description, equations and
+estimated duration). `bloggy video <run>` renders a fast draft preview and then the final video
+(default 1080p30). Rendering needs `ffmpeg` on PATH and a Manim environment:
+
+- `bloggy video-setup` reuses an existing Manim install (for example `~/tools/manim-venv`) or
+  creates `~/.bloggy/render/env` with pinned Python 3.13 and Manim.
+- LaTeX is optional and enables typeset equations; TinyTeX under `~/tools/TinyTeX` is detected.
+- `bloggy doctor` reports ffmpeg, LaTeX and render-environment status.
+
+If rendering fails, the article stays valid; the video is marked failed with logs and a retry
+button.
+
+## Tracing (optional)
+
+Add `LOGFIRE_TOKEN` to `.env` or run `bloggy init --logfire-token <token>` to send traces of agent
+calls, HTTP requests and background jobs to Logfire. Without a token, tracing is off and nothing
+leaves the machine. Secret-like strings are scrubbed.
+
+## Troubleshooting
+
+- `bloggy doctor` checks keys, database, ffmpeg, LaTeX, render env, daemon and disk.
+- Daemon log: `~/.bloggy/daemon.log`. Restart by stopping the process in `~/.bloggy/runtime.json`
+  and running any CLI command (the CLI autostarts it).
+- If a draft or render was interrupted by a restart, use the retry button in the UI or
+  `bloggy draft <run>` / `bloggy video <run>`.
+- Database: SQLite by default; pass `--database-url postgresql://...` to `bloggy init` (or edit
+  `~/.bloggy/config.json`) to use a hosted Postgres you control.

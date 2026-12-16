@@ -1,0 +1,124 @@
+"""Application factory for the local daemon."""
+
+from __future__ import annotations
+
+from fastapi import FastAPI
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.staticfiles import StaticFiles
+
+from bloggy.api.routes import API_VERSION, router
+from bloggy.core.config import load_config
+from bloggy.core.db import init_engine
+from bloggy.core.migrate import PROJECT_ROOT, upgrade
+from bloggy.core.security import ensure_token
+from bloggy.core.telemetry import instrument_fastapi, setup_telemetry
+from bloggy.services.research import ResearchService
+from bloggy.services.video import VideoService
+
+WEB_DIST = PROJECT_ROOT / "web" / "dist"
+
+PLACEHOLDER = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Bloggy</title>
+<style>
+  :root { color-scheme: light; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center;
+    background: #e9e7e1; color: #161a1d;
+    font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  }
+  main { width: min(640px, 90vw); padding: 48px 0; }
+  .status { display: flex; gap: 10px; align-items: center; font-size: 13px;
+    letter-spacing: .02em; color: #4a5257; }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: #b3261e; }
+  .dot.live { background: #1f7a5c; }
+  h1 { font: 600 clamp(38px, 7vw, 64px)/1.02 Charter, "Iowan Old Style", Georgia, serif;
+    letter-spacing: -.02em; margin: 28px 0 12px; }
+  p { max-width: 52ch; color: #3d4549; }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px;
+    background: #dedbd3; padding: 2px 6px; border-radius: 3px; }
+  footer { margin-top: 40px; font-size: 13px; color: #6b7377; }
+</style>
+</head>
+<body>
+<main>
+  <div class="status">
+    <span class="dot" id="dot"></span><span id="state">connecting to daemon</span>
+  </div>
+  <h1>What do we need to work on?</h1>
+  <p>The daemon is running, but the web shell has not been built yet. Run
+     <code>cd web &amp;&amp; npm install &amp;&amp; npm run build</code>, then reload.</p>
+  <footer>Bloggy <span id="version">__VERSION__</span> · local-first</footer>
+</main>
+<script>
+  fetch("/health").then(r => r.json()).then(h => {
+    document.getElementById("dot").className = "dot live";
+    document.getElementById("state").textContent = "daemon live · " + h.database;
+    document.getElementById("version").textContent = h.version;
+  }).catch(() => {
+    document.getElementById("state").textContent = "daemon unreachable";
+  });
+</script>
+</body>
+</html>
+"""
+
+
+def _with_token_cookie(response: Response) -> Response:
+    response.set_cookie(
+        "bloggy_token",
+        ensure_token(),
+        httponly=True,
+        samesite="lax",
+        path="/",
+    )
+    return response
+
+
+def register_web(app: FastAPI) -> None:
+    index = WEB_DIST / "index.html"
+    if index.exists():
+        assets = WEB_DIST / "assets"
+        if assets.exists():
+            app.mount("/assets", StaticFiles(directory=assets), name="assets")
+
+        @app.get("/{path:path}", include_in_schema=False)
+        def spa(path: str) -> Response:
+            candidate = (WEB_DIST / path).resolve()
+            if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
+                return _with_token_cookie(FileResponse(candidate))
+            return _with_token_cookie(FileResponse(index))
+
+    else:
+
+        @app.get("/", include_in_schema=False)
+        def placeholder() -> Response:
+            html = PLACEHOLDER.replace("__VERSION__", API_VERSION)
+            return _with_token_cookie(HTMLResponse(html))
+
+
+def create_app() -> FastAPI:
+    config = load_config()
+    database_url = config.resolved_database_url()
+    upgrade(database_url)
+    init_engine(database_url)
+    ensure_token()
+
+    app = FastAPI(title="Bloggy", version=API_VERSION)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    setup_telemetry()
+    instrument_fastapi(app)
+    service = ResearchService(config=config)
+    app.state.research_service = service
+    service.resume_incomplete()
+    video_service = VideoService(config=config)
+    app.state.video_service = video_service
+    video_service.recover_incomplete()
+    app.include_router(router)
+    register_web(app)
+    return app

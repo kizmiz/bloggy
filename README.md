@@ -1,0 +1,106 @@
+# Bloggy
+
+**Ship SLOP.** Self-Learning Orchestrated Publishing.
+
+Bloggy is a local-first research and drafting studio. You are the chief editor; Bloggy's agents
+research, draft, check SEO/AEO fit, and learn from every decision you make. Articles can ship with a
+Manim explainer video and narrated audio.
+
+This repository is at M5 (polish): research gate, drafting with SEO review, feedback capture,
+learned prompt history, cost tracking, Manim explainer video, exports, live sync and the web
+newsroom.
+
+## Quick start
+
+```bash
+./startup.sh
+```
+
+The script installs Python dependencies, builds the web shell if needed, runs the setup wizard on
+first use, and serves the app at http://127.0.0.1:7373.
+
+Or step by step:
+
+```bash
+uv sync --extra dev
+uv run bloggy init
+uv run bloggy serve
+```
+
+## Research
+
+```bash
+bloggy new "Why prompt caching order matters" --wait
+bloggy new "A topic" --direct-draft --wait   # skip the review, show the draft
+bloggy show 1
+bloggy accept 1
+bloggy reject 1 --reason "Sources are too old" --comment "Prefer 2026 material"
+bloggy source 1 2 --reject --note "Not a primary source"
+bloggy article-accept 2                      # accept the draft
+bloggy article-reject 2 --reason "Lede is slow" --comment "Answer first"
+bloggy feedback 2 --target section --target-id <block-id> --comment "Name the query"
+bloggy versions 2
+bloggy export 2 --out draft.md               # Markdown + YAML frontmatter
+bloggy export 2 --bundle --out bundle/       # article + storyboard + metadata + video assets
+bloggy delete 1                              # hides it; learning data is kept
+bloggy list
+
+# Costs and learned instructions
+bloggy costs
+bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-change
+bloggy prompts refine 2
+```
+
+The same actions are available in the web UI and over MCP (`bloggy mcp`). For a full walkthrough
+of the UI, CLI, video pipeline and troubleshooting, see [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
+or the static docs site in [`docs/`](docs/index.html) (deployed by GitHub Pages via
+`.github/workflows/pages.yml`; set the Pages custom domain in repo settings if you use one).
+
+## Docker (one-line deployment)
+
+```bash
+cp .env.example .env      # fill in ANTHROPIC_API_KEY locally; .env is gitignored
+docker compose up -d --build
+```
+
+The app is served at http://127.0.0.1:7373 (bound to loopback by default; set `BLOGGY_PORT` to
+change the host port). Data and assets persist in the `bloggy_data` volume. Keys are passed only
+through your local `.env`/environment — `.env` and `.env.*` are excluded by `.gitignore` and
+`.dockerignore`, and no keys are baked into the image. The image includes ffmpeg and Manim for
+explainer video rendering; LaTeX is optional and not bundled.
+
+## Explainer video (Manim)
+
+```bash
+bloggy video-setup                 # isolated render venv with Manim (needs uv)
+bloggy video 2 --wait              # draft preview pass, then 1080p30 final
+bloggy video 2 --quality draft     # preview only
+bloggy video-cancel 2
+```
+
+`bloggy video-setup` reuses an existing Manim environment when it finds one (including
+`~/tools/manim-venv`), otherwise it creates one. Rendering also needs `ffmpeg` on PATH
+(`brew install ffmpeg` on macOS); LaTeX is optional and only enables typeset equations (TinyTeX
+under `~/tools/TinyTeX` is detected automatically). The web UI shows the storyboard, per-scene
+notes, render progress, and the preview/final player.
+
+## Tracing (optional)
+
+Set a Logfire token to send traces of agent runs, HTTP requests and background jobs to Logfire:
+
+```bash
+uv run bloggy init --logfire-token <token>    # stored in keychain
+# or put LOGFIRE_TOKEN in .env / the environment
+```
+
+Without a token, tracing is off and nothing leaves the machine. `bloggy doctor` shows whether it is
+enabled. Health checks and the SSE stream are excluded from request traces.
+
+## Development
+
+```bash
+uv run pytest
+uv run ruff check .
+cd web && npm install && npm run build
+cd web && npm run e2e          # Playwright flow against a fake-agent daemon (needs Chrome)
+```

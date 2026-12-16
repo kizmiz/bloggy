@@ -1,0 +1,32 @@
+services:
+  bloggy:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: bloggy:local
+    restart: unless-stopped
+    ports:
+      # Bound to loopback by default; change to "7373:7373" only if you intend to expose it.
+      - "127.0.0.1:${BLOGGY_PORT:-7373}:7373"
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      BLOGGY_HOME: /data
+    volumes:
+      - bloggy_data:/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:7373/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+volumes:
+  bloggy_data:

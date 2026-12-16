@@ -1,0 +1,56 @@
+"""Researcher agent: turns sources into a structured research brief."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from pydantic_ai import Agent
+from pydantic_ai.models.anthropic import AnthropicModel
+
+from bloggy.agents.schemas import ResearchBrief
+from bloggy.agents.usage import usage_to_dict
+from bloggy.core.config import Config
+from bloggy.core.prompts import researcher_system_prompt, researcher_user_prompt
+from bloggy.core.secrets import get_key
+from bloggy.providers.search.base import SearchResult
+
+
+class ResearchError(RuntimeError):
+    pass
+
+
+def run_researcher(
+    *,
+    topic: str,
+    sources: list[SearchResult],
+    references: list[str],
+    profile: dict[str, Any] | None,
+    config: Config,
+    system_prompt: str | None = None,
+) -> tuple[ResearchBrief, dict[str, Any]]:
+    if config.provider != "anthropic":
+        raise ResearchError(
+            f"Provider {config.provider!r} is not wired yet. Use 'anthropic' for now."
+        )
+    key = get_key("anthropic")
+    if not key:
+        raise ResearchError(
+            "No Anthropic API key found. Run `bloggy init` or set ANTHROPIC_API_KEY."
+        )
+    os.environ.setdefault("ANTHROPIC_API_KEY", key)
+
+    system_prompt = system_prompt or researcher_system_prompt(profile)
+    user_prompt = researcher_user_prompt(topic, sources, references)
+    agent = Agent(
+        model=AnthropicModel(config.model),
+        output_type=ResearchBrief,
+        system_prompt=system_prompt,
+        name="researcher",
+    )
+    try:
+        result = agent.run_sync(user_prompt)
+    except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
+        raise ResearchError(f"Researcher failed: {exc}") from exc
+
+    return result.output, usage_to_dict(result.usage)

@@ -1,0 +1,225 @@
+from __future__ import annotations
+
+import json
+import os
+import socket
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+
+import httpx
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def _free_port() -> int:
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
+
+
+class LiveCli:
+    def __init__(self, home: Path) -> None:
+        self.home = home
+        self.port = _free_port()
+        self.env = os.environ.copy()
+        self.env["BLOGGY_HOME"] = str(home)
+        self.env["BLOGGY_IGNORE_DOTENV"] = "1"
+        self.env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + self.env.get("PYTHONPATH", "")
+        self.process: subprocess.Popen | None = None
+
+    def cli(self, *args: str, expect: int | None = 0) -> subprocess.CompletedProcess:
+        result = subprocess.run(
+            [sys.executable, "-m", "bloggy.cli.main", *args],
+            cwd=ROOT,
+            env=self.env,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+        if expect is not None:
+            assert result.returncode == expect, (
+                f"bloggy {' '.join(args)} exited {result.returncode}\n"
+                f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}"
+            )
+        return result
+
+    def json(self, *args: str) -> dict:
+        result = self.cli("--json", *args)
+        return json.loads(result.stdout)
+
+    def start(self) -> None:
+        self.cli(
+            "init",
+            "--yes",
+            "--no-start",
+            "--skip-validation",
+            "--provider",
+            "anthropic",
+            "--model",
+            "test-model",
+            "--name",
+            "Editor",
+        )
+        self.process = subprocess.Popen(
+            [sys.executable, str(ROOT / "tests" / "fake_daemon.py"), str(self.port)],
+            cwd=ROOT,
+            env=self.env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        deadline = time.time() + 20
+        while time.time() < deadline:
+            if self.process.poll() is not None:
+                out, err = self.process.communicate()
+                raise AssertionError(f"fake daemon exited early:\n{out}\n{err}")
+            try:
+                health = httpx.get(f"http://127.0.0.1:{self.port}/health", timeout=0.5)
+                if health.status_code == 200:
+                    return
+            except httpx.HTTPError:
+                pass
+            time.sleep(0.1)
+        raise AssertionError("fake daemon did not become healthy")
+
+    def stop(self) -> None:
+        if self.process is not None and self.process.poll() is None:
+            self.process.terminate()
+            try:
+                self.process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                self.process.kill()
+                self.process.wait(timeout=5)
+
+
+@pytest.fixture()
+def live(home: Path) -> Iterator[LiveCli]:
+    runner = LiveCli(home)
+    runner.start()
+    try:
+        yield runner
+    finally:
+        runner.stop()
+
+
+def _wait_status(runner: LiveCli, run_id: int, status: str, timeout: float = 10.0) -> dict:
+    deadline = time.time() + timeout
+    detail: dict = {}
+    while time.time() < deadline:
+        detail = runner.json("show", str(run_id))
+        if detail["status"] == status:
+            return detail
+        time.sleep(0.1)
+    raise AssertionError(f"run {run_id} did not reach {status}: {detail}")
+
+
+def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
+    assert live.cli("version").stdout.strip()
+
+    status = live.json("status")
+    assert status["health"]["status"] == "ok"
+    assert status["config"]["model"] == "test-model"
+
+    live.cli(
+        "profile", "set", "--name", "Editor", "--about", "ML systems", "--audience", "builders"
+    )
+    profile = live.json("profile", "show")
+    assert profile["name"] == "Editor"
+    assert profile["audience"] == "builders"
+
+    ping = live.json("ping", "live-test")
+    assert ping["type"] == "ping"
+    events = live.json("events", "--limit", "5")
+    assert "events" in events
+
+    # doctor may fail on a missing provider key in an isolated home; JSON still prints.
+    doctor = live.cli("--json", "doctor", expect=None)
+    assert doctor.returncode in (0, 1)
+    assert json.loads(doctor.stdout)["checks"]
+
+    # Research gate flow.
+    created = live.json("new", "prompt caching", "--wait")
+    run_id = created["id"]
+    assert created["status"] == "research_ready"
+    source_id = created["sources"][0]["id"]
+    live.cli("source", str(run_id), str(source_id), "--accept")
+    listed = live.json("list")
+    assert any(run["id"] == run_id for run in listed["runs"])
+    live.cli("reject", str(run_id), "--reason", "Sources are too old", "--comment", "Prefer 2026")
+
+    # Direct-draft flow exercises article commands, feedback, prompts, export and video.
+    drafted = live.json("new", "agent cost", "--direct-draft", "--wait")
+    draft_id = drafted["id"]
+    detail = _wait_status(live, draft_id, "article_ready")
+    assert detail["article"]["blocks"]
+    block_id = detail["article"]["blocks"][0]["id"]
+    scene_id = detail["article"]["storyboard"]["scenes"][0]["id"]
+
+    live.cli(
+        "feedback",
+        str(draft_id),
+        "--target",
+        "section",
+        "--target-id",
+        block_id,
+        "--comment",
+        "Name the query in the heading.",
+    )
+    live.cli(
+        "feedback",
+        str(draft_id),
+        "--target",
+        "scene",
+        "--target-id",
+        scene_id,
+        "--comment",
+        "Show the equation larger.",
+    )
+    assert len(live.json("versions", str(draft_id))["versions"]) >= 1
+
+    live.cli("prompts", "refine", str(draft_id))
+    deadline = time.time() + 5
+    timeline: dict = {}
+    while time.time() < deadline:
+        timeline = live.json("prompts", "timeline")
+        if len(timeline["commits"]) >= 2:
+            break
+        time.sleep(0.1)
+    assert len(timeline["commits"]) >= 2
+    assert live.json("prompts", "list")["fragments"]
+    live.cli("prompts", "diff", "1", "2")
+    live.cli("prompts", "tag", "2", "before-tone-change")
+    live.cli("prompts", "checkout", "1")
+
+    md_out = tmp_path / "draft.md"
+    live.cli("export", str(draft_id), "--out", str(md_out))
+    assert md_out.read_text().startswith("---\n")
+    bundle_dir = tmp_path / "bundle"
+    live.cli("export", str(draft_id), "--bundle", "--out", str(bundle_dir))
+    assert (bundle_dir / "article.md").exists()
+    assert (bundle_dir / "storyboard.json").exists()
+    bundle_zip = tmp_path / "bundle.zip"
+    live.cli("export", str(draft_id), "--bundle", "--out", str(bundle_zip))
+    assert bundle_zip.read_bytes().startswith(b"PK")
+
+    costs = live.json("costs")
+    assert costs["totals"]["cost_usd"] > 0
+
+    live.cli("video", str(draft_id), "--quality", "draft", "--wait")
+    video = live.json("show", str(draft_id))["video"]
+    assert video["has_preview"] is True
+
+    # Article verdict and soft delete.
+    live.cli(
+        "article-reject", str(draft_id), "--reason", "Lede is slow", "--comment", "Answer first"
+    )
+    second = live.json("new", "second topic", "--direct-draft", "--wait")
+    second_id = second["id"]
+    _wait_status(live, second_id, "article_ready")
+    live.cli("article-accept", str(second_id))
+    live.cli("delete", str(second_id), "--yes")
+    assert all(run["id"] != second_id for run in live.json("list")["runs"])

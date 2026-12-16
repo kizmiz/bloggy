@@ -1,0 +1,902 @@
+"""Tenant-scoped repositories. The only layer that knows SQL or the storage engine."""
+
+from __future__ import annotations
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from bloggy.core.models import (
+    DEFAULT_TENANT,
+    Article,
+    ArticleVersion,
+    Event,
+    Feedback,
+    Job,
+    Profile,
+    PromptCommit,
+    PromptFragment,
+    PromptFragmentVersion,
+    PromptSnapshot,
+    Reference,
+    ResearchBrief,
+    Run,
+    Source,
+    Video,
+    utcnow,
+)
+
+
+class ProfileRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def get(self) -> Profile | None:
+        return self.session.scalar(select(Profile).where(Profile.tenant_id == self.tenant_id))
+
+    def upsert(
+        self,
+        *,
+        name: str | None = None,
+        about: str | None = None,
+        interests: list[str] | None = None,
+        audience: str | None = None,
+        tone: str | None = None,
+    ) -> Profile:
+        profile = self.get()
+        if profile is None:
+            profile = Profile(tenant_id=self.tenant_id)
+            self.session.add(profile)
+        if name is not None:
+            profile.name = name
+        if about is not None:
+            profile.about = about
+        if interests is not None:
+            profile.interests = interests
+        if audience is not None:
+            profile.audience = audience
+        if tone is not None:
+            profile.tone = tone
+        self.session.commit()
+        self.session.refresh(profile)
+        return profile
+
+
+class EventRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def append(
+        self,
+        type: str,
+        *,
+        entity: str | None = None,
+        entity_id: str | None = None,
+        payload: dict | None = None,
+        commit: bool = True,
+    ) -> Event:
+        event = Event(
+            tenant_id=self.tenant_id,
+            type=type,
+            entity=entity,
+            entity_id=entity_id,
+            payload=payload or {},
+        )
+        self.session.add(event)
+        if commit:
+            self.session.commit()
+            self.session.refresh(event)
+        return event
+
+    def since(self, after_id: int, limit: int = 200) -> list[Event]:
+        stmt = (
+            select(Event)
+            .where(Event.tenant_id == self.tenant_id, Event.id > after_id)
+            .order_by(Event.id)
+            .limit(limit)
+        )
+        return list(self.session.scalars(stmt))
+
+    def latest_id(self) -> int:
+        value = self.session.scalar(
+            select(Event.id)
+            .where(Event.tenant_id == self.tenant_id)
+            .order_by(Event.id.desc())
+            .limit(1)
+        )
+        return int(value or 0)
+
+
+class JobRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(self, type: str, payload: dict | None = None) -> Job:
+        job = Job(tenant_id=self.tenant_id, type=type, payload=payload or {})
+        self.session.add(job)
+        self.session.commit()
+        self.session.refresh(job)
+        return job
+
+    def get(self, job_id: int) -> Job | None:
+        return self.session.scalar(
+            select(Job).where(Job.tenant_id == self.tenant_id, Job.id == job_id)
+        )
+
+    def update(
+        self,
+        job: Job,
+        *,
+        status: str | None = None,
+        progress: int | None = None,
+        error: str | None = None,
+        payload: dict | None = None,
+    ) -> Job:
+        if status is not None:
+            job.status = status
+        if progress is not None:
+            job.progress = progress
+        if error is not None:
+            job.error = error
+        if payload is not None:
+            job.payload = payload
+        job.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(job)
+        return job
+
+    def list(self, status: str | None = None) -> list[Job]:
+        stmt = select(Job).where(Job.tenant_id == self.tenant_id)
+        if status:
+            stmt = stmt.where(Job.status == status)
+        return list(self.session.scalars(stmt.order_by(Job.id.desc())))
+
+
+def event_to_dict(event: Event) -> dict:
+    return {
+        "id": event.id,
+        "type": event.type,
+        "entity": event.entity,
+        "entity_id": event.entity_id,
+        "payload": event.payload or {},
+        "created_at": event.created_at.isoformat() if event.created_at else None,
+    }
+
+
+def profile_to_dict(profile: Profile) -> dict:
+    return {
+        "name": profile.name,
+        "about": profile.about,
+        "interests": profile.interests or [],
+        "audience": profile.audience,
+        "tone": profile.tone,
+        "updated_at": profile.updated_at.isoformat() if profile.updated_at else None,
+    }
+
+
+class RunRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(self, topic: str, config: dict | None = None) -> Run:
+        run = Run(tenant_id=self.tenant_id, topic=topic, config=config or {}, usage={})
+        self.session.add(run)
+        self.session.commit()
+        self.session.refresh(run)
+        return run
+
+    def get(self, run_id: int, *, include_deleted: bool = False) -> Run | None:
+        stmt = select(Run).where(Run.tenant_id == self.tenant_id, Run.id == run_id)
+        if not include_deleted:
+            stmt = stmt.where(Run.deleted_at.is_(None))
+        return self.session.scalar(stmt)
+
+    def list(
+        self, status: str | None = None, limit: int = 50, *, include_deleted: bool = False
+    ) -> list[Run]:
+        stmt = select(Run).where(Run.tenant_id == self.tenant_id)
+        if not include_deleted:
+            stmt = stmt.where(Run.deleted_at.is_(None))
+        if status:
+            stmt = stmt.where(Run.status == status)
+        return list(self.session.scalars(stmt.order_by(Run.id.desc()).limit(limit)))
+
+    def soft_delete(self, run: Run) -> Run:
+        run.deleted_at = utcnow()
+        self.session.commit()
+        self.session.refresh(run)
+        return run
+
+    def update(
+        self,
+        run: Run,
+        *,
+        status: str | None = None,
+        usage: dict | None = None,
+        agent_usage: dict | None = None,
+        verdict: str | None = None,
+        verdict_reason: str | None = None,
+        verdict_comment: str | None = None,
+        error: str | None = None,
+        clear_error: bool = False,
+    ) -> Run:
+        if status is not None:
+            run.status = status
+        if usage is not None:
+            run.usage = usage
+        if agent_usage is not None:
+            run.agent_usage = agent_usage
+        if verdict is not None:
+            run.verdict = verdict
+        if verdict_reason is not None:
+            run.verdict_reason = verdict_reason
+        if verdict_comment is not None:
+            run.verdict_comment = verdict_comment
+        if clear_error:
+            run.error = None
+        elif error is not None:
+            run.error = error
+        run.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(run)
+        return run
+
+
+class BriefRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        *,
+        angle: str,
+        thesis: str,
+        outline: list,
+        key_claims: list,
+        open_questions: list,
+        uncertainties: list,
+        suggested_feedback: list,
+    ) -> ResearchBrief:
+        brief = ResearchBrief(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            angle=angle,
+            thesis=thesis,
+            outline=outline,
+            key_claims=key_claims,
+            open_questions=open_questions,
+            uncertainties=uncertainties,
+            suggested_feedback=suggested_feedback,
+        )
+        self.session.add(brief)
+        self.session.commit()
+        self.session.refresh(brief)
+        return brief
+
+    def get_for_run(self, run_id: int) -> ResearchBrief | None:
+        return self.session.scalar(
+            select(ResearchBrief).where(
+                ResearchBrief.tenant_id == self.tenant_id,
+                ResearchBrief.run_id == run_id,
+            )
+        )
+
+
+class SourceRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create_many(self, run_id: int, brief_id: int, sources: list[dict]) -> list[Source]:
+        rows = [
+            Source(
+                tenant_id=self.tenant_id,
+                run_id=run_id,
+                brief_id=brief_id,
+                position=index,
+                url=source["url"],
+                title=source.get("title", ""),
+                snippet=source.get("snippet", ""),
+                page_age=source.get("page_age"),
+            )
+            for index, source in enumerate(sources)
+        ]
+        self.session.add_all(rows)
+        self.session.commit()
+        for row in rows:
+            self.session.refresh(row)
+        return rows
+
+    def list_for_run(self, run_id: int) -> list[Source]:
+        stmt = (
+            select(Source)
+            .where(Source.tenant_id == self.tenant_id, Source.run_id == run_id)
+            .order_by(Source.position, Source.id)
+        )
+        return list(self.session.scalars(stmt))
+
+    def get(self, source_id: int) -> Source | None:
+        return self.session.scalar(
+            select(Source).where(Source.tenant_id == self.tenant_id, Source.id == source_id)
+        )
+
+    def update(
+        self, source: Source, *, status: str | None = None, note: str | None = None
+    ) -> Source:
+        if status is not None:
+            source.status = status
+        if note is not None:
+            source.note = note
+        self.session.commit()
+        self.session.refresh(source)
+        return source
+
+
+class ReferenceRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        *,
+        filename: str,
+        asset_key: str,
+        content_type: str,
+        size: int,
+        text: str | None,
+    ) -> Reference:
+        row = Reference(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            filename=filename,
+            asset_key=asset_key,
+            content_type=content_type,
+            size=size,
+            text=text,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def list_for_run(self, run_id: int) -> list[Reference]:
+        stmt = (
+            select(Reference)
+            .where(Reference.tenant_id == self.tenant_id, Reference.run_id == run_id)
+            .order_by(Reference.id)
+        )
+        return list(self.session.scalars(stmt))
+
+
+class SnapshotRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self, run_id: int, agent: str, text: str, meta: dict | None = None
+    ) -> PromptSnapshot:
+        row = PromptSnapshot(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            agent=agent,
+            text=text,
+            meta=meta or {},
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def list_for_run(self, run_id: int) -> list[PromptSnapshot]:
+        stmt = (
+            select(PromptSnapshot)
+            .where(PromptSnapshot.tenant_id == self.tenant_id, PromptSnapshot.run_id == run_id)
+            .order_by(PromptSnapshot.id)
+        )
+        return list(self.session.scalars(stmt))
+
+
+class ArticleRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        *,
+        title: str,
+        markdown: str,
+        summary: str = "",
+        category: str = "",
+        tags: list | None = None,
+        storyboard: dict | None = None,
+        seo_review: dict | None = None,
+        blocks: list | None = None,
+    ) -> Article:
+        row = Article(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            title=title,
+            markdown=markdown,
+            summary=summary,
+            category=category,
+            tags=tags or [],
+            storyboard=storyboard or {},
+            seo_review=seo_review or {},
+            blocks=blocks or [],
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def get_for_run(self, run_id: int) -> Article | None:
+        return self.session.scalar(
+            select(Article).where(
+                Article.tenant_id == self.tenant_id, Article.run_id == run_id
+            )
+        )
+
+    def update(self, article: Article, **fields) -> Article:  # type: ignore[no-untyped-def]
+        for key, value in fields.items():
+            if value is not None and hasattr(article, key):
+                setattr(article, key, value)
+        article.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(article)
+        return article
+
+    def add_version(
+        self,
+        run_id: int,
+        *,
+        title: str,
+        markdown: str,
+        author: str = "drafter",
+        note: str = "",
+    ) -> ArticleVersion:
+        latest = self.session.scalar(
+            select(ArticleVersion.version)
+            .where(ArticleVersion.tenant_id == self.tenant_id, ArticleVersion.run_id == run_id)
+            .order_by(ArticleVersion.version.desc())
+            .limit(1)
+        )
+        row = ArticleVersion(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            version=int(latest or 0) + 1,
+            title=title,
+            markdown=markdown,
+            author=author,
+            note=note,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def versions(self, run_id: int) -> list[ArticleVersion]:
+        stmt = (
+            select(ArticleVersion)
+            .where(
+                ArticleVersion.tenant_id == self.tenant_id, ArticleVersion.run_id == run_id
+            )
+            .order_by(ArticleVersion.version)
+        )
+        return list(self.session.scalars(stmt))
+
+
+class VideoRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        article_id: int,
+        *,
+        quality: str = "final",
+        scene_count: int = 0,
+    ) -> Video:
+        row = Video(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            article_id=article_id,
+            quality=quality,
+            scene_count=scene_count,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def get(self, video_id: int) -> Video | None:
+        return self.session.scalar(
+            select(Video).where(Video.tenant_id == self.tenant_id, Video.id == video_id)
+        )
+
+    def latest_for_run(self, run_id: int) -> Video | None:
+        return self.session.scalar(
+            select(Video)
+            .where(Video.tenant_id == self.tenant_id, Video.run_id == run_id)
+            .order_by(Video.id.desc())
+            .limit(1)
+        )
+
+    def list_for_run(self, run_id: int) -> list[Video]:
+        stmt = (
+            select(Video)
+            .where(Video.tenant_id == self.tenant_id, Video.run_id == run_id)
+            .order_by(Video.id.desc())
+        )
+        return list(self.session.scalars(stmt))
+
+    def incomplete(self) -> list[Video]:
+        return list(
+            self.session.scalars(
+                select(Video).where(
+                    Video.tenant_id == self.tenant_id,
+                    Video.status.in_(("queued", "rendering", "preview_ready")),
+                )
+            )
+        )
+
+    def active_for_run(self, run_id: int) -> Video | None:
+        return self.session.scalar(
+            select(Video)
+            .where(
+                Video.tenant_id == self.tenant_id,
+                Video.run_id == run_id,
+                Video.status.in_(("queued", "rendering", "preview_ready")),
+            )
+            .order_by(Video.id.desc())
+            .limit(1)
+        )
+
+    def update(
+        self,
+        video: Video,
+        *,
+        status: str | None = None,
+        progress: int | None = None,
+        preview_key: str | None = None,
+        final_key: str | None = None,
+        thumbnail_key: str | None = None,
+        source_key: str | None = None,
+        logs_key: str | None = None,
+        error: str | None = None,
+        duration_s: float | None = None,
+        scene_count: int | None = None,
+        clear_error: bool = False,
+    ) -> Video:
+        if status is not None:
+            video.status = status
+        if progress is not None:
+            video.progress = progress
+        if preview_key is not None:
+            video.preview_key = preview_key
+        if final_key is not None:
+            video.final_key = final_key
+        if thumbnail_key is not None:
+            video.thumbnail_key = thumbnail_key
+        if source_key is not None:
+            video.source_key = source_key
+        if logs_key is not None:
+            video.logs_key = logs_key
+        if error is not None:
+            video.error = error
+        if clear_error:
+            video.error = None
+        if duration_s is not None:
+            video.duration_s = duration_s
+        if scene_count is not None:
+            video.scene_count = scene_count
+        video.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(video)
+        return video
+
+
+def video_to_dict(video: Video) -> dict:
+    return {
+        "id": video.id,
+        "run_id": video.run_id,
+        "article_id": video.article_id,
+        "status": video.status,
+        "quality": video.quality,
+        "progress": video.progress,
+        "error": video.error,
+        "duration_s": video.duration_s,
+        "scene_count": video.scene_count,
+        "has_preview": bool(video.preview_key),
+        "has_final": bool(video.final_key),
+        "has_thumbnail": bool(video.thumbnail_key),
+        "preview_key": video.preview_key,
+        "final_key": video.final_key,
+        "thumbnail_key": video.thumbnail_key,
+        "source_key": video.source_key,
+        "logs_key": video.logs_key,
+        "created_at": video.created_at.isoformat() if video.created_at else None,
+        "updated_at": video.updated_at.isoformat() if video.updated_at else None,
+    }
+
+
+class FeedbackRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        *,
+        target_type: str,
+        target_id: str | None,
+        verdict: str,
+        reasons: list[str] | None = None,
+        comment: str = "",
+    ) -> Feedback:
+        row = Feedback(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            target_type=target_type,
+            target_id=target_id,
+            verdict=verdict,
+            reasons=reasons or [],
+            comment=comment,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def for_run(self, run_id: int) -> list[Feedback]:
+        stmt = (
+            select(Feedback)
+            .where(Feedback.tenant_id == self.tenant_id, Feedback.run_id == run_id)
+            .order_by(Feedback.id)
+        )
+        return list(self.session.scalars(stmt))
+
+    def recent(self, limit: int = 20) -> list[Feedback]:
+        stmt = (
+            select(Feedback)
+            .where(Feedback.tenant_id == self.tenant_id)
+            .order_by(Feedback.id.desc())
+            .limit(limit)
+        )
+        return list(reversed(list(self.session.scalars(stmt))))
+
+
+class PromptRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    # fragments
+    def fragments(self, active_only: bool = True) -> list[PromptFragment]:
+        stmt = select(PromptFragment).where(PromptFragment.tenant_id == self.tenant_id)
+        if active_only:
+            stmt = stmt.where(PromptFragment.active.is_(True))
+        return list(self.session.scalars(stmt.order_by(PromptFragment.id)))
+
+    def fragment(self, fragment_id: int) -> PromptFragment | None:
+        return self.session.scalar(
+            select(PromptFragment).where(
+                PromptFragment.tenant_id == self.tenant_id,
+                PromptFragment.id == fragment_id,
+            )
+        )
+
+    def create_fragment(
+        self,
+        *,
+        scope_type: str,
+        scope_value: str,
+        agent_role: str,
+        text: str,
+        rationale: str = "",
+        provenance: list[int] | None = None,
+        version: int = 1,
+    ) -> PromptFragment:
+        fragment = PromptFragment(
+            tenant_id=self.tenant_id,
+            scope_type=scope_type,
+            scope_value=scope_value,
+            agent_role=agent_role,
+            text=text,
+        )
+        self.session.add(fragment)
+        self.session.flush()
+        self.session.add(
+            PromptFragmentVersion(
+                tenant_id=self.tenant_id,
+                fragment_id=fragment.id,
+                version=version,
+                text=text,
+                rationale=rationale,
+                provenance=provenance or [],
+            )
+        )
+        self.session.commit()
+        self.session.refresh(fragment)
+        return fragment
+
+    def revise_fragment(
+        self,
+        fragment: PromptFragment,
+        *,
+        text: str,
+        rationale: str = "",
+        provenance: list[int] | None = None,
+    ) -> PromptFragment:
+        fragment.text = text
+        fragment.updated_at = utcnow()
+        latest = self.session.scalar(
+            select(PromptFragmentVersion.version)
+            .where(
+                PromptFragmentVersion.tenant_id == self.tenant_id,
+                PromptFragmentVersion.fragment_id == fragment.id,
+            )
+            .order_by(PromptFragmentVersion.version.desc())
+            .limit(1)
+        )
+        self.session.add(
+            PromptFragmentVersion(
+                tenant_id=self.tenant_id,
+                fragment_id=fragment.id,
+                version=int(latest or 0) + 1,
+                text=text,
+                rationale=rationale,
+                provenance=provenance or [],
+            )
+        )
+        self.session.commit()
+        self.session.refresh(fragment)
+        return fragment
+
+    def latest_version(self, fragment_id: int) -> int:
+        value = self.session.scalar(
+            select(PromptFragmentVersion.version)
+            .where(
+                PromptFragmentVersion.tenant_id == self.tenant_id,
+                PromptFragmentVersion.fragment_id == fragment_id,
+            )
+            .order_by(PromptFragmentVersion.version.desc())
+            .limit(1)
+        )
+        return int(value or 0)
+
+    def retire_fragment(self, fragment: PromptFragment) -> PromptFragment:
+        fragment.active = False
+        fragment.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(fragment)
+        return fragment
+
+    # commits
+    def commits(self, limit: int = 100) -> list[PromptCommit]:
+        stmt = (
+            select(PromptCommit)
+            .where(PromptCommit.tenant_id == self.tenant_id)
+            .order_by(PromptCommit.id.desc())
+            .limit(limit)
+        )
+        return list(self.session.scalars(stmt))
+
+    def commit(self, commit_id: int) -> PromptCommit | None:
+        return self.session.scalar(
+            select(PromptCommit).where(
+                PromptCommit.tenant_id == self.tenant_id, PromptCommit.id == commit_id
+            )
+        )
+
+    def latest_commit(self) -> PromptCommit | None:
+        return self.session.scalar(
+            select(PromptCommit)
+            .where(PromptCommit.tenant_id == self.tenant_id)
+            .order_by(PromptCommit.id.desc())
+            .limit(1)
+        )
+
+    def add_commit(
+        self,
+        *,
+        message: str,
+        snapshot: list,
+        parent_id: int | None = None,
+        tag: str | None = None,
+    ) -> PromptCommit:
+        commit = PromptCommit(
+            tenant_id=self.tenant_id,
+            parent_id=parent_id,
+            message=message,
+            snapshot=snapshot,
+            tag=tag,
+        )
+        self.session.add(commit)
+        self.session.commit()
+        self.session.refresh(commit)
+        return commit
+
+    def set_tag(self, commit: PromptCommit, tag: str) -> PromptCommit:
+        commit.tag = tag
+        self.session.commit()
+        self.session.refresh(commit)
+        return commit
+
+
+def article_to_dict(article: Article) -> dict:
+    return {
+        "id": article.id,
+        "title": article.title,
+        "markdown": article.markdown,
+        "summary": article.summary,
+        "category": article.category,
+        "tags": article.tags or [],
+        "storyboard": article.storyboard or {},
+        "seo_review": article.seo_review or {},
+        "blocks": article.blocks or [],
+        "status": article.status,
+    }
+
+
+def run_to_dict(run: Run) -> dict:
+    return {
+        "id": run.id,
+        "topic": run.topic,
+        "status": run.status,
+        "usage": run.usage or {},
+        "agent_usage": run.agent_usage or {},
+        "verdict": run.verdict,
+        "verdict_reason": run.verdict_reason,
+        "verdict_comment": run.verdict_comment,
+        "error": run.error,
+        "created_at": run.created_at.isoformat() if run.created_at else None,
+        "updated_at": run.updated_at.isoformat() if run.updated_at else None,
+    }
+
+
+def brief_to_dict(brief: ResearchBrief) -> dict:
+    return {
+        "id": brief.id,
+        "angle": brief.angle,
+        "thesis": brief.thesis,
+        "outline": brief.outline or [],
+        "key_claims": brief.key_claims or [],
+        "open_questions": brief.open_questions or [],
+        "uncertainties": brief.uncertainties or [],
+        "suggested_feedback": brief.suggested_feedback or [],
+    }
+
+
+def source_to_dict(source: Source) -> dict:
+    return {
+        "id": source.id,
+        "url": source.url,
+        "title": source.title,
+        "snippet": source.snippet,
+        "page_age": source.page_age,
+        "status": source.status,
+        "note": source.note,
+    }
+
+
+def reference_to_dict(reference: Reference) -> dict:
+    return {
+        "id": reference.id,
+        "filename": reference.filename,
+        "content_type": reference.content_type,
+        "size": reference.size,
+        "has_text": bool(reference.text),
+    }

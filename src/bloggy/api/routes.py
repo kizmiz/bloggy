@@ -1,0 +1,596 @@
+"""HTTP API for the Bloggy daemon."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, PlainTextResponse, Response, StreamingResponse
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
+
+from bloggy.api.deps import (
+    get_research_service,
+    get_session,
+    get_video_service,
+    require_auth,
+)
+from bloggy.core.assets import LocalAssetStore
+from bloggy.core.config import load_config
+from bloggy.core.db import get_engine, session_scope
+from bloggy.core.repositories import (
+    EventRepository,
+    ProfileRepository,
+    event_to_dict,
+    profile_to_dict,
+)
+from bloggy.services.research import (
+    InvalidState,
+    NotFound,
+    ResearchService,
+    error_message,
+)
+from bloggy.services.video import VideoService
+
+router = APIRouter()
+STARTED_AT = time.time()
+API_VERSION = "0.1.0"
+
+
+class ProfileUpdate(BaseModel):
+    name: str | None = None
+    about: str | None = None
+    interests: list[str] | None = None
+    audience: str | None = None
+    tone: str | None = None
+
+
+class PingRequest(BaseModel):
+    message: str = "hello"
+
+
+class RunCreate(BaseModel):
+    topic: str
+    references: list[str] = Field(default_factory=list)
+    direct_draft: bool = False
+
+
+class ResearchVerdict(BaseModel):
+    reasons: list[str] = Field(default_factory=list)
+    comment: str | None = None
+
+
+class SourceUpdate(BaseModel):
+    status: str
+    note: str | None = None
+
+
+class VideoRenderRequest(BaseModel):
+    quality: str = "final"
+
+
+class FeedbackCreate(BaseModel):
+    run_id: int
+    target_type: str
+    target_id: str | None = None
+    verdict: str = "note"
+    reasons: list[str] = Field(default_factory=list)
+    comment: str = ""
+
+
+class CheckoutRequest(BaseModel):
+    commit_id: int
+
+
+class TagRequest(BaseModel):
+    commit_id: int
+    name: str
+
+
+class RefineRequest(BaseModel):
+    run_id: int
+
+
+def _service_error(exc: Exception) -> None:
+    if isinstance(exc, (NotFound, LookupError)):
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    if isinstance(exc, InvalidState):
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    raise HTTPException(status_code=400, detail=error_message(exc)) from exc
+
+
+@router.get("/health")
+def health() -> dict[str, Any]:
+    engine = get_engine()
+    return {
+        "status": "ok",
+        "app": "bloggy",
+        "version": API_VERSION,
+        "uptime_seconds": round(time.time() - STARTED_AT, 1),
+        "database": engine.dialect.name,
+    }
+
+
+@router.get("/api/v1/config")
+def read_config(tenant: str = Depends(require_auth)) -> dict[str, Any]:
+    config = load_config()
+    return {
+        "provider": config.provider,
+        "model": config.model,
+        "search_provider": config.search_provider,
+        "defaults": config.defaults.model_dump(),
+        "database": get_engine().dialect.name,
+        "tenant": tenant,
+    }
+
+
+@router.get("/api/v1/profile")
+def get_profile(
+    session: Session = Depends(get_session), tenant: str = Depends(require_auth)
+) -> dict[str, Any]:
+    profile = ProfileRepository(session, tenant).get()
+    if profile is None:
+        return {"name": "", "about": "", "interests": [], "audience": "", "tone": ""}
+    return profile_to_dict(profile)
+
+
+@router.put("/api/v1/profile")
+def update_profile(
+    body: ProfileUpdate,
+    session: Session = Depends(get_session),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    profile = ProfileRepository(session, tenant).upsert(**body.model_dump(exclude_none=True))
+    EventRepository(session, tenant).append(
+        "profile.updated", entity="profile", entity_id=str(profile.id)
+    )
+    return profile_to_dict(profile)
+
+
+@router.get("/api/v1/events/recent")
+def recent_events(
+    after: int = 0,
+    limit: int = 100,
+    session: Session = Depends(get_session),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    events = EventRepository(session, tenant).since(after, limit=min(limit, 500))
+    return {"events": [event_to_dict(e) for e in events]}
+
+
+@router.post("/api/v1/ping")
+def ping(
+    body: PingRequest,
+    session: Session = Depends(get_session),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    event = EventRepository(session, tenant).append(
+        "ping", entity="system", payload={"message": body.message}
+    )
+    return event_to_dict(event)
+
+
+MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
+
+@router.post("/api/v1/uploads", status_code=201)
+async def upload_reference(
+    file: UploadFile = File(...),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    """Store a reference file sent from the browser; returns a path usable in runs."""
+    data = await file.read(MAX_UPLOAD_BYTES + 1)
+    if len(data) > MAX_UPLOAD_BYTES:
+        raise HTTPException(status_code=413, detail="Files can be up to 25 MB.")
+    if not data:
+        raise HTTPException(status_code=400, detail="That file is empty.")
+    name = Path(file.filename or "upload").name or "upload"
+    key = f"uploads/{tenant}/{uuid.uuid4().hex}/{name}"
+    path = LocalAssetStore().put(key, data)
+    return {
+        "path": path,
+        "filename": name,
+        "size": len(data),
+        "content_type": file.content_type or "application/octet-stream",
+    }
+
+
+@router.post("/api/v1/runs", status_code=201)
+def create_run(
+    body: RunCreate,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        run = service.create_run(
+            body.topic, body.references, direct_draft=body.direct_draft
+        )
+    except Exception as exc:  # noqa: BLE001 - mapped to HTTP status
+        _service_error(exc)
+        raise  # unreachable
+    service.start_async(run["id"])
+    return run
+
+
+@router.get("/api/v1/runs")
+def list_runs(
+    status: str | None = None,
+    limit: int = 50,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"runs": service.list_runs(status=status, limit=min(limit, 200))}
+
+
+@router.get("/api/v1/runs/{run_id}")
+def get_run(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.get_run(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/video")
+def get_video(
+    run_id: int,
+    service: VideoService = Depends(get_video_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.get_video(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/video", status_code=201)
+def render_video(
+    run_id: int,
+    body: VideoRenderRequest | None = None,
+    service: VideoService = Depends(get_video_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    quality = (body.quality if body else "final") or "final"
+    try:
+        return service.start_render(run_id, quality=quality)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/video/cancel")
+def cancel_video(
+    run_id: int,
+    service: VideoService = Depends(get_video_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.cancel(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/video/file")
+def video_file(
+    run_id: int,
+    kind: str = "final",
+    service: VideoService = Depends(get_video_service),
+    tenant: str = Depends(require_auth),
+) -> FileResponse:
+    try:
+        path, media_type = service.file_path(run_id, kind)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    return FileResponse(path, media_type=media_type)
+
+
+@router.get("/api/v1/runs/{run_id}/export")
+def export_run(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> PlainTextResponse:
+    try:
+        document = service.export_article(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    return PlainTextResponse(
+        document,
+        media_type="text/markdown; charset=utf-8",
+        headers={
+            "Content-Disposition": f'attachment; filename="bloggy-run-{run_id}.md"'
+        },
+    )
+
+
+@router.get("/api/v1/runs/{run_id}/export/bundle")
+def export_bundle(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> Response:
+    try:
+        bundle = service.export_bundle(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    return Response(
+        content=bundle,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="bloggy-run-{run_id}-bundle.zip"'
+        },
+    )
+
+
+@router.post("/api/v1/runs/{run_id}/article/accept")
+def accept_article(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.decide_article(run_id, "accept")
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/article/reject")
+def reject_article(
+    run_id: int,
+    body: ResearchVerdict,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.decide_article(
+            run_id, "reject", reasons=body.reasons, comment=body.comment
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/feedback", status_code=201)
+def submit_feedback(
+    body: FeedbackCreate,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.submit_feedback(
+            body.run_id,
+            target_type=body.target_type,
+            target_id=body.target_id,
+            verdict=body.verdict,
+            reasons=body.reasons,
+            comment=body.comment,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/versions")
+def list_versions(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"versions": service.versions(run_id)}
+
+
+@router.post("/api/v1/runs/{run_id}/draft")
+def retry_draft(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.retry_draft(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.delete("/api/v1/runs/{run_id}")
+def delete_run(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.delete_run(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/research/accept")
+def accept_research(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.decide_research(run_id, "accept")
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/research/reject")
+def reject_research(
+    run_id: int,
+    body: ResearchVerdict,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.decide_research(
+            run_id, "reject", reasons=body.reasons, comment=body.comment
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.patch("/api/v1/runs/{run_id}/sources/{source_id}")
+def update_source(
+    run_id: int,
+    source_id: int,
+    body: SourceUpdate,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.update_source(run_id, source_id, status=body.status, note=body.note)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/prompts")
+def list_fragments(
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"fragments": service.prompts.snapshot()}
+
+
+@router.get("/api/v1/prompts/timeline")
+def prompts_timeline(
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"commits": service.prompts.timeline()}
+
+
+@router.get("/api/v1/prompts/diff")
+def prompts_diff(
+    a: int,
+    b: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return {"diff": service.prompts.diff(a, b)}
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/prompts/checkout")
+def prompts_checkout(
+    body: CheckoutRequest,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.prompts.checkout(body.commit_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/prompts/tag")
+def prompts_tag(
+    body: TagRequest,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.prompts.tag(body.commit_id, body.name)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/prompts/refine")
+def prompts_refine(
+    body: RefineRequest,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    service.refine_async(body.run_id, "manual", force=True)
+    return {"queued": True}
+
+
+@router.get("/api/v1/costs")
+def costs(
+    days: int = 30,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.costs(days=days)
+
+
+def _fetch_events(after: int, tenant: str) -> list[dict[str, Any]]:
+    with session_scope() as session:
+        events = EventRepository(session, tenant).since(after)
+        return [event_to_dict(e) for e in events]
+
+
+@router.get("/api/v1/events")
+async def stream_events(
+    request: Request, after: int = 0, tenant: str = Depends(require_auth)
+) -> StreamingResponse:
+    last_event_id = request.headers.get("last-event-id")
+    if last_event_id and last_event_id.isdigit():
+        after = int(last_event_id)
+
+    from bloggy.api.events import EventHub
+
+    hub: EventHub | None = getattr(request.app.state, "event_hub", None)
+    if hub is None:
+        hub = EventHub(_fetch_events)
+        request.app.state.event_hub = hub
+    queue = await hub.subscribe(tenant, after)
+
+    async def generator():
+        last = after
+        idle_ticks = 0
+        yield "retry: 2000\n\n"
+        try:
+            while True:
+                if await request.is_disconnected():
+                    break
+                if queue.empty():
+                    await asyncio.sleep(0.2)
+                    idle_ticks += 1
+                    if idle_ticks >= 25:
+                        idle_ticks = 0
+                        yield ": keepalive\n\n"
+                    continue
+                event = queue.get_nowait()
+                if int(event["id"]) <= last:
+                    continue
+                last = int(event["id"])
+                idle_ticks = 0
+                yield f"id: {last}\ndata: {json.dumps(event, default=str)}\n\n"
+        finally:
+            hub.unsubscribe(tenant, queue)
+
+    return StreamingResponse(
+        generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

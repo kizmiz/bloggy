@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Bloggy user guide: first run, review gates, web UI, CLI, video, tracing and troubleshooting." />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <title>Bloggy user guide</title>
+    <style>
+      :root {
+        --paper: #edede8;
+        --field: #f6f6f2;
+        --band: #e5e5df;
+        --ink: #1a1d21;
+        --body: #3b4247;
+        --muted: #6a7176;
+        --rule: #d3d3cc;
+        --blue: #2b4c8c;
+        --live: #1f7a5c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font: 16px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .serif { font-family: Charter, "Iowan Old Style", Georgia, serif; letter-spacing: -0.01em; }
+      main { width: min(760px, 90vw); margin: 0 auto; padding: 48px 0 96px; }
+      .top { display: flex; align-items: center; gap: 12px; font-size: 15px; }
+      .top img { width: 36px; height: 34px; image-rendering: pixelated; }
+      .top a { color: var(--muted); text-decoration: none; }
+      .top a:hover { color: var(--ink); }
+      h1 { font-size: clamp(34px, 5vw, 46px); line-height: 1.08; margin: 32px 0 12px; font-weight: 600; }
+      h2 { font-size: 24px; line-height: 1.2; margin: 48px 0 10px; font-weight: 600; }
+      h3 { font-size: 17px; margin: 26px 0 6px; }
+      p, li { color: var(--body); }
+      p { margin: 10px 0; max-width: 68ch; }
+      ul, ol { padding-left: 22px; max-width: 68ch; }
+      li { margin: 5px 0; }
+      a { color: var(--blue); }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        background: var(--band);
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+      pre {
+        background: var(--field);
+        border: 1px solid var(--rule);
+        border-radius: 14px;
+        padding: 16px 18px;
+        overflow-x: auto;
+        font-size: 13px;
+        line-height: 1.65;
+      }
+      pre code { background: none; padding: 0; font-size: inherit; }
+      .note {
+        border-left: 2px solid var(--blue);
+        padding: 2px 0 2px 16px;
+        margin: 20px 0;
+        color: var(--body);
+      }
+      .foot { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="top">
+        <img src="favicon.svg" alt="" />
+        <a href="./">Bloggy docs</a>
+        <span aria-hidden="true">/</span>
+        <span>User guide</span>
+      </div>
+
+      <h1 class="serif">User guide</h1>
+      <p>
+        Bloggy is a local-first research and drafting studio. You are the chief editor; the agents
+        research, draft, check SEO/AEO fit, render a Manim explainer, and learn from every decision
+        you make.
+      </p>
+
+      <h2 class="serif">First run</h2>
+      <ol>
+        <li><code>./startup.sh</code> (or <code>uv sync --extra dev &amp;&amp; uv run bloggy init &amp;&amp; uv run bloggy serve</code>).</li>
+        <li><code>bloggy init</code> walks through your profile, model provider and API key, database, optional Logfire tracing, and starts the local daemon on <code>http://127.0.0.1:7373</code>.</li>
+        <li>Open the web UI. If your profile is empty, the Write tab offers a short first-run card; fill in your name, audience and subject, or skip it and set it later with <code>bloggy profile set</code>.</li>
+      </ol>
+      <p>
+        Everything lives under <code>~/.bloggy</code> (override with <code>BLOGGY_HOME</code>):
+        config, SQLite database, local assets, render work dir, logs. API keys go to the OS
+        keychain, with a <code>0600</code> file fallback.
+      </p>
+
+      <h2 class="serif">The two gates</h2>
+      <p>Every topic starts as a research run:</p>
+      <ol>
+        <li><strong>Research gate</strong> — the Researcher searches the web and returns a brief with sources, key claims and uncertainties. Accept it to draft, or reject it with suggested reasons and a note. Sources can be kept or dropped individually.</li>
+        <li><strong>Article gate</strong> — the Drafter writes the article, the SEO/AEO specialist reviews it and the Drafter revises (up to 2 rounds by default). Accept or reject the draft, leave section notes, or comment on storyboard scenes.</li>
+      </ol>
+      <p>
+        Every decision (research verdict, source choice, section/scene note, article verdict) is
+        recorded as feedback. The Refiner turns that feedback into learned prompt fragments after
+        each decision, unless you disable auto-refine.
+      </p>
+      <p class="note">
+        <strong>Direct draft</strong> skips the research gate when you already know the angle: tick
+        “Draft directly” on the Write tab or pass <code>--direct-draft</code> to
+        <code>bloggy new</code>.
+      </p>
+
+      <h2 class="serif">Web UI</h2>
+      <ul>
+        <li><strong>Write</strong> — one composer: type a topic, attach images/documents as references, optionally draft directly.</li>
+        <li><strong>Research</strong> — run list, live wire, brief/article views, sources, section notes, storyboard, per-scene notes, video render controls and player.</li>
+        <li><strong>Activity</strong> — the full one-line event wire.</li>
+        <li><strong>Costs</strong> — total spend, tokens, per-agent bars and per-run breakdown.</li>
+        <li><strong>Prompts</strong> — active learned instructions and the git-like commit history with checkout.</li>
+      </ul>
+      <p>
+        The bottom desk bar shows the panda mascot, what is working right now, and which stages
+        (Research, Draft, SEO and AEO, Video) are done. The UI reconnects automatically after a
+        daemon restart, backfills missed events, and resyncs when the tab becomes visible again.
+      </p>
+
+      <h2 class="serif">CLI</h2>
+      <pre><code>bloggy new "Why prompt caching order matters" --wait
+bloggy new "A topic" --direct-draft --wait
+bloggy list
+bloggy show 1
+bloggy accept 1
+bloggy reject 1 --reason "Sources are too old" --comment "Prefer 2026 material"
+bloggy source 1 2 --reject --note "Not a primary source"
+bloggy draft 1
+bloggy article-accept 1
+bloggy article-reject 1 --reason "Lede is slow" --comment "Answer first"
+bloggy feedback 1 --target section --target-id &lt;block-id&gt; --comment "Name the query"
+bloggy versions 1
+bloggy export 1 --out draft.md          # Markdown + YAML frontmatter
+bloggy export 1 --bundle --out bundle/   # article + storyboard + metadata + video assets
+bloggy delete 1                          # hides the run; learning memory is kept
+bloggy costs
+bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-change
+bloggy prompts refine 1
+bloggy video 1 --wait
+bloggy video-cancel 1
+bloggy video-setup
+bloggy profile show
+bloggy profile set --name "Editor" --about "ML systems" --audience "engineers"
+bloggy doctor
+bloggy mcp                               # stdio MCP server for agents</code></pre>
+      <p>
+        Add <code>--json</code> before the subcommand (<code>bloggy --json show 1</code>) for
+        machine-readable output. The CLI is a thin client of the daemon; every command works while
+        the UI is open and changes appear in both.
+      </p>
+
+      <h2 class="serif">Video</h2>
+      <p>
+        Articles carry a storyboard (scenes with heading, narration, visual description, equations
+        and estimated duration). <code>bloggy video &lt;run&gt;</code> renders a fast draft preview
+        and then the final video (default 1080p30). Rendering needs <code>ffmpeg</code> on PATH and
+        a Manim environment:
+      </p>
+      <ul>
+        <li><code>bloggy video-setup</code> reuses an existing Manim install (for example <code>~/tools/manim-venv</code>) or creates <code>~/.bloggy/render/env</code> with pinned Python 3.13 and Manim.</li>
+        <li>LaTeX is optional and enables typeset equations; TinyTeX under <code>~/tools/TinyTeX</code> is detected.</li>
+        <li><code>bloggy doctor</code> reports ffmpeg, LaTeX and render-environment status.</li>
+      </ul>
+      <p>If rendering fails, the article stays valid; the video is marked failed with logs and a retry button.</p>
+
+      <h2 class="serif">Tracing (optional)</h2>
+      <p>
+        Add <code>LOGFIRE_TOKEN</code> to <code>.env</code> or run
+        <code>bloggy init --logfire-token &lt;token&gt;</code> to send traces of agent calls, HTTP
+        requests and background jobs to Logfire. Without a token, tracing is off and nothing leaves
+        the machine. Secret-like strings are scrubbed.
+      </p>
+
+      <h2 class="serif">Docker</h2>
+      <pre><code>cp .env.example .env   # fill in keys locally; .env is gitignored
+docker compose up -d --build</code></pre>
+      <p>
+        The app is served on <code>http://127.0.0.1:7373</code> and data lives in the
+        <code>bloggy_data</code> volume. Keys are passed only through your local
+        <code>.env</code> or environment; no keys are baked into the image.
+      </p>
+
+      <h2 class="serif">Troubleshooting</h2>
+      <ul>
+        <li><code>bloggy doctor</code> checks keys, database, ffmpeg, LaTeX, render env, daemon and disk.</li>
+        <li>Daemon log: <code>~/.bloggy/daemon.log</code>. Restart by stopping the process in <code>~/.bloggy/runtime.json</code> and running any CLI command (the CLI autostarts it).</li>
+        <li>If a draft or render was interrupted by a restart, use the retry button in the UI or <code>bloggy draft &lt;run&gt;</code> / <code>bloggy video &lt;run&gt;</code>.</li>
+        <li>Database: SQLite by default; pass <code>--database-url postgresql://...</code> to <code>bloggy init</code> (or edit <code>~/.bloggy/config.json</code>) to use a hosted Postgres you control.</li>
+      </ul>
+
+      <p class="foot">Ship SLOP — Self-Learning Orchestrated Publishing. <a href="https://github.com/kizmiz/bloggy">GitHub</a></p>
+    </main>
+  </body>
+</html>

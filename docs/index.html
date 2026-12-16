@@ -1,0 +1,101 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      name="description"
+      content="Bloggy docs: a local-first research and drafting studio. Ship SLOP — Self-Learning Orchestrated Publishing."
+    />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <title>Bloggy docs</title>
+    <style>
+      :root {
+        --paper: #edede8;
+        --field: #f6f6f2;
+        --band: #e5e5df;
+        --ink: #1a1d21;
+        --body: #3b4247;
+        --muted: #6a7176;
+        --rule: #d3d3cc;
+        --blue: #2b4c8c;
+        --live: #1f7a5c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .serif {
+        font-family: Charter, "Iowan Old Style", Georgia, serif;
+        letter-spacing: -0.01em;
+      }
+      main { width: min(760px, 90vw); margin: 0 auto; padding: 64px 0 96px; }
+      header { display: flex; align-items: center; gap: 16px; }
+      header img { width: 56px; height: 53px; image-rendering: pixelated; }
+      h1 { font-size: clamp(38px, 6vw, 56px); line-height: 1.05; margin: 28px 0 12px; font-weight: 600; }
+      .lede { font-size: 19px; line-height: 1.6; color: var(--body); max-width: 58ch; margin: 0; }
+      .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 40px; }
+      .card {
+        display: block;
+        padding: 18px 20px;
+        border: 1px solid var(--rule);
+        border-radius: 16px;
+        background: var(--field);
+        color: inherit;
+        text-decoration: none;
+      }
+      .card:hover, .card:focus-visible { border-color: var(--blue); }
+      .card h2 { font-size: 17px; margin: 0 0 4px; }
+      .card p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--body); }
+      .foot { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
+      a { color: var(--blue); }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        background: var(--band);
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * { animation: none !important; transition: none !important; }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <header>
+        <img src="favicon.svg" alt="" />
+        <span class="serif" style="font-size: 22px; font-weight: 600">Bloggy</span>
+      </header>
+      <h1 class="serif">Ship SLOP.</h1>
+      <p class="lede">
+        Self-Learning Orchestrated Publishing. Bloggy is a local-first research and drafting
+        studio: you are the chief editor, and the agents research, draft, check SEO/AEO fit, render
+        an explainer video, and learn from every decision you make.
+      </p>
+
+      <div class="cards">
+        <a class="card" href="guide.html">
+          <h2 class="serif">User guide</h2>
+          <p>First run, the two review gates, web UI tour, CLI reference, video, tracing and troubleshooting.</p>
+        </a>
+        <a class="card" href="https://github.com/kizmiz/bloggy#readme">
+          <h2 class="serif">README</h2>
+          <p>Quick start, CLI examples, Docker one-line deployment and development commands.</p>
+        </a>
+        <a class="card" href="https://github.com/kizmiz/bloggy">
+          <h2 class="serif">Source</h2>
+          <p>Code, issues and releases on GitHub. Everything runs locally under <code>~/.bloggy</code>.</p>
+        </a>
+      </div>
+
+      <p class="foot">
+        Bloggy runs locally at <code>http://127.0.0.1:7373</code>. Your keys stay on your machine.
+      </p>
+    </main>
+  </body>
+</html>

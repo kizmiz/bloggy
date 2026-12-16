@@ -1,0 +1,109 @@
+"""Ephemeral daemon with fake agents for live CLI and E2E tests.
+
+Usage: python tests/fake_daemon.py <port>
+Requires BLOGGY_HOME to point at a temporary home.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+for path in (ROOT / "tests", ROOT / "src"):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
+
+import uvicorn  # noqa: E402
+from fakes import (  # noqa: E402
+    FakeSearch,
+    fake_drafter_factory,
+    fake_refiner_factory,
+    fake_researcher_factory,
+    fake_seo_factory,
+)
+
+from bloggy.agents.schemas import FragmentOperation  # noqa: E402
+from bloggy.api.app import create_app  # noqa: E402
+from bloggy.core.assets import LocalAssetStore  # noqa: E402
+from bloggy.core.config import (  # noqa: E402
+    Config,
+    Defaults,
+    Runtime,
+    ensure_home,
+    load_config,
+    save_config,
+    write_runtime,
+)
+from bloggy.services.research import ResearchService  # noqa: E402
+from bloggy.services.video import VideoService  # noqa: E402
+from bloggy.video.renderer import RenderCancelled, RenderOutput  # noqa: E402
+
+
+class FakeRenderer:
+    def render(
+        self,
+        *,
+        source: str,
+        quality: str,
+        timeout: float,
+        cancel,
+        on_progress=None,
+        config_quality: str = "1080p30",
+    ) -> RenderOutput:
+        if cancel():
+            raise RenderCancelled("Render cancelled.", log="cancelled")
+        if on_progress:
+            on_progress(100)
+        work = Path(tempfile.mkdtemp())
+        path = work / f"{quality}.mp4"
+        path.write_bytes(b"fake mp4 " + quality.encode())
+        return RenderOutput(path=path, log=f"{quality} ok", work_dir=work)
+
+
+def main() -> int:
+    port = int(sys.argv[1])
+    ensure_home()
+    config = load_config()
+    config.port = port
+    config.host = "127.0.0.1"
+    save_config(config)
+    app = create_app()
+    fake_config = Config(
+        provider="anthropic",
+        model="test-model",
+        defaults=Defaults(auto_refine=False, video_timeout_s=30),
+    )
+    app.state.research_service = ResearchService(
+        config=fake_config,
+        search_factory=lambda cfg: FakeSearch(),
+        researcher=fake_researcher_factory(),
+        drafter=fake_drafter_factory(),
+        seo=fake_seo_factory(),
+        refiner=fake_refiner_factory(
+            [
+                FragmentOperation(
+                    op="add",
+                    scope_type="global",
+                    agent_role="drafter",
+                    text="Open with a direct answer.",
+                    rationale="Test feedback.",
+                )
+            ]
+        ),
+        assets=LocalAssetStore(),
+    )
+    app.state.video_service = VideoService(
+        config=fake_config,
+        renderer=FakeRenderer(),
+        assets=LocalAssetStore(),
+    )
+    write_runtime(Runtime(host="127.0.0.1", port=port, pid=os.getpid()))
+    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
