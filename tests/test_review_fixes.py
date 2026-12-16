@@ -1067,3 +1067,43 @@ def test_chat_training_formats_skip_unapproved_instructions(db: str) -> None:
     assert '"verdict": "pending"' in jsonl["jsonl"]
     chat = build_dataset(fmt="openai", status="all")
     assert "pending topic" not in chat["jsonl"]
+
+
+def test_redraft_failure_can_retry_and_clears_notes_on_success(db: str) -> None:
+    calls: list[dict] = []
+    base = fake_drafter_factory()
+    fail = {"on": False}
+
+    def drafter(**kwargs):
+        calls.append(kwargs)
+        if fail["on"]:
+            raise RuntimeError("boom")
+        return base(**kwargs)
+
+    service = _service(drafter=drafter)
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        time.sleep(0.05)
+    service.decide_article(run["id"], "reject", reasons=["Lede is slow"], comment="Answer first")
+    fail["on"] = True
+    service.redo_article(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        detail = service.get_run(run["id"])
+        if detail["status"] == "research_accepted" and detail["error"]:
+            break
+        time.sleep(0.05)
+    assert service.get_run(run["id"])["error"]
+    fail["on"] = False
+    calls.clear()
+    service.retry_draft(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        time.sleep(0.05)
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "article_ready"
+    assert calls[0]["previous"]["markdown"]
+    assert detail["verdict"] == ""
+    assert detail["verdict_reason"] == ""

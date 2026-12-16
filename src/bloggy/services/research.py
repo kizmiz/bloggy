@@ -671,10 +671,21 @@ class ResearchService:
                 "research_accepted",
                 "drafting",
                 "seo_review",
+                "article_rejected",
             ):
                 raise InvalidState(f"Run {run_id} is {run.status}, not ready to draft")
             if ArticleRepository(session, self.tenant_id).get_for_run(run_id) is not None:
-                raise InvalidState(f"Run {run_id} already has a draft")
+                if run.status in ("article_rejected", "research_accepted"):
+                    config = dict(run.config or {})
+                    config["redraft"] = True
+                    RunRepository(session, self.tenant_id).update(
+                        run,
+                        status="research_accepted",
+                        config=config,
+                        clear_error=True,
+                    )
+                else:
+                    raise InvalidState(f"Run {run_id} already has a draft")
         if not self.start_draft_async(run_id):
             raise InvalidState(f"Run {run_id} is already drafting")
         return self.get_run(run_id)
@@ -1156,13 +1167,17 @@ class ResearchService:
                 article = article_repo.update(existing, **payload)
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is not None:
-                RunRepository(session, self.tenant_id).update(
-                    run,
-                    status="article_ready",
-                    usage=self._merged_usage(run_id),
-                    agent_usage=self._agent_usage(run_id),
-                    clear_error=not cap_hit,
-                )
+                update_kwargs: dict[str, Any] = {
+                    "status": "article_ready",
+                    "usage": self._merged_usage(run_id),
+                    "agent_usage": self._agent_usage(run_id),
+                    "clear_error": not cap_hit,
+                }
+                if redraft_previous is not None:
+                    update_kwargs.update(
+                        verdict="", verdict_reason="", verdict_comment=""
+                    )
+                RunRepository(session, self.tenant_id).update(run, **update_kwargs)
             job_row = JobRepository(session, self.tenant_id).get(job.id)
             if job_row is not None:
                 JobRepository(session, self.tenant_id).update(
