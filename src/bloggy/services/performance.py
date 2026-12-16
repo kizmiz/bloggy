@@ -230,9 +230,15 @@ class PerformanceService:
                     "article_ready",
                     "article_rejected",
                     "research_rejected",
+                    "research_accepted",
                 ):
                     RunRepository(session, self.tenant_id).update(
-                        run, status="article_accepted", verdict="accept"
+                        run,
+                        status="article_accepted",
+                        verdict="accept",
+                        verdict_reason="",
+                        verdict_comment="",
+                        clear_error=True,
                     )
                 newly_published = self._record_published_feedback(
                     session, run_id, "manual publish", url or ""
@@ -332,9 +338,15 @@ class PerformanceService:
                     "article_ready",
                     "article_rejected",
                     "research_rejected",
+                    "research_accepted",
                 ):
                     RunRepository(session, self.tenant_id).update(
-                        run, status="article_accepted", verdict="accept"
+                        run,
+                        status="article_accepted",
+                        verdict="accept",
+                        verdict_reason="",
+                        verdict_comment="",
+                        clear_error=True,
                     )
                 newly_published = self._record_published_feedback(
                     session, run_id, "wordpress publish", result.get("link") or ""

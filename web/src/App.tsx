@@ -680,6 +680,11 @@ export default function App() {
     if (detail?.id) setReviewTab(detail.article ? "draft" : "research");
   }, [detail?.id, detail?.article?.id]);
 
+  useEffect(() => {
+    setReasons([]);
+    setComment("");
+  }, [reviewTab]);
+
   const scopeSource = detail?.article ?? detail?.brief;
   const scopeCategory = scopeSource?.category ?? "";
   const scopeTagsKey = JSON.stringify(scopeSource?.tags ?? []);

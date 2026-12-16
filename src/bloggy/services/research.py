@@ -284,6 +284,8 @@ class ResearchService:
         if not topic:
             raise ValueError("Topic cannot be empty")
         prepared: list[tuple[str, bytes, str, str | None]] = []
+        to_delete: list[Path] = []
+        uploads_root = (bloggy_home() / "uploads").resolve()
         for raw_path in reference_paths or []:
             path = Path(raw_path).expanduser()
             if not path.is_file():
@@ -292,10 +294,9 @@ class ResearchService:
             content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
             text = extract_reference_text(path.name, content_type, data)
             prepared.append((path.name, data, content_type, text))
-            uploads_root = (bloggy_home() / "uploads").resolve()
             try:
                 if uploads_root in path.resolve().parents:
-                    path.unlink()
+                    to_delete.append(path)
             except OSError:
                 pass
         with session_scope() as session:
@@ -316,7 +317,13 @@ class ResearchService:
                 entity_id=str(run.id),
                 payload={"topic": topic, "references": len(reference_paths or [])},
             )
-            return self.detail(session, run)
+            result = self.detail(session, run)
+        for path in to_delete:
+            try:
+                path.unlink()
+            except OSError:
+                pass
+        return result
 
     def _store_prepared_reference(
         self,
@@ -503,7 +510,7 @@ class ResearchService:
                 try:
                     with self.assets.open(ref.asset_key) as handle:
                         data = handle.read()
-                except OSError:
+                except Exception:  # noqa: BLE001 - missing/broken asset must not fail research
                     continue
                 reference_files.append(
                     {

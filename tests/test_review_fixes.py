@@ -659,6 +659,8 @@ def test_fetch_text_streams_with_limits(monkeypatch) -> None:
     import bloggy.providers.fetch as fetch_module
 
     class FakeResponse:
+        status_code = 200
+
         def __init__(self, content_type: str, chunks: list[bytes]) -> None:
             self.headers = {"content-type": content_type}
             self._chunks = chunks
@@ -676,6 +678,15 @@ def test_fetch_text_streams_with_limits(monkeypatch) -> None:
         def iter_bytes(self):
             yield from self._chunks
 
+    import socket
+
+    monkeypatch.setattr(
+        fetch_module.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))
+        ],
+    )
     monkeypatch.setattr(
         fetch_module.httpx,
         "stream",
@@ -691,6 +702,13 @@ def test_fetch_text_streams_with_limits(monkeypatch) -> None:
         ),
     )
     assert "Hello" in fetch_module.fetch_text("https://example.com")
+
+
+def test_fetch_text_blocks_private_addresses() -> None:
+    from bloggy.providers.fetch import fetch_text
+
+    with pytest.raises(RuntimeError, match="private or internal"):
+        fetch_text("http://127.0.0.1:7373/health")
 
 
 def test_rejected_source_is_not_passed_to_drafter(db: str) -> None:
@@ -1278,3 +1296,5 @@ def test_publish_from_rejected_article_upgrades_run(db: str) -> None:
     detail = service.get_run(run["id"])
     assert detail["status"] == "article_accepted"
     assert detail["verdict"] == "accept"
+    assert detail["verdict_reason"] == ""
+    assert detail["verdict_comment"] == ""
