@@ -537,3 +537,48 @@ def test_cleared_locked_scopes_stay_clear_after_redraft(db: str) -> None:
     article = service.get_run(run["id"])["article"]
     assert article["category"] == ""
     assert article["tags"] == []
+
+
+def test_search_retries_and_surfaces_tool_errors(monkeypatch) -> None:
+    import httpx
+
+    from bloggy.providers.search.base import SearchError
+    from bloggy.providers.search.claude import ClaudeSearchProvider
+
+    calls: list[int] = []
+
+    def fake_post(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return httpx.Response(529, json={"error": {"message": "overloaded"}})
+        return httpx.Response(200, json={"content": []})
+
+    monkeypatch.setattr("bloggy.providers.search.claude.httpx.post", fake_post)
+    monkeypatch.setattr("bloggy.providers.search.claude.time.sleep", lambda _: None)
+    provider = ClaudeSearchProvider(model="test", api_key="k", fetch_pages=0)
+    assert provider.search("topic") == []
+    assert len(calls) == 2
+
+    def tool_error_post(*args, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "web_search_tool_result",
+                        "content": {"error_code": "too_many_requests"},
+                    }
+                ]
+            },
+        )
+
+    monkeypatch.setattr("bloggy.providers.search.claude.httpx.post", tool_error_post)
+    with pytest.raises(SearchError) as excinfo:
+        provider.search("topic")
+    assert "rate limited" in str(excinfo.value)
+
+
+def test_empty_exception_gets_class_name() -> None:
+    from bloggy.services.research import _error_text
+
+    assert _error_text(TimeoutError()) == "TimeoutError"

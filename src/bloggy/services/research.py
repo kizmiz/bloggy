@@ -148,6 +148,10 @@ def _cost(usage: dict[str, Any] | None) -> float:
     return float((usage or {}).get("cost_usd") or 0)
 
 
+def _error_text(exc: Exception) -> str:
+    return clean_error_text(str(exc)) or exc.__class__.__name__
+
+
 def _total_cost(
     agent_usage: dict[str, Any] | None, *, exclude: tuple[str, ...] = ()
 ) -> float:
@@ -375,7 +379,7 @@ class ResearchService:
         event: str,
     ) -> None:
         """Move a run out of an in-flight status after an unexpected worker error."""
-        message = clean_error_text(str(exc)) or exc.__class__.__name__
+        message = _error_text(exc)
         try:
             with session_scope() as session:
                 run = RunRepository(session, self.tenant_id).get(run_id)
@@ -461,7 +465,7 @@ class ResearchService:
                 known_scopes=known_scopes,
             )
         except Exception as exc:  # noqa: BLE001 - surface on the run
-            message = clean_error_text(str(exc))
+            message = _error_text(exc)
             with session_scope() as session:
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None:
@@ -786,8 +790,8 @@ class ResearchService:
                     seo_category = brief_dict.get("category") or ""
                     seo_tags = list(brief_dict.get("tags") or [])
                 else:
-                    seo_category = current.category
-                    seo_tags = current.tags
+                    seo_category = current.category or brief_dict.get("category") or ""
+                    seo_tags = list(current.tags) or list(brief_dict.get("tags") or [])
                 seo_system, seo_fragments = self.prompts.assemble(
                     SEO_CORE,
                     "seo",
@@ -804,7 +808,7 @@ class ResearchService:
                     system_prompt=seo_system,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the draft
-                message = clean_error_text(str(exc))
+                message = _error_text(exc)
                 reviews.append({"error": message[:500]})
                 with session_scope() as session:
                     EventRepository(session, self.tenant_id).append(
@@ -888,8 +892,12 @@ class ResearchService:
                     known_scopes=known_scopes,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the current draft
-                reviews.append({"revision_error": clean_error_text(str(exc))[:500]})
+                reviews.append({"revision_error": _error_text(exc)[:500]})
                 break
+            if not revision.category:
+                revision.category = current.category
+            if not revision.tags:
+                revision.tags = current.tags
             current = revision
             self._record_agent(run_id, "drafter", revision_usage)
             with session_scope() as session:
@@ -914,8 +922,12 @@ class ResearchService:
                 final_category = brief_row.category or ""
                 final_tags = list(brief_row.tags or [])
             else:
-                final_category = current.category
-                final_tags = list(current.tags)
+                final_category = current.category or (
+                    brief_row.category if brief_row else ""
+                )
+                final_tags = list(current.tags) or (
+                    list(brief_row.tags or []) if brief_row else []
+                )
             payload = {
                 "title": current.title,
                 "markdown": embed_storyboard(marked, storyboard),
@@ -954,7 +966,7 @@ class ResearchService:
     def _fail_draft(self, run_id: int, job_id: int, exc: Exception) -> None:
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
-            message = clean_error_text(str(exc))
+            message = _error_text(exc)
             if run is not None:
                 RunRepository(session, self.tenant_id).update(
                     run, status="research_accepted", error=message[:2000]
@@ -1135,7 +1147,7 @@ class ResearchService:
                     "prompt.failed",
                     entity="run",
                     entity_id=str(run_id),
-                    payload={"error": clean_error_text(str(exc))[:300]},
+                    payload={"error": _error_text(exc)[:300]},
                 )
 
     # ---- review ---------------------------------------------------------

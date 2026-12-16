@@ -35,6 +35,18 @@ def _search_error(response: httpx.Response) -> str:
     return f"Web search failed ({status}): {message}"
 
 
+def _tool_error_message(code: str) -> str:
+    messages = {
+        "too_many_requests": (
+            "Web search is rate limited (too_many_requests). Try again in a moment."
+        ),
+        "unavailable": "Web search is temporarily unavailable. Try again in a moment.",
+        "max_uses_exceeded": "Web search used its maximum searches for this topic.",
+        "query_too_long": "Topic is too long for web search; shorten it.",
+    }
+    return messages.get(code, f"Web search failed ({code}).")
+
+
 class ClaudeSearchProvider:
     name = "claude"
 
@@ -76,7 +88,9 @@ class ClaudeSearchProvider:
             ],
         }
         response: httpx.Response | None = None
-        for attempt in range(3):
+        attempt = 0
+        read_timeout_retried = False
+        while True:
             try:
                 response = httpx.post(
                     API_URL,
@@ -88,17 +102,31 @@ class ClaudeSearchProvider:
                     json=payload,
                     timeout=self.timeout,
                 )
-            except httpx.TimeoutException as exc:
-                if attempt < 2:
-                    time.sleep(1 if attempt == 0 else 3)
+            except httpx.ReadTimeout as exc:
+                if not read_timeout_retried:
+                    read_timeout_retried = True
+                    time.sleep(1)
                     continue
-                raise SearchError(
-                    "Web search timed out. Try again in a moment."
-                ) from exc
+                raise SearchError("Web search timed out. Try again in a moment.") from exc
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
+                if attempt < 2:
+                    attempt += 1
+                    time.sleep(1 if attempt == 1 else 3)
+                    continue
+                raise SearchError(f"Could not reach Anthropic web search: {exc}") from exc
             except httpx.HTTPError as exc:
                 raise SearchError(f"Web search request failed: {exc}") from exc
             if response.status_code in (429, 500, 502, 503, 529) and attempt < 2:
-                time.sleep(1 if attempt == 0 else 3)
+                delay = 1 if attempt == 0 else 3
+                if response.status_code in (429, 529):
+                    retry_after = response.headers.get("retry-after")
+                    if retry_after:
+                        try:
+                            delay = min(10.0, max(0.5, float(retry_after)))
+                        except ValueError:
+                            pass
+                attempt += 1
+                time.sleep(delay)
                 continue
             break
         if response is None:
@@ -106,10 +134,27 @@ class ClaudeSearchProvider:
         if response.status_code != 200:
             raise SearchError(_search_error(response))
 
-        results = self._parse(response.json())
+        body = response.json()
+        results = self._parse(body)
         if not results:
+            tool_errors = self._tool_errors(body)
+            if tool_errors:
+                raise SearchError(_tool_error_message(tool_errors[0]))
             return []
         return self._enrich(results[:max_results])
+
+    @staticmethod
+    def _tool_errors(body: dict) -> list[str]:
+        codes: list[str] = []
+        for block in body.get("content", []):
+            if block.get("type") != "web_search_tool_result":
+                continue
+            content = block.get("content")
+            if isinstance(content, dict):
+                code = content.get("error_code")
+                if code:
+                    codes.append(str(code))
+        return codes
 
     def _parse(self, body: dict) -> list[SearchResult]:
         found: dict[str, SearchResult] = {}
