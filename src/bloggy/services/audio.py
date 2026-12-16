@@ -39,8 +39,14 @@ from bloggy.video.renderer import probe_duration
 log = logging.getLogger("bloggy.audio")
 
 
-def _total_cost(agent_usage: dict[str, Any] | None) -> float:
-    return sum(float((value or {}).get("cost_usd") or 0) for value in (agent_usage or {}).values())
+def _total_cost(
+    agent_usage: dict[str, Any] | None, *, exclude: tuple[str, ...] = ()
+) -> float:
+    return sum(
+        float((value or {}).get("cost_usd") or 0)
+        for agent, value in (agent_usage or {}).items()
+        if agent not in exclude
+    )
 
 
 class AudioService:
@@ -53,6 +59,7 @@ class AudioService:
         provider_factory: Callable[[str, Config], Any] | None = None,
         assets: LocalAssetStore | None = None,
     ) -> None:
+        self._config_is_default = config is None
         self.config = config or load_config()
         self.tenant_id = tenant_id
         self.narrator = narrator or run_narrator
@@ -86,6 +93,10 @@ class AudioService:
             "cost_cap_usd": self.config.defaults.cost_cap_usd,
         }
 
+    def _refresh_config(self) -> None:
+        if self._config_is_default:
+            self.config = load_config()
+
     def generate_script(
         self,
         run_id: int,
@@ -93,6 +104,7 @@ class AudioService:
         provider: str | None = None,
         voice: str | None = None,
     ) -> dict:
+        self._refresh_config()
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -174,6 +186,7 @@ class AudioService:
         script: str | None = None,
         fmt: str = "mp3",
     ) -> dict:
+        self._refresh_config()
         if fmt not in ("mp3", "wav"):
             raise ValueError("format must be 'mp3' or 'wav'")
         with session_scope() as session:
@@ -215,7 +228,7 @@ class AudioService:
                 else max(1000, len(article.markdown.split()) * 6)
             )
             estimated_cost = estimated_chars * capability.per_char_cost
-            spent = _total_cost(run.agent_usage)
+            spent = _total_cost(run.agent_usage, exclude=("refiner",))
             cap = self.config.defaults.cost_cap_usd
             if spent + estimated_cost > cap:
                 raise InvalidState(
@@ -255,7 +268,7 @@ class AudioService:
 
     def file_path(self, run_id: int) -> tuple[str, str]:
         with session_scope() as session:
-            audio = AudioRepository(session, self.tenant_id).latest_for_run(run_id)
+            audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(run_id)
             if audio is None or not audio.audio_key:
                 raise NotFound(f"No audio for run {run_id}")
             key = audio.audio_key

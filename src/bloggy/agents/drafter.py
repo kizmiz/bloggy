@@ -6,7 +6,7 @@ import json
 import os
 from typing import Any
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, CachePoint
 from pydantic_ai.models.anthropic import AnthropicModel
 
 from bloggy.agents.errors import clean_provider_error
@@ -67,22 +67,25 @@ def drafter_system_prompt(profile: dict[str, Any] | None) -> str:
     return "\n\n".join(parts)
 
 
-def _user_prompt(
-    topic: str,
-    brief: dict[str, Any],
-    sources: list[dict[str, Any]],
-    previous: dict[str, Any] | None = None,
-    seo_notes: list[dict[str, Any]] | None = None,
-) -> str:
+def _stable_prompt(topic: str, brief: dict[str, Any], sources: list[dict[str, Any]]) -> str:
     source_lines = [
         f"[{index}] {source.get('title') or '(untitled)'} — {source.get('url')}"
         for index, source in enumerate(sources, start=1)
     ]
-    blocks = [
-        f"Topic: {topic}",
-        "Approved brief:\n" + json.dumps(brief, indent=2),
-        "Sources:\n" + "\n".join(source_lines),
-    ]
+    return "\n\n".join(
+        [
+            f"Topic: {topic}",
+            "Approved brief:\n" + json.dumps(brief, indent=2),
+            "Sources:\n" + "\n".join(source_lines),
+        ]
+    )
+
+
+def _volatile_prompt(
+    previous: dict[str, Any] | None = None,
+    seo_notes: list[dict[str, Any]] | None = None,
+) -> str:
+    blocks = []
     if previous:
         blocks.append("Current draft:\n" + previous.get("markdown", ""))
     if seo_notes:
@@ -96,6 +99,21 @@ def _user_prompt(
     else:
         blocks.append("Write the article now.")
     return "\n\n".join(blocks)
+
+
+def _user_prompt(
+    topic: str,
+    brief: dict[str, Any],
+    sources: list[dict[str, Any]],
+    previous: dict[str, Any] | None = None,
+    seo_notes: list[dict[str, Any]] | None = None,
+):
+    stable = _stable_prompt(topic, brief, sources)
+    volatile = _volatile_prompt(previous, seo_notes)
+    if previous or seo_notes:
+        # Cache the brief and sources across draft/revision calls.
+        return [stable, CachePoint(), volatile]
+    return stable + "\n\n" + volatile
 
 
 def run_drafter(

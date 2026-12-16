@@ -47,16 +47,20 @@ class VideoService:
         renderer: Any | None = None,
         assets: LocalAssetStore | None = None,
     ) -> None:
+        self._config_is_default = config is None
         self.config = config or load_config()
         self.tenant_id = tenant_id
         self.renderer = renderer or ManimRenderer()
         self.assets = assets or LocalAssetStore()
         self._cancel_events: dict[int, threading.Event] = {}
         self._lock = threading.Lock()
+        self._render_sem = threading.BoundedSemaphore(1)
 
     # ---- public API -----------------------------------------------------
 
     def start_render(self, run_id: int, quality: str = "final") -> dict:
+        if self._config_is_default:
+            self.config = load_config()
         if quality not in ("draft", "final"):
             raise ValueError("quality must be 'draft' or 'final'")
         with session_scope() as session:
@@ -98,10 +102,14 @@ class VideoService:
             video_id, job_id = video.id, job.id
         self._cancel_events[video_id] = threading.Event()
         thread = threading.Thread(
-            target=self._render_safe, args=(video_id, job_id), daemon=True
+            target=self._render_bounded, args=(video_id, job_id), daemon=True
         )
         thread.start()
         return result
+
+    def _render_bounded(self, video_id: int, job_id: int) -> None:
+        with self._render_sem:
+            self._render_safe(video_id, job_id)
 
     def cancel(self, run_id: int) -> dict:
         with session_scope() as session:
@@ -132,17 +140,18 @@ class VideoService:
         }
         if kind not in media_types:
             raise ValueError("Unknown video file kind")
+        field = {
+            "preview": "preview_key",
+            "final": "final_key",
+            "thumbnail": "thumbnail_key",
+            "source": "source_key",
+            "logs": "logs_key",
+        }[kind]
         with session_scope() as session:
-            video = VideoRepository(session, self.tenant_id).latest_for_run(run_id)
-            if video is None:
+            rows = VideoRepository(session, self.tenant_id).list_for_run(run_id)
+            if not rows:
                 raise NotFound(f"Run {run_id} has no video yet")
-            key = {
-                "preview": video.preview_key,
-                "final": video.final_key,
-                "thumbnail": video.thumbnail_key,
-                "source": video.source_key,
-                "logs": video.logs_key,
-            }[kind]
+            key = next((getattr(row, field) for row in rows if getattr(row, field)), None)
         if not key or not self.assets.exists(key):
             raise NotFound(f"No {kind} file for run {run_id}")
         return self.assets.location(key), media_types[kind]

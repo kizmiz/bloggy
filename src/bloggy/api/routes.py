@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import time
 import uuid
 from pathlib import Path
@@ -44,6 +45,7 @@ from bloggy.services.telegram import TelegramService
 from bloggy.services.training import build_dataset
 from bloggy.services.video import VideoService
 
+log = logging.getLogger("bloggy.api")
 router = APIRouter()
 STARTED_AT = time.time()
 API_VERSION = "0.1.0"
@@ -161,7 +163,13 @@ def _service_error(exc: Exception) -> None:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     if isinstance(exc, InvalidState):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-    raise HTTPException(status_code=400, detail=error_message(exc)) from exc
+    message = error_message(exc)
+    if message.startswith("Unexpected error:"):
+        log.exception("Unexpected API error")
+        raise HTTPException(
+            status_code=500, detail="Unexpected server error; see ~/.bloggy/daemon.log."
+        ) from exc
+    raise HTTPException(status_code=400, detail=message) from exc
 
 
 @router.get("/health")
@@ -475,6 +483,19 @@ def delete_run(
 ) -> dict[str, Any]:
     try:
         return service.delete_run(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/research/retry")
+def retry_research(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.retry_research(run_id)
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise

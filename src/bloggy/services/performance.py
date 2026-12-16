@@ -31,7 +31,7 @@ from bloggy.core.secrets import delete_key, get_key, store_key
 from bloggy.core.telemetry import span
 from bloggy.providers.wordpress import WordPressClient, WordPressError, normalize_wordpress_url
 from bloggy.providers.wordpress_cli import WordPressCliClient
-from bloggy.services.export import display_markdown, embed_storyboard
+from bloggy.services.export import display_markdown, embed_storyboard, markdown_to_html
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
 log = logging.getLogger("bloggy.performance")
@@ -46,6 +46,7 @@ class PerformanceService:
         managing_editor: Callable[..., tuple[EditProposalBatch, dict]] | None = None,
         wordpress_factory: Callable[[Config], Any] | None = None,
     ) -> None:
+        self._config_is_default = config is None
         self.config = config or load_config()
         self.tenant_id = tenant_id
         self.managing_editor = managing_editor or run_managing_editor
@@ -193,7 +194,7 @@ class PerformanceService:
             if article is None:
                 raise InvalidState("Draft an article before publishing.")
             title = article.title
-            content = display_markdown(article.markdown)
+            content = markdown_to_html(display_markdown(article.markdown))
             article_id = article.id
             excerpt = article.summary or None
             tags = list(article.tags or [])
@@ -215,6 +216,7 @@ class PerformanceService:
                 )
                 if article is not None:
                     ArticleRepository(session, self.tenant_id).update(article, status="published")
+                self._record_published_feedback(session, run_id, "manual publish", url or "")
                 EventRepository(session, self.tenant_id).append(
                     "article.published",
                     entity="run",
@@ -228,6 +230,7 @@ class PerformanceService:
                 run_id
             )
             existing_post_id = existing.wp_post_id if existing is not None else None
+            existing_status = existing.status if existing is not None else None
         try:
             client = self._wordpress_client()
             wp_status = "publish" if mode == "publish" else "draft"
@@ -237,14 +240,21 @@ class PerformanceService:
                 "category": category,
                 "seo": {"description": excerpt or "", "focus_keyword": focus_keyword},
             }
+            keep_live = mode == "draft" and existing_status == "published"
             if existing_post_id and hasattr(client, "update"):
-                result = client.update(
-                    existing_post_id,
-                    title=title,
-                    content=content,
-                    status=wp_status,
-                    **fields,
-                )
+                try:
+                    result = client.update(
+                        existing_post_id,
+                        title=title,
+                        content=content,
+                        status="publish" if keep_live else wp_status,
+                        **fields,
+                    )
+                except WordPressError as exc:
+                    if not str(exc).startswith("WordPress 404"):
+                        raise
+                    keep_live = False
+                    result = client.publish(title, content, status=wp_status, **fields)
             else:
                 result = client.publish(title, content, status=wp_status, **fields)
         except (WordPressError, InvalidState, Exception) as exc:  # noqa: BLE001
@@ -273,14 +283,17 @@ class PerformanceService:
                 article_id,
                 target="wordpress",
                 mode=mode,
-                status="published" if mode == "publish" else "draft",
+                status="published" if (mode == "publish" or keep_live) else "draft",
                 wp_post_id=result.get("id"),
                 url=result.get("link"),
             )
-            if mode == "publish":
+            if mode == "publish" or keep_live:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if article is not None:
                     ArticleRepository(session, self.tenant_id).update(article, status="published")
+                self._record_published_feedback(
+                    session, run_id, "wordpress publish", result.get("link") or ""
+                )
             EventRepository(session, self.tenant_id).append(
                 "article.published",
                 entity="run",
@@ -293,6 +306,21 @@ class PerformanceService:
                 },
             )
             return publication_to_dict(pub)
+
+    def _record_published_feedback(
+        self, session, run_id: int, reason: str, comment: str
+    ) -> None:
+        existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
+        if any(row.verdict == "published" for row in existing):
+            return
+        FeedbackRepository(session, self.tenant_id).create(
+            run_id,
+            target_type="article",
+            target_id=None,
+            verdict="published",
+            reasons=[reason],
+            comment=comment,
+        )
 
     # ---- performance metrics -------------------------------------------
 
@@ -372,6 +400,8 @@ class PerformanceService:
     # ---- managing editor proposals -------------------------------------
 
     def generate_proposals(self, run_id: int) -> dict:
+        if self._config_is_default:
+            self.config = load_config()
         with span("managing_editor.run", run_id=run_id):
             with session_scope() as session:
                 run = RunRepository(session, self.tenant_id).get(run_id)

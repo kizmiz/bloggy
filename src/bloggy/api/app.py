@@ -130,19 +130,18 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     setup_telemetry()
-    service = ResearchService(config=config)
+    service = ResearchService()
     app.state.research_service = service
     service.resume_incomplete()
-    video_service = VideoService(config=config)
+    video_service = VideoService()
     app.state.video_service = video_service
     video_service.recover_incomplete()
-    audio_service = AudioService(config=config)
+    audio_service = AudioService()
     app.state.audio_service = audio_service
     audio_service.recover_incomplete()
-    performance_service = PerformanceService(config=config)
+    performance_service = PerformanceService()
     app.state.performance_service = performance_service
     telegram_service = TelegramService(
-        config=config,
         research=service,
         video=video_service,
         audio=audio_service,

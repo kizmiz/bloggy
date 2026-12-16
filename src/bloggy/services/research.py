@@ -6,12 +6,14 @@ import io
 import json
 import logging
 import mimetypes
+import os
 import threading
 import uuid
 import zipfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from bloggy.agents.drafter import DraftError, drafter_system_prompt, run_drafter
 from bloggy.agents.errors import clean_error_text
@@ -72,11 +74,57 @@ from bloggy.video.storyboard import normalize_storyboard
 log = logging.getLogger("bloggy.research")
 
 TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".csv", ".json", ".yaml", ".yml"}
+
+
+def extract_reference_text(filename: str, content_type: str, data: bytes) -> str | None:
+    """Extract readable text from text, PDF and DOCX references (first 20k chars)."""
+    suffix = Path(filename).suffix.lower()
+    if suffix in TEXT_SUFFIXES or content_type.startswith("text/"):
+        return data.decode("utf-8", errors="replace")[:20000]
+    if suffix == ".pdf" or content_type == "application/pdf":
+        try:
+            from pypdf import PdfReader
+
+            reader = PdfReader(io.BytesIO(data))
+            parts: list[str] = []
+            for page in reader.pages[:25]:
+                parts.append(page.extract_text() or "")
+                if sum(len(part) for part in parts) >= 20000:
+                    break
+            text = "\n".join(parts).strip()
+            return text[:20000] if text else None
+        except Exception:  # noqa: BLE001 - unreadable PDF stays stored only
+            return None
+    if suffix == ".docx":
+        try:
+            with zipfile.ZipFile(io.BytesIO(data)) as archive:
+                xml = archive.read("word/document.xml")
+            root = ElementTree.fromstring(xml)
+            texts = [
+                node.text
+                for node in root.iter()
+                if node.tag.endswith("}t") and node.text
+            ]
+            text = " ".join(texts).strip()
+            return text[:20000] if text else None
+        except Exception:  # noqa: BLE001 - unreadable DOCX stays stored only
+            return None
+    return None
 DRAFT_TERMINAL = {"research_ready", "research_rejected", "article_ready", "failed"}
 
 _refine_lock = threading.Lock()
+_refine_state_lock = threading.Lock()
+_refine_active: set[int] = set()
+_refine_queued: dict[int, str] = {}
 _drafting_lock = threading.Lock()
 _drafting_runs: set[int] = set()
+_research_lock = threading.Lock()
+_research_runs: set[int] = set()
+
+
+def _run_bounded(semaphore: threading.BoundedSemaphore, target, *args) -> None:
+    with semaphore:
+        target(*args)
 
 
 class NotFound(LookupError):
@@ -91,8 +139,14 @@ def _cost(usage: dict[str, Any] | None) -> float:
     return float((usage or {}).get("cost_usd") or 0)
 
 
-def _total_cost(agent_usage: dict[str, Any] | None) -> float:
-    return sum(_cost(value) for value in (agent_usage or {}).values())
+def _total_cost(
+    agent_usage: dict[str, Any] | None, *, exclude: tuple[str, ...] = ()
+) -> float:
+    return sum(
+        _cost(value)
+        for agent, value in (agent_usage or {}).items()
+        if agent not in exclude
+    )
 
 
 def add_block_markers(markdown: str) -> tuple[str, list[dict[str, str]]]:
@@ -134,6 +188,7 @@ class ResearchService:
         assets: LocalAssetStore | None = None,
         prompts: PromptStore | None = None,
     ) -> None:
+        self._config_is_default = config is None
         self.config = config or load_config()
         self.tenant_id = tenant_id
         self.search_factory = search_factory or get_search_provider
@@ -144,6 +199,10 @@ class ResearchService:
         self.assets = assets or LocalAssetStore()
         self.prompts = prompts or PromptStore(tenant_id)
         self.prompts.ensure_initial()
+        cores = max(1, (os.cpu_count() or 2) // 2)
+        limit = max(1, min(self.config.defaults.max_parallel_research, cores))
+        self._research_sem = threading.BoundedSemaphore(limit)
+        self._draft_sem = threading.BoundedSemaphore(limit)
 
     # ---- creation -------------------------------------------------------
 
@@ -189,9 +248,7 @@ class ResearchService:
         asset_key = f"references/{run_id}/{safe_name}"
         self.assets.put(asset_key, data)
         content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        text = None
-        if path.suffix.lower() in TEXT_SUFFIXES or content_type.startswith("text/"):
-            text = data.decode("utf-8", errors="replace")[:20000]
+        text = extract_reference_text(path.name, content_type, data)
         ReferenceRepository(session, self.tenant_id).create(
             run_id,
             filename=path.name,
@@ -201,25 +258,42 @@ class ResearchService:
             text=text,
         )
 
+    def _refresh_config(self) -> None:
+        if self._config_is_default:
+            self.config = load_config()
+
     # ---- execution ------------------------------------------------------
 
-    def start_async(self, run_id: int) -> None:
-        thread = threading.Thread(target=self._execute_safe, args=(run_id,), daemon=True)
+    def start_async(self, run_id: int) -> bool:
+        with _research_lock:
+            if run_id in _research_runs:
+                return False
+            _research_runs.add(run_id)
+        thread = threading.Thread(
+            target=_run_bounded,
+            args=(self._research_sem, self._execute_safe, run_id),
+            daemon=True,
+        )
         thread.start()
+        return True
 
     def _execute_safe(self, run_id: int) -> None:
-        with span("research.run", run_id=run_id):
-            try:
-                self.execute(run_id)
-            except Exception as exc:  # noqa: BLE001 - make sure the run never hangs
-                log.exception("Research run %s failed", run_id)
-                self._mark_stuck(
-                    run_id,
-                    stuck=("queued", "researching"),
-                    status="failed",
-                    exc=exc,
-                    event="run.failed",
-                )
+        try:
+            with span("research.run", run_id=run_id):
+                try:
+                    self.execute(run_id)
+                except Exception as exc:  # noqa: BLE001 - make sure the run never hangs
+                    log.exception("Research run %s failed", run_id)
+                    self._mark_stuck(
+                        run_id,
+                        stuck=("queued", "researching"),
+                        status="failed",
+                        exc=exc,
+                        event="run.failed",
+                    )
+        finally:
+            with _research_lock:
+                _research_runs.discard(run_id)
 
     def _mark_stuck(
         self,
@@ -258,21 +332,44 @@ class ResearchService:
             log.exception("Could not record failure for run %s", run_id)
 
     def execute(self, run_id: int) -> None:
+        self._refresh_config()
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
+            if run.status != "queued":
+                return
             RunRepository(session, self.tenant_id).update(run, status="researching")
             job = JobRepository(session, self.tenant_id).create("research", {"run_id": run_id})
             EventRepository(session, self.tenant_id).append(
                 "research.started", entity="run", entity_id=str(run_id)
             )
             topic = run.topic
-            references = [
-                ref.text
-                for ref in ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
-                if ref.text
-            ]
+            ref_rows = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
+            references = [ref.text for ref in ref_rows if ref.text]
+            reference_files: list[dict[str, Any]] = []
+            for ref in ref_rows:
+                if ref.text or len(reference_files) >= 4:
+                    continue
+                if not (
+                    ref.content_type.startswith("image/")
+                    or ref.content_type == "application/pdf"
+                ):
+                    continue
+                if ref.size > 5 * 1024 * 1024:
+                    continue
+                try:
+                    with self.assets.open(ref.asset_key) as handle:
+                        data = handle.read()
+                except OSError:
+                    continue
+                reference_files.append(
+                    {
+                        "filename": ref.filename,
+                        "media_type": ref.content_type,
+                        "data": data,
+                    }
+                )
             profile = ProfileRepository(session, self.tenant_id).get()
             profile_dict = profile_to_dict(profile) if profile else None
 
@@ -288,6 +385,7 @@ class ResearchService:
                 topic=topic,
                 sources=sources,
                 references=references,
+                reference_files=reference_files,
                 profile=profile_dict,
                 config=self.config,
                 system_prompt=system_text,
@@ -397,8 +495,21 @@ class ResearchService:
     def start_draft_async(self, run_id: int) -> bool:
         if not self._claim_draft(run_id):
             return False
+        try:
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None and run.status in ("research_ready", "research_accepted"):
+                    RunRepository(session, self.tenant_id).update(
+                        run,
+                        status="drafting",
+                        verdict="accept" if run.status == "research_ready" else run.verdict,
+                        clear_error=True,
+                    )
+        except Exception:
+            self._release_draft(run_id)
+            raise
         thread = threading.Thread(
-            target=self._draft_safe, args=(run_id, True), daemon=True
+            target=_run_bounded, args=(self._draft_sem, self._draft_safe, run_id, True), daemon=True
         )
         thread.start()
         return True
@@ -421,14 +532,62 @@ class ResearchService:
             raise InvalidState(f"Run {run_id} is already drafting")
         return self.get_run(run_id)
 
-    def resume_incomplete(self) -> int:
-        run_ids: list[int] = []
+    def retry_research(self, run_id: int) -> dict:
         with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status != "failed":
+                raise InvalidState(f"Run {run_id} is {run.status}, not failed")
+            if BriefRepository(session, self.tenant_id).get_for_run(run_id) is not None:
+                raise InvalidState(f"Run {run_id} already has research; retry the draft instead")
+            RunRepository(session, self.tenant_id).update(
+                run, status="queued", clear_error=True
+            )
+            EventRepository(session, self.tenant_id).append(
+                "research.retried", entity="run", entity_id=str(run_id)
+            )
+        if not self.start_async(run_id):
+            raise InvalidState(f"Run {run_id} is already researching")
+        return self.get_run(run_id)
+
+    def resume_incomplete(self) -> int:
+        queued_ids: list[int] = []
+        interrupted_ids: list[int] = []
+        draft_ids: list[int] = []
+        with session_scope() as session:
+            run_repo = RunRepository(session, self.tenant_id)
+            queued_ids = [run.id for run in run_repo.list(status="queued", limit=50)]
+            interrupted_ids = [run.id for run in run_repo.list(status="researching", limit=50)]
             for status in ("drafting", "seo_review"):
-                runs = RunRepository(session, self.tenant_id).list(status=status, limit=50)
-                run_ids.extend(run.id for run in runs)
+                draft_ids.extend(run.id for run in run_repo.list(status=status, limit=50))
+            article_repo = ArticleRepository(session, self.tenant_id)
+            for run in run_repo.list(status="research_accepted", limit=50):
+                if (
+                    run.verdict == "accept"
+                    and not run.error
+                    and article_repo.get_for_run(run.id) is None
+                ):
+                    draft_ids.append(run.id)
+            for run_id in interrupted_ids:
+                run = run_repo.get(run_id)
+                if run is not None:
+                    run_repo.update(
+                        run,
+                        status="failed",
+                        error="Research interrupted when the daemon restarted.",
+                    )
+                EventRepository(session, self.tenant_id).append(
+                    "run.failed",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"error": "Research interrupted when the daemon restarted."},
+                )
         started = 0
-        for run_id in run_ids:
+        for run_id in queued_ids:
+            if self.start_async(run_id):
+                started += 1
+        for run_id in draft_ids:
             if self.start_draft_async(run_id):
                 started += 1
         return started
@@ -453,6 +612,7 @@ class ResearchService:
                 self._release_draft(run_id)
 
     def draft(self, run_id: int) -> None:
+        self._refresh_config()
         cap = self.config.defaults.cost_cap_usd
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
@@ -465,7 +625,7 @@ class ResearchService:
                 "seo_review",
             ):
                 raise InvalidState(f"Run {run_id} is {run.status}, not ready to draft")
-            if _total_cost(run.agent_usage) >= cap:
+            if _total_cost(run.agent_usage, exclude=("refiner",)) >= cap:
                 RunRepository(session, self.tenant_id).update(
                     run,
                     status="research_accepted",
@@ -592,7 +752,7 @@ class ResearchService:
                     RunRepository(session, self.tenant_id).update(run, status="drafting")
             if not blocking:
                 break
-            if _total_cost(self._agent_usage(run_id)) >= cap:
+            if _total_cost(self._agent_usage(run_id), exclude=("refiner",)) >= cap:
                 cap_hit = True
                 with session_scope() as session:
                     run = RunRepository(session, self.tenant_id).get(run_id)
@@ -753,16 +913,37 @@ class ResearchService:
     def refine_async(self, run_id: int, reason: str, *, force: bool = False) -> None:
         if not force and not self.config.defaults.auto_refine:
             return
-        thread = threading.Thread(
-            target=self._refine_safe, args=(run_id, reason), daemon=True
-        )
+        with _refine_state_lock:
+            _refine_queued[run_id] = reason
+            if run_id in _refine_active:
+                return
+            _refine_active.add(run_id)
+        thread = threading.Thread(target=self._refine_worker, args=(run_id,), daemon=True)
         thread.start()
 
     def _refine_safe(self, run_id: int, reason: str) -> None:
-        with span("prompt.refine", run_id=run_id, reason=reason):
-            self._refine_locked(run_id, reason)
+        with _refine_state_lock:
+            _refine_queued[run_id] = reason
+            if run_id in _refine_active:
+                return
+            _refine_active.add(run_id)
+        self._refine_worker(run_id)
+
+    def _refine_worker(self, run_id: int) -> None:
+        try:
+            while True:
+                with _refine_state_lock:
+                    reason = _refine_queued.pop(run_id, None)
+                if reason is None:
+                    break
+                with span("prompt.refine", run_id=run_id, reason=reason):
+                    self._refine_locked(run_id, reason)
+        finally:
+            with _refine_state_lock:
+                _refine_active.discard(run_id)
 
     def _refine_locked(self, run_id: int, reason: str) -> None:
+        self._refresh_config()
         try:
             with _refine_lock:
                 with session_scope() as session:
@@ -1032,7 +1213,7 @@ class ResearchService:
             article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
             if article is None:
                 raise NotFound(f"Run {run_id} has no article yet")
-            video = VideoRepository(session, self.tenant_id).latest_for_run(run_id)
+            video = VideoRepository(session, self.tenant_id).latest_ready_for_run(run_id)
             references = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
             article_dict = article_to_dict(article)
             video_dict = video_to_dict(video) if video else None
@@ -1111,9 +1292,30 @@ class ResearchService:
         article = ArticleRepository(session, self.tenant_id).get_for_run(run.id)
         versions = ArticleRepository(session, self.tenant_id).versions(run.id)
         feedback = FeedbackRepository(session, self.tenant_id).for_run(run.id)
-        video = VideoRepository(session, self.tenant_id).latest_for_run(run.id)
-        audio = AudioRepository(session, self.tenant_id).latest_for_run(run.id)
-        publication = PublicationRepository(session, self.tenant_id).latest_for_run(run.id)
+        video_repo = VideoRepository(session, self.tenant_id)
+        video = video_repo.latest_for_run(run.id)
+        video_data = video_to_dict(video) if video else None
+        if video is not None and not (video.final_key or video.preview_key) and video.status in (
+            "failed",
+            "cancelled",
+        ):
+            fallback = video_repo.latest_ready_for_run(run.id)
+            if fallback is not None:
+                video_data = {**video_to_dict(fallback), "error": video.error}
+        audio_repo = AudioRepository(session, self.tenant_id)
+        audio = audio_repo.latest_for_run(run.id)
+        audio_data = audio_to_dict(audio) if audio else None
+        if audio is not None and not audio.audio_key and audio.status == "failed":
+            fallback_audio = audio_repo.latest_ready_for_run(run.id)
+            if fallback_audio is not None:
+                audio_data = {**audio_to_dict(fallback_audio), "error": audio.error}
+        pub_repo = PublicationRepository(session, self.tenant_id)
+        publication = pub_repo.latest_for_run(run.id)
+        publication_data = publication_to_dict(publication) if publication else None
+        if publication is not None and publication.status == "failed":
+            previous = pub_repo.latest_wordpress_for_run(run.id)
+            if previous is not None and previous.url:
+                publication_data["url"] = previous.url
         metric = PerformanceRepository(session, self.tenant_id).latest_for_run(run.id)
         proposals = ProposalRepository(session, self.tenant_id).for_run(run.id)
         return {
@@ -1121,9 +1323,9 @@ class ResearchService:
             "error": clean_error_text(run.error) if run.error else None,
             "brief": brief_to_dict(brief) if brief else None,
             "article": article_to_dict(article) if article else None,
-            "video": video_to_dict(video) if video else None,
-            "audio": audio_to_dict(audio) if audio else None,
-            "publication": publication_to_dict(publication) if publication else None,
+            "video": video_data,
+            "audio": audio_data,
+            "publication": publication_data,
             "metrics": metric_to_dict(metric) if metric else None,
             "proposals": [proposal_to_dict(row) for row in proposals],
             "versions": [

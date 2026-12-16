@@ -319,6 +319,10 @@ class TelegramService:
             "article.ready",
             "video.ready",
             "audio.ready",
+            "run.failed",
+            "draft.failed",
+            "video.failed",
+            "audio.failed",
             "publish.failed",
             "proposals.generated",
         ):
@@ -347,6 +351,9 @@ class TelegramService:
             text = f"Video ready for run #{run_id}."
         elif event_type == "audio.ready":
             text = f"Audio ready for run #{run_id}."
+        elif event_type in ("run.failed", "draft.failed", "video.failed", "audio.failed"):
+            label = event_type.replace(".", " ").title()
+            text = f"{label} for run #{run_id}: {payload.get('error', '')}"
         elif event_type == "publish.failed":
             text = f"Publishing failed for run #{run_id}: {payload.get('error', '')}"
         else:

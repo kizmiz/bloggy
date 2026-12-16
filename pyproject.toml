@@ -20,6 +20,8 @@ dependencies = [
     "mcp>=2.3",
     "logfire[fastapi]>=3.0",
     "pre-commit>=4.7.0",
+    "pypdf>=7.4.0",
+    "markdown-it-py>=4.3.0",
 ]
 
 [project.optional-dependencies]

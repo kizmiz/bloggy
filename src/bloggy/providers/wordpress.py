@@ -210,9 +210,15 @@ class WordPressClient:
             meta["rank_math_focus_keyword"] = focus
         if meta:
             payload["meta"] = meta
-        body = self._request(
-            "POST", f"/wp-json/wp/v2/posts/{post_id}", json=payload
-        ).json()
+        try:
+            response = self._request("POST", f"/wp-json/wp/v2/posts/{post_id}", json=payload)
+        except WordPressError as exc:
+            if "meta" in payload and str(exc).startswith("WordPress 400"):
+                payload.pop("meta", None)
+                response = self._request("POST", f"/wp-json/wp/v2/posts/{post_id}", json=payload)
+            else:
+                raise
+        body = response.json()
         return {
             "id": int(body.get("id", post_id)),
             "link": body.get("link"),

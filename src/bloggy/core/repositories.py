@@ -564,6 +564,18 @@ class VideoRepository:
             )
         )
 
+    def latest_ready_for_run(self, run_id: int) -> Video | None:
+        return self.session.scalar(
+            select(Video)
+            .where(
+                Video.tenant_id == self.tenant_id,
+                Video.run_id == run_id,
+                Video.status == "ready",
+            )
+            .order_by(Video.id.desc())
+            .limit(1)
+        )
+
     def active_for_run(self, run_id: int) -> Video | None:
         return self.session.scalar(
             select(Video)
@@ -890,6 +902,19 @@ class AudioRepository:
         return self.session.scalar(
             select(AudioTrack)
             .where(AudioTrack.tenant_id == self.tenant_id, AudioTrack.run_id == run_id)
+            .order_by(AudioTrack.id.desc())
+            .limit(1)
+        )
+
+    def latest_ready_for_run(self, run_id: int) -> AudioTrack | None:
+        return self.session.scalar(
+            select(AudioTrack)
+            .where(
+                AudioTrack.tenant_id == self.tenant_id,
+                AudioTrack.run_id == run_id,
+                AudioTrack.status == "ready",
+                AudioTrack.audio_key.is_not(None),
+            )
             .order_by(AudioTrack.id.desc())
             .limit(1)
         )

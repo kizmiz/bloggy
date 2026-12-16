@@ -77,6 +77,14 @@ def render_frontmatter(article: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+def markdown_to_html(markdown: str) -> str:
+    """Convert article Markdown to clean HTML for WordPress publishing."""
+    from markdown_it import MarkdownIt
+
+    renderer = MarkdownIt("commonmark", {"html": False}).enable(["table", "strikethrough"])
+    return renderer.render(markdown)
+
+
 def render_article_document(article: dict[str, Any]) -> str:
     """Full export: YAML frontmatter plus Markdown with markers stripped."""
     body = strip_block_markers(strip_storyboard_fence(article.get("markdown") or ""))

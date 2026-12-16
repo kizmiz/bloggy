@@ -111,13 +111,17 @@ class RecordingWordPress:
     def __init__(self) -> None:
         self.created = 0
         self.updated: list[int] = []
+        self.update_kwargs: list[dict] = []
+        self.content: list[str] = []
 
     def publish(self, title, content, status="draft", **kwargs):
         self.created += 1
+        self.content.append(content)
         return {"id": 42, "link": "https://site.example/p42", "status": status}
 
     def update(self, post_id, **kwargs):
         self.updated.append(post_id)
+        self.update_kwargs.append(kwargs)
         return {"id": post_id, "link": "https://site.example/p42", "status": kwargs.get("status")}
 
     def fetch_metrics(self, post_id):
@@ -134,6 +138,11 @@ def test_republish_updates_existing_post_and_metrics_survive_manual_publish(db: 
     service.publish(run["id"], target="wordpress", mode="publish")
     assert wp.created == 1
     assert wp.updated == [42]
+    assert "<h2>" in wp.content[0]
+    assert "## " not in wp.content[0]
+    # Saving a draft after publishing updates the live post without unpublishing it.
+    service.publish(run["id"], target="wordpress", mode="draft")
+    assert wp.update_kwargs[-1]["status"] == "publish"
     service.publish(run["id"], target="manual", mode="manual", url="https://elsewhere/p")
     refreshed = service.refresh_metrics(run["id"])
     assert refreshed["views"] == 5
@@ -173,3 +182,53 @@ def test_wordpress_401_message_is_actionable() -> None:
     with pytest.raises(WordPressError) as excinfo:
         client.publish("t", "c")
     assert "Application Password" in str(excinfo.value)
+
+
+def test_reference_text_extracts_docx_and_txt() -> None:
+    import io
+    import zipfile
+
+    from bloggy.services.research import extract_reference_text
+
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr(
+            "word/document.xml",
+            "<w:document xmlns:w='http://schemas.openxmlformats.org/wordprocessingml/2006/main'>"
+            "<w:body><w:p><w:r><w:t>Hello PDF notes</w:t></w:r></w:p></w:body></w:document>",
+        )
+    text = extract_reference_text("notes.docx", "application/octet-stream", buffer.getvalue())
+    assert text == "Hello PDF notes"
+    assert extract_reference_text("a.txt", "text/plain", b"plain text") == "plain text"
+    assert extract_reference_text("a.png", "image/png", b"\x89PNG") is None
+
+
+def test_retry_research_recovers_failed_run(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    with session_scope() as session:
+        repo = RunRepository(session)
+        row = repo.get(run["id"])
+        repo.update(row, status="failed", error="old failure")
+    retried = service.retry_research(run["id"])
+    assert retried["status"] in ("queued", "researching")
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        detail = service.get_run(run["id"])
+        if detail["status"] == "research_ready":
+            break
+        time.sleep(0.05)
+    assert service.get_run(run["id"])["status"] == "research_ready"
+
+
+def test_resume_incomplete_marks_interrupted_research_failed(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    with session_scope() as session:
+        repo = RunRepository(session)
+        row = repo.get(run["id"])
+        repo.update(row, status="researching")
+    service.resume_incomplete()
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "failed"
+    assert "restarted" in detail["error"]

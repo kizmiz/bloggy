@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import shutil
 import sys
+from pathlib import Path
 from typing import Any
 
 from sqlalchemy import text
@@ -43,6 +44,57 @@ def collect() -> list[dict[str, Any]]:
         checks.append(_check("database", True, f"{engine.dialect.name} reachable"))
     except Exception as exc:  # noqa: BLE001
         checks.append(_check("database", False, str(exc).splitlines()[0]))
+
+    if config.tts_provider:
+        voice_key = get_key(config.tts_provider)
+        checks.append(
+            _check(
+                "voice",
+                voice_key is not None,
+                f"{config.tts_provider} key {'stored' if voice_key else 'missing'}"
+                + (f", voice {config.tts_voice}" if config.tts_voice else ""),
+                warn=True,
+            )
+        )
+    else:
+        checks.append(_check("voice", False, "off (optional; run `bloggy tts setup`)", warn=True))
+
+    wp_mode = config.wordpress_mode or "rest"
+    if wp_mode == "cli":
+        wp_bin = shutil.which("wp") or (
+            config.wp_cli_path if config.wp_cli_path and Path(config.wp_cli_path).exists() else None
+        )
+        checks.append(
+            _check(
+                "wordpress",
+                wp_bin is not None,
+                f"WP-CLI {wp_bin}" if wp_bin else "WP-CLI not found",
+                warn=True,
+            )
+        )
+    elif config.wordpress_url and config.wordpress_username:
+        from bloggy.providers.wordpress import normalize_wordpress_url
+
+        checks.append(
+            _check(
+                "wordpress",
+                get_key("wordpress") is not None,
+                f"REST {normalize_wordpress_url(config.wordpress_url)}"
+                + ("" if get_key("wordpress") else " (application password missing)"),
+                warn=True,
+            )
+        )
+    else:
+        checks.append(_check("wordpress", False, "not connected (optional)", warn=True))
+
+    checks.append(
+        _check(
+            "telegram",
+            get_key("telegram") is not None,
+            "bot token stored" if get_key("telegram") else "off (optional)",
+            warn=True,
+        )
+    )
 
     logfire = get_key("logfire")
     checks.append(

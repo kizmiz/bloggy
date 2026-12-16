@@ -219,15 +219,15 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     audio = live.json("audio", str(draft_id), "--voice", "v1", "--wait")
     assert audio["status"] == "ready"
     assert live.json("audio-script", str(draft_id))["audio"]["script"]
-    train_out = tmp_path / "training.jsonl"
-    live.cli("train", "export", "--format", "jsonl", "--out", str(train_out))
-    assert train_out.read_text().strip()
     live.cli("wordpress", "status")
     published = live.json(
         "publish", str(draft_id), "--target", "manual", "--mode", "manual",
         "--url", "https://example.com/post",
     )
     assert published["status"] == "published"
+    train_out = tmp_path / "training.jsonl"
+    live.cli("train", "export", "--format", "jsonl", "--out", str(train_out))
+    assert train_out.read_text().strip()
     live.cli("metrics", str(draft_id), "--views", "10", "--clicks", "2", "--impressions", "100")
     generated = live.json("proposals", "generate", str(draft_id))
     proposal_id = generated["proposals"][0]["id"]

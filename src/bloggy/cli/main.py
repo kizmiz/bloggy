@@ -610,6 +610,24 @@ def delete(
         typer.echo(f"Run #{run_id} deleted. Its learning data is kept.")
 
 
+@app.command("retry-research")
+def retry_research(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """Retry a failed research run."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("POST", f"/api/v1/runs/{run_id}/research/retry"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Run #{run_id} research retried.")
+
+
 @app.command()
 def accept(
     ctx: typer.Context,

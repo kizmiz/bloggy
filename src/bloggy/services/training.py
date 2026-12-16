@@ -21,12 +21,7 @@ APPROVED_STATUSES = {"article_accepted", "published"}
 def _approved(run, article) -> bool:  # type: ignore[no-untyped-def]
     if article is None:
         return False
-    if article.status == "published" or run.status in APPROVED_STATUSES:
-        return True
-    return run.verdict == "accept" and run.status not in (
-        "article_rejected",
-        "research_rejected",
-    )
+    return article.status == "published" or run.status in APPROVED_STATUSES
 
 
 def _format_record(record: dict[str, Any], fmt: str) -> str:
@@ -72,8 +67,8 @@ def build_dataset(
     if status not in ("approved", "all"):
         raise ValueError("status must be approved or all")
     records: list[dict[str, Any]] = []
-    approved_outputs: list[tuple[int, str, str]] = []
-    rejected_outputs: list[tuple[int, str, str, list[str]]] = []
+    approved_outputs: list[tuple[int, str, str, str]] = []
+    rejected_outputs: list[tuple[int, str, str, list[str], str]] = []
 
     with session_scope() as session:
         runs = RunRepository(session, tenant_id).list(include_deleted=True, limit=500)
@@ -93,7 +88,7 @@ def build_dataset(
             prompt = run.topic
             is_approved = _approved(run, article)
             if is_approved:
-                approved_outputs.append((run.id, prompt, output))
+                approved_outputs.append((run.id, prompt, output, article.category or ""))
                 if status == "approved" or status == "all":
                     records.append(
                         {
@@ -131,12 +126,19 @@ def build_dataset(
                     for row in feedback_repo.for_run(run.id)
                     for reason in (row.reasons or [])
                 ]
-                rejected_outputs.append((run.id, prompt, output, reasons))
+                rejected_outputs.append(
+                    (run.id, prompt, output, reasons, article.category or "")
+                )
 
     # Preference pairs: rejected draft vs an approved article on the same topic/category.
     if approved_outputs:
-        for rejected_id, prompt, rejected, reasons in rejected_outputs:
-            chosen = approved_outputs[-1]
+        for rejected_id, prompt, rejected, reasons, rejected_category in rejected_outputs:
+            same_category = [
+                item
+                for item in approved_outputs
+                if rejected_category and item[3] == rejected_category
+            ]
+            chosen = same_category[-1] if same_category else approved_outputs[-1]
             records.append(
                 {
                     "type": "preference",

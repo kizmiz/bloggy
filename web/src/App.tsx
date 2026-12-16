@@ -162,7 +162,12 @@ type RunDetail = RunSummary & {
   proposals: Proposal[];
   versions: Version[];
   sources: Source[];
-  references: { id: number; filename: string }[];
+  references: {
+    id: number;
+    filename: string;
+    content_type?: string;
+    has_text?: boolean;
+  }[];
   usage: Record<string, number | null>;
   agent_usage: AgentUsage;
   verdict: string | null;
@@ -200,6 +205,7 @@ type Fragment = {
 type EventItem = {
   id: number;
   type: string;
+  entity?: string | null;
   entity_id?: string | null;
   payload: Record<string, unknown>;
 };
@@ -410,7 +416,7 @@ export default function App() {
 
   const loadDetail = useCallback(async (id: number) => {
     const data = await api<RunDetail>(`/api/v1/runs/${id}`);
-    setDetail(data);
+    if (selectedRef.current === id) setDetail(data);
   }, []);
 
   const appendEvents = useCallback((incoming: EventItem[]): boolean => {
@@ -495,7 +501,12 @@ export default function App() {
           const hadGap =
             lastEventIdRef.current > 0 && event.id > lastEventIdRef.current + 1;
           if (appendEvents([event])) {
-            refreshSoon();
+            const current = selectedRef.current;
+            if (current === null || event.entity_id === String(current)) {
+              refreshSoon();
+            } else {
+              loadRuns().catch(() => undefined);
+            }
             if (hadGap) resync().catch(() => undefined);
           }
         } catch {
@@ -538,6 +549,7 @@ export default function App() {
 
   useEffect(() => {
     if (selectedId !== null) {
+      setDetail((previous) => (previous && previous.id === selectedId ? previous : null));
       loadDetail(selectedId).catch((exc) => setError(String(exc)));
     }
   }, [selectedId, loadDetail]);
@@ -628,7 +640,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (selectedId === null) return;
+    if (selectedId === null || live) return;
     const videoActive = ["queued", "rendering", "preview_ready"].includes(
       detail?.video?.status ?? "",
     );
@@ -645,6 +657,7 @@ export default function App() {
     return () => clearInterval(timer);
   }, [
     selectedId,
+    live,
     detail?.status,
     detail?.error,
     detail?.article,
@@ -762,6 +775,21 @@ export default function App() {
       await refreshPrompts();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
+  async function retryResearch() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/research/retry`, { method: "POST" });
+      await loadDetail(selectedId);
+      await loadRuns();
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -1334,6 +1362,25 @@ export default function App() {
                     ))}
                   </div>
                 ) : null}
+                {detail.references.length ? (
+                  <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--muted)]">
+                    {detail.references.map((ref) => (
+                      <span
+                        key={ref.id}
+                        className="rounded-full border border-[var(--rule)] px-2.5 py-0.5"
+                      >
+                        {ref.filename}
+                        {ref.has_text === false
+                          ? ref.content_type?.startsWith("image/")
+                            ? " (image)"
+                            : ref.content_type === "application/pdf"
+                              ? " (pdf)"
+                              : " (not readable)"
+                          : ""}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
 
                 {running ? (
                   <div className="mt-8 border-t border-[var(--rule)] pt-6">
@@ -1376,9 +1423,20 @@ export default function App() {
                 ) : null}
 
                 {detail.status === "failed" ? (
-                  <p className="mt-8 border-l-2 border-[var(--red)] pl-3 text-[var(--red)]">
-                    {detail.error ?? "The run failed."}
-                  </p>
+                  <div className="mt-8 border-l-2 border-[var(--red)] pl-3">
+                    <p className="text-[var(--red)]">
+                      {cleanErrorText(detail.error ?? "The run failed.")}
+                    </p>
+                    {!detail.brief ? (
+                      <button
+                        onClick={retryResearch}
+                        disabled={busy}
+                        className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                      >
+                        Retry research
+                      </button>
+                    ) : null}
+                  </div>
                 ) : null}
 
                 {detail.brief || detail.article ? (
@@ -1445,14 +1503,16 @@ export default function App() {
                           >
                             Save as WordPress draft
                           </button>
-                          {detail.publication?.status === "published" && detail.publication.url ? (
+                          {detail.publication?.url ? (
                             <a
                               href={detail.publication.url}
                               target="_blank"
                               rel="noreferrer"
                               className="text-xs text-[var(--blue)] underline underline-offset-4"
                             >
-                              View published post
+                              {detail.publication?.status === "published"
+                                ? "View published post"
+                                : "Open WordPress draft"}
                             </a>
                           ) : null}
                           {!wpStatus?.connected ? (
@@ -1762,7 +1822,9 @@ export default function App() {
                               rel="noreferrer"
                               className="mt-2 inline-block text-sm text-[var(--blue)] underline underline-offset-4"
                             >
-                              {detail.publication.url}
+                              {detail.publication.status === "published"
+                                ? "View published post"
+                                : "Open WordPress draft"}
                             </a>
                           ) : null}
                           {detail.publication?.error ? (

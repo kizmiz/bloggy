@@ -6,7 +6,7 @@ import json
 import os
 from typing import Any
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, CachePoint
 from pydantic_ai.models.anthropic import AnthropicModel
 
 from bloggy.agents.errors import clean_provider_error
@@ -58,15 +58,20 @@ def run_seo(
         f"[{index}] {source.get('title') or '(untitled)'} — {source.get('url')}"
         for index, source in enumerate(sources, start=1)
     ]
-    prompt = "\n\n".join(
+    stable = "\n\n".join(
         [
             f"Topic: {topic}",
             "Brief:\n" + json.dumps(brief, indent=2),
-            "Article:\n" + article.get("markdown", ""),
             "Sources:\n" + "\n".join(source_lines),
+        ]
+    )
+    volatile = "\n\n".join(
+        [
+            "Article:\n" + article.get("markdown", ""),
             "Review the article now.",
         ]
     )
+    prompt = [stable, CachePoint(), volatile]
     agent = Agent(
         model=AnthropicModel(config.model),
         output_type=SeoReview,

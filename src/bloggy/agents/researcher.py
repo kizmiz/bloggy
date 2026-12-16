@@ -5,7 +5,7 @@ from __future__ import annotations
 import os
 from typing import Any
 
-from pydantic_ai import Agent
+from pydantic_ai import Agent, BinaryContent
 from pydantic_ai.models.anthropic import AnthropicModel
 
 from bloggy.agents.errors import clean_provider_error
@@ -30,6 +30,7 @@ def run_researcher(
     profile: dict[str, Any] | None,
     config: Config,
     system_prompt: str | None = None,
+    reference_files: list[dict[str, Any]] | None = None,
 ) -> tuple[ResearchBrief, dict[str, Any]]:
     if config.provider != "anthropic":
         raise ResearchError(
@@ -43,7 +44,13 @@ def run_researcher(
     os.environ.setdefault("ANTHROPIC_API_KEY", key)
 
     system_prompt = system_prompt or researcher_system_prompt(profile)
-    user_prompt = researcher_user_prompt(topic, sources, references)
+    user_prompt: Any = researcher_user_prompt(topic, sources, references)
+    if reference_files:
+        attachments = [
+            BinaryContent(data=item["data"], media_type=item["media_type"])
+            for item in reference_files
+        ]
+        user_prompt = [user_prompt, *attachments]
     agent = Agent(
         model=AnthropicModel(config.model),
         output_type=ResearchBrief,
