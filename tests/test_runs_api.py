@@ -72,12 +72,14 @@ def test_run_lifecycle_over_api(run_client: TestClient, auth: dict[str, str]) ->
     drafted = wait_for_status(run_client, run_id, "article_ready", auth)
     assert drafted["article"]["title"] == "Cache-safe prompt layouts"
 
-    conflict = run_client.post(
+    late_reject = run_client.post(
         f"/api/v1/runs/{run_id}/research/reject",
         headers=auth,
-        json={"reasons": ["too late"]},
+        json={"reasons": ["brief was thin"]},
     )
-    assert conflict.status_code == 409
+    assert late_reject.status_code == 200
+    assert late_reject.json()["status"] == "research_rejected"
+    assert late_reject.json()["article"] is not None
 
 
 def test_reject_with_reasons_and_source_update(

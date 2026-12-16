@@ -1145,3 +1145,18 @@ def test_reference_text_endpoint_and_html_attachment(app_client, auth, db, tmp_p
     assert file_response.headers["content-type"].startswith("application/octet-stream")
     assert "attachment" in file_response.headers["content-disposition"]
     assert file_response.headers["x-content-type-options"] == "nosniff"
+
+
+def test_reject_research_after_direct_draft_keeps_draft(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        time.sleep(0.05)
+    detail = service.decide_research(run["id"], "reject", reasons=["Brief is thin"])
+    assert detail["status"] == "research_rejected"
+    assert detail["article"] is not None
+    assert detail["verdict_reason"] == "Brief is thin"
+    with pytest.raises(InvalidState):
+        service.decide_research(run["id"], "accept")

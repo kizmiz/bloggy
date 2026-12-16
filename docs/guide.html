@@ -188,6 +188,28 @@ bloggy mcp                               # stdio MCP server for agents</code></p
       </ul>
       <p>If rendering fails, the article stays valid; the video is marked failed with logs and a retry button.</p>
 
+      <h2 class="serif">Cloud migration (AWS)</h2>
+      <p>
+        Move local data to your AWS account with
+        <code>uv pip install 'bloggy[aws]'</code> then
+        <code>bloggy migrate --aws --to postgresql://<user>:<password>@host/db --bucket s3://your-bucket --region us-east-1</code>.
+        Add <code>--dry-run</code> to see row counts, asset sizes and an estimate first. The
+        command stops the daemon, copies the SQLite database into Postgres and assets into S3,
+        verifies row counts and SHA-256 checksums, and only then switches the config (the old
+        config is backed up as <code>~/.bloggy/config.pre-migration.json</code>).
+      </p>
+      <pre><code>bloggy migrate --aws --dry-run
+bloggy migrate --aws --to postgresql://<user>:<password>@host/db --bucket s3://your-bucket --region us-east-1
+bloggy migrate --aws --to ... --bucket ... --resume      # continue after an interruption
+bloggy migrate --aws --to ... --bucket ... --verify-only # re-check counts and checksums
+bloggy migrate --rollback                                # back to local SQLite + disk assets</code></pre>
+      <p>
+        The local copy is kept unless you pass <code>--no-keep-local</code>. AWS credentials use
+        the standard AWS chain; <code>BLOGGY_CLOUD_DATABASE_URL</code> and
+        <code>BLOGGY_AWS_BUCKET</code> can replace <code>--to</code>/<code>--bucket</code>.
+        Only AWS is implemented so far; GCP and Azure are planned.
+      </p>
+
       <h2 class="serif">Tracing (optional)</h2>
       <p>
         Add <code>LOGFIRE_TOKEN</code> to <code>.env</code> or run

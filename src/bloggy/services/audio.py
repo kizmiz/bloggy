@@ -10,7 +10,7 @@ from typing import Any
 from bloggy.agents.narrator import NarratorError, narrator_system_prompt, run_narrator
 from bloggy.agents.schemas import NarrationScript
 from bloggy.agents.usage import USAGE_LOCK, merge_usage
-from bloggy.core.assets import LocalAssetStore
+from bloggy.core.assets import LocalAssetStore, get_asset_store
 from bloggy.core.config import Config, load_config
 from bloggy.core.db import session_scope
 from bloggy.core.jsonutil import jsonable
@@ -64,7 +64,7 @@ class AudioService:
         self.tenant_id = tenant_id
         self.narrator = narrator or run_narrator
         self.provider_factory = provider_factory or get_tts_provider
-        self.assets = assets or LocalAssetStore()
+        self.assets = assets or get_asset_store(self.config)
         self.prompts = PromptStore(tenant_id)
         self._lock = threading.Lock()
 

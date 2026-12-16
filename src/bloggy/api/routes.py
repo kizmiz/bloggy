@@ -24,7 +24,7 @@ from bloggy.api.deps import (
     get_video_service,
     require_auth,
 )
-from bloggy.core.assets import LocalAssetStore
+from bloggy.core.assets import get_asset_store
 from bloggy.core.config import load_config
 from bloggy.core.db import get_engine, session_scope
 from bloggy.core.repositories import (
@@ -264,7 +264,7 @@ async def upload_reference(
         raise HTTPException(status_code=400, detail="That file is empty.")
     name = Path(file.filename or "upload").name or "upload"
     key = f"uploads/{tenant}/{uuid.uuid4().hex}/{name}"
-    path = LocalAssetStore().put(key, data)
+    path = get_asset_store().put(key, data)
     return {
         "path": path,
         "filename": name,

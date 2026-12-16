@@ -139,6 +139,37 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
 - **Hermes**: the portable plugin package lives in `hermes-plugin/`; see
   [hermes.html](hermes.html) for agentic and manual setup.
 
+## Cloud migration (AWS)
+
+Move your local newsroom to your own AWS account: the SQLite database becomes a hosted Postgres
+database (for example RDS) and every asset (videos, audio, uploads, exports, reference files)
+moves to an S3 bucket. Nothing leaves your machine until you run the command.
+
+```bash
+uv pip install 'bloggy[aws]'      # or: uv sync --extra aws
+bloggy migrate --aws --dry-run
+bloggy migrate --aws --to postgresql://<user>:<password>@host:5432/bloggy \
+  --bucket s3://my-bloggy-bucket --region us-east-1
+```
+
+- **Targets**: `--to` (or `BLOGGY_CLOUD_DATABASE_URL`) is a Postgres URL; `--bucket` (or
+  `BLOGGY_AWS_BUCKET`) is `s3://bucket` or `s3://bucket/prefix`. AWS credentials come from the
+  standard AWS chain (`aws configure`, environment, SSO or an IAM role) and are never logged.
+- **What happens**: the daemon is stopped, the Postgres schema is upgraded, tables are copied in
+  batches, assets are uploaded, then row counts and asset SHA-256 checksums are verified. Only if
+  verification passes is the config switched to the cloud backends (the previous config is saved
+  as `~/.bloggy/config.pre-migration.json`).
+- **Resume**: progress is checkpointed in `~/.bloggy/migration.json` (mode 0600). If a copy is
+  interrupted, re-run the same command with `--resume`.
+- **Verify**: `--verify-only` re-runs the row-count and checksum comparison without copying.
+- **Keep local**: the local SQLite file and assets are kept by default. `--no-keep-local`
+  removes them after a verified cutover.
+- **Rollback**: `bloggy migrate --rollback` restores the saved config and stops the daemon so the
+  next CLI command starts it on the local database and disk assets again.
+- **Limits**: only `--aws` is implemented; `--gcp` and `--azure` are planned. Postgres and S3 are
+  the only supported cloud backends so far. After cutover, new assets go to S3 (the asset store
+  is chosen by `asset_bucket` in `~/.bloggy/config.json`).
+
 ## Troubleshooting
 
 - `bloggy doctor` checks keys, database, ffmpeg, LaTeX, render env, daemon and disk.

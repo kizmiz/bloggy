@@ -458,6 +458,7 @@ export default function App() {
     tags: { name: string; count: number }[];
   } | null>(null);
   const [briefScopes, setBriefScopes] = useState({ category: "", tags: "" });
+  const [reviewTab, setReviewTab] = useState<"research" | "draft">("research");
   const [wpStatus, setWpStatus] = useState<WordPressStatus | null>(null);
   const [elevenlabsStatus, setElevenlabsStatus] = useState<ElevenLabsStatus | null>(null);
   const [elevenlabsForm, setElevenlabsForm] = useState({ api_key: "", voice: "" });
@@ -674,6 +675,10 @@ export default function App() {
     setReasons([]);
     setComment("");
   }, [selectedId]);
+
+  useEffect(() => {
+    if (detail?.id) setReviewTab(detail.article ? "draft" : "research");
+  }, [detail?.id, detail?.article?.id]);
 
   const scopeSource = detail?.article ?? detail?.brief;
   const scopeCategory = scopeSource?.category ?? "";
@@ -1262,6 +1267,12 @@ export default function App() {
 
   const reviewable = detail?.status === "research_ready";
   const articleReviewable = detail?.status === "article_ready";
+  const hasBothTabs = Boolean(detail?.brief && detail?.article);
+  const showResearchTab = Boolean(hasBothTabs && reviewTab === "research");
+  const researchRejectable = Boolean(
+    detail?.brief &&
+      ["research_ready", "article_ready", "article_rejected"].includes(detail?.status ?? ""),
+  );
   const running = ["queued", "researching", "drafting", "seo_review"].includes(
     detail?.status ?? "",
   );
@@ -1754,7 +1765,39 @@ export default function App() {
 
                 {detail.brief || detail.article ? (
                   <div className="mt-8 space-y-8">
-                    {detail.article ? (
+                    {hasBothTabs ? (
+                      <div
+                        role="tablist"
+                        aria-label="Research and draft"
+                        className="flex gap-2 border-b border-[var(--rule)] pb-2"
+                      >
+                        <button
+                          role="tab"
+                          aria-selected={reviewTab === "research"}
+                          onClick={() => setReviewTab("research")}
+                          className={`rounded-full px-3.5 py-1 text-sm ${
+                            reviewTab === "research"
+                              ? "bg-[var(--ink)] text-[var(--paper)]"
+                              : "text-[var(--body)] hover:bg-[var(--band)]"
+                          }`}
+                        >
+                          Research
+                        </button>
+                        <button
+                          role="tab"
+                          aria-selected={reviewTab === "draft"}
+                          onClick={() => setReviewTab("draft")}
+                          className={`rounded-full px-3.5 py-1 text-sm ${
+                            reviewTab === "draft"
+                              ? "bg-[var(--ink)] text-[var(--paper)]"
+                              : "text-[var(--body)] hover:bg-[var(--band)]"
+                          }`}
+                        >
+                          Draft
+                        </button>
+                      </div>
+                    ) : null}
+                    {detail.article && !showResearchTab ? (
                       <section>
                         <div className="flex items-baseline justify-between gap-4">
                           <h2 className="text-sm text-[var(--muted)]">Draft</h2>
@@ -1852,7 +1895,7 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {detail.article ? (
+                    {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <div className="flex items-baseline justify-between gap-4">
                           <h2 className="text-sm text-[var(--muted)]">Storyboard and video</h2>
@@ -2003,7 +2046,7 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {detail.article ? (
+                    {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <div className="flex items-baseline justify-between gap-4">
                           <h2 className="text-sm text-[var(--muted)]">Audio narration</h2>
@@ -2087,7 +2130,7 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {detail.article ? (
+                    {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <h2 className="text-sm text-[var(--muted)]">Publish and performance</h2>
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5">
@@ -2296,7 +2339,7 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {detail.brief && !detail.article ? (
+                    {detail.brief && (!detail.article || showResearchTab) ? (
                       <>
                     <section>
                       <h2 className="text-sm text-[var(--muted)]">Category and tags</h2>
@@ -2376,6 +2419,7 @@ export default function App() {
                       </>
                     ) : null}
 
+                    {!detail.article || showResearchTab ? (
                     <section className="border-t border-[var(--rule)] pt-6">
                       <h2 className="text-sm text-[var(--muted)]">Sources</h2>
                       <ul className="mt-3 space-y-4">
@@ -2423,8 +2467,9 @@ export default function App() {
                         ))}
                       </ul>
                     </section>
+                    ) : null}
 
-                    {detail.article ? (
+                    {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <h2 className="text-sm text-[var(--muted)]">Section notes</h2>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
@@ -2497,12 +2542,13 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {reviewable ? (
+                    {reviewable || (showResearchTab && researchRejectable) ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <h2 className="text-sm text-[var(--muted)]">Your call</h2>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
-                          Accept the brief to draft from it, or reject it with a reason so the next
-                          brief is better.
+                          {reviewable
+                            ? "Accept the brief to draft from it, or reject it with a reason so the next brief is better."
+                            : "Reject the research brief with a reason so the next one is better."}
                         </p>
 
                         {detail.brief?.suggested_feedback.length ? (
@@ -2533,13 +2579,15 @@ export default function App() {
                         />
 
                         <div className="mt-3 flex gap-3">
-                          <button
-                            onClick={() => decide("accept")}
-                            disabled={busy}
-                            className="rounded-full bg-[var(--ink)] px-5 py-2 text-sm text-[var(--paper)] disabled:opacity-40"
-                          >
-                            Accept research
-                          </button>
+                          {reviewable ? (
+                            <button
+                              onClick={() => decide("accept")}
+                              disabled={busy}
+                              className="rounded-full bg-[var(--ink)] px-5 py-2 text-sm text-[var(--paper)] disabled:opacity-40"
+                            >
+                              Accept research
+                            </button>
+                          ) : null}
                           <button
                             onClick={() => decide("reject")}
                             disabled={busy}

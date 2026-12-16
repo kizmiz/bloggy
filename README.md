@@ -97,6 +97,23 @@ bloggy digest
 bloggy telegram link | status | unlink
 ```
 
+## Cloud migration (AWS)
+
+```bash
+uv pip install 'bloggy[aws]'            # adds psycopg (Postgres) and boto3 (S3)
+bloggy migrate --aws --dry-run          # plan: row counts, asset sizes, estimate
+bloggy migrate --aws --to postgresql://<user>:<password>@host/db --bucket s3://your-bucket --region us-east-1
+bloggy migrate --aws --to ... --bucket ... --verify-only   # re-check counts + checksums
+bloggy migrate --rollback               # restore the pre-migration local config
+```
+
+Copies the SQLite database into hosted Postgres and every asset into S3, with checkpoints for
+`--resume`, row-count + checksum verification, and cutover only after verification passes. The
+local copy is kept unless you pass `--no-keep-local`. AWS credentials come from the standard AWS
+chain; `BLOGGY_CLOUD_DATABASE_URL` and `BLOGGY_AWS_BUCKET` can replace `--to`/`--bucket`. Only
+`--aws` is implemented so far (`--gcp`/`--azure` are planned). See
+[docs/USER_GUIDE.md](docs/USER_GUIDE.md#cloud-migration-aws) for details.
+
 The same actions are available in the web UI and over MCP (`bloggy mcp`). For a full walkthrough
 of the UI, CLI, video pipeline and troubleshooting, see [docs/USER_GUIDE.md](docs/USER_GUIDE.md),
 or the static docs site in [`docs/`](docs/index.html), published by GitHub Pages from the

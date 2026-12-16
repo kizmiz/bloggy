@@ -76,6 +76,8 @@ class Config(BaseModel):
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     database_url: str | None = None
+    asset_bucket: str | None = None
+    asset_region: str | None = None
     render_python: str | None = None
     tts_provider: str | None = None
     tts_voice: str | None = None

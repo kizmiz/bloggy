@@ -26,6 +26,7 @@ dependencies = [
 
 [project.optional-dependencies]
 postgres = ["psycopg[binary]>=3.2"]
+aws = ["psycopg[binary]>=3.2", "boto3>=1.35"]
 render = ["manim>=0.19"]
 dev = [
     "pytest>=8",

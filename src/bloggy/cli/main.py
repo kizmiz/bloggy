@@ -161,6 +161,125 @@ def serve(
 
 
 @app.command()
+def migrate(
+    ctx: typer.Context,
+    aws: bool = typer.Option(False, "--aws", help="Migrate to AWS (Postgres + S3)."),
+    gcp: bool = typer.Option(False, "--gcp", help="Not supported yet."),
+    azure: bool = typer.Option(False, "--azure", help="Not supported yet."),
+    to: str | None = typer.Option(None, "--to", help="Target Postgres URL."),
+    bucket: str | None = typer.Option(None, "--bucket", help="Target S3 bucket (s3://name)."),
+    region: str | None = typer.Option(None, "--region", help="AWS region for the bucket."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Plan only; copy nothing."),
+    resume: bool = typer.Option(False, "--resume", help="Continue an interrupted migration."),
+    verify_only: bool = typer.Option(False, "--verify-only", help="Re-run verification only."),
+    keep_local: bool = typer.Option(
+        True, "--keep-local/--no-keep-local", help="Keep the local copy after cutover."
+    ),
+    rollback: bool = typer.Option(False, "--rollback", help="Restore the pre-migration config."),
+) -> None:
+    """Move local Bloggy data to AWS (RDS Postgres + S3) with verification and rollback."""
+    import os
+
+    from bloggy.core import migration
+    from bloggy.core.config import load_config
+
+    if rollback:
+        data = _guard(migration.rollback_migration)
+        if _json(ctx):
+            typer.echo(json.dumps(data, indent=2))
+        else:
+            typer.echo("Rolled back to local storage. The daemon will restart on next command.")
+        return
+    if gcp or azure:
+        typer.echo("Only --aws is supported right now (--gcp/--azure are planned).", err=True)
+        raise typer.Exit(code=2)
+    if not aws:
+        typer.echo(
+            "Choose a cloud: bloggy migrate --aws --to postgresql://... --bucket s3://...",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
+    config = load_config()
+    target = (
+        to
+        or os.environ.get("BLOGGY_CLOUD_DATABASE_URL")
+        or (config.database_url if str(config.database_url or "").startswith("postgres") else None)
+    )
+    bucket_value = bucket or os.environ.get("BLOGGY_AWS_BUCKET") or config.asset_bucket
+    region_value = region or config.asset_region
+    if dry_run:
+        plan = _guard(migration.plan_migration)
+        if _json(ctx):
+            typer.echo(json.dumps(plan, indent=2))
+        else:
+            typer.echo(
+                f"Plan: {plan['rows']} rows across {len(plan['tables'])} tables, "
+                f"{plan['assets']} assets ({plan['asset_bytes']} bytes), "
+                f"estimated ~{plan['estimated_seconds']}s"
+            )
+            for name, count in plan["tables"].items():
+                typer.echo(f"  {name}: {count}")
+        return
+    if not target:
+        typer.echo(
+            "Pass --to postgresql://<user>:<password>@host/db (or set BLOGGY_CLOUD_DATABASE_URL).",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if not bucket_value:
+        typer.echo("Pass --bucket s3://your-bucket (or set BLOGGY_AWS_BUCKET).", err=True)
+        raise typer.Exit(code=2)
+    if verify_only:
+        report = _guard(
+            lambda: migration.verify_migration(target, bucket_value, region=region_value)
+        )
+        if _json(ctx):
+            typer.echo(json.dumps(report, indent=2))
+        else:
+            typer.echo("Verification passed." if report["ok"] else "Verification failed.")
+            for name, counts in report["tables"].items():
+                typer.echo(f"  {name}: local {counts['source']} / cloud {counts['target']}")
+            assets = report["assets"]
+            typer.echo(
+                f"  assets: {assets['checked']}/{assets['expected']} checked"
+                + (f", missing {len(assets['missing'])}" if assets["missing"] else "")
+                + (f", mismatched {len(assets['mismatched'])}" if assets["mismatched"] else "")
+            )
+        raise typer.Exit(code=0 if report["ok"] else 1)
+
+    def run() -> dict[str, Any]:
+        typer.echo("Stopping the daemon and copying data to AWS…", err=True)
+        return migration.run_migration(
+            target,
+            bucket_value,
+            region=region_value,
+            resume=resume,
+            keep_local=keep_local,
+        )
+
+    result = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(result, indent=2))
+    else:
+        verification = result["verification"]
+        if not verification["ok"]:
+            typer.echo("Migration copied data but verification failed; config not changed.")
+            typer.echo(
+                "Run `bloggy migrate --aws --verify-only ...` after fixing the issue, or --resume."
+            )
+        else:
+            typer.echo("Migration verified and cut over to AWS.")
+            if result["cutover"] and not result["kept_local"]:
+                typer.echo("Local database and assets were removed (--no-keep-local).")
+            else:
+                typer.echo("Local copy kept. Use `bloggy migrate --rollback` to return to it.")
+        for name, counts in verification["tables"].items():
+            typer.echo(f"  {name}: local {counts['source']} / cloud {counts['target']}")
+    raise typer.Exit(code=0 if result["verification"]["ok"] else 1)
+
+
+@app.command()
 def doctor(ctx: typer.Context) -> None:
     """Check keys, database, dependencies and the daemon."""
     render_doctor(doctor_checks(), _json(ctx))

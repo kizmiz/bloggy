@@ -9,7 +9,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from bloggy.core.assets import LocalAssetStore
+from bloggy.core.assets import LocalAssetStore, get_asset_store
 from bloggy.core.config import Config, load_config
 from bloggy.core.db import session_scope
 from bloggy.core.models import DEFAULT_TENANT
@@ -51,7 +51,7 @@ class VideoService:
         self.config = config or load_config()
         self.tenant_id = tenant_id
         self.renderer = renderer or ManimRenderer()
-        self.assets = assets or LocalAssetStore()
+        self.assets = assets or get_asset_store(self.config)
         self._cancel_events: dict[int, threading.Event] = {}
         self._lock = threading.Lock()
         self._render_sem = threading.BoundedSemaphore(1)

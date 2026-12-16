@@ -32,7 +32,7 @@ from bloggy.agents.schemas import (
 from bloggy.agents.schemas import ResearchBrief as BriefOutput
 from bloggy.agents.seo import SEO_CORE, SeoError, run_seo
 from bloggy.agents.usage import USAGE_LOCK, merge_usage
-from bloggy.core.assets import LocalAssetStore
+from bloggy.core.assets import LocalAssetStore, get_asset_store
 from bloggy.core.config import Config, load_config
 from bloggy.core.db import session_scope
 from bloggy.core.jsonutil import jsonable
@@ -262,7 +262,7 @@ class ResearchService:
         self.drafter = drafter or run_drafter
         self.seo = seo or run_seo
         self.refiner = refiner or run_refiner
-        self.assets = assets or LocalAssetStore()
+        self.assets = assets or get_asset_store(self.config)
         self.prompts = prompts or PromptStore(tenant_id)
         self.prompts.ensure_initial()
         cores = max(1, (os.cpu_count() or 2) // 2)
@@ -1438,8 +1438,15 @@ class ResearchService:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
-            if run.status != "research_ready":
-                raise InvalidState(f"Run {run_id} is {run.status}, not research_ready")
+            allowed = (
+                ("research_ready",)
+                if verdict == "accept"
+                else ("research_ready", "article_ready", "article_rejected")
+            )
+            if run.status not in allowed:
+                raise InvalidState(
+                    f"Run {run_id} is {run.status}, cannot {verdict} research now"
+                )
             status = "research_accepted" if verdict == "accept" else "research_rejected"
             RunRepository(session, self.tenant_id).update(
                 run,
