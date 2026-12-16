@@ -114,7 +114,20 @@ def create_app() -> FastAPI:
     init_engine(database_url)
     ensure_token()
 
-    app = FastAPI(title="Bloggy", version=API_VERSION)
+    # FastAPI >= 0.168 emits OpenTelemetry request spans natively once a global tracer
+    # provider exists (Logfire sets one). Only agent runs should be traced, so turn the
+    # native HTTP/operation spans, metrics and logs off.
+    app = FastAPI(
+        title="Bloggy",
+        version=API_VERSION,
+        telemetry={
+            "tracing": False,
+            "metrics": False,
+            "logs": False,
+            "operation_spans": False,
+            "auto_configure": False,
+        },
+    )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
     setup_telemetry()
     service = ResearchService(config=config)

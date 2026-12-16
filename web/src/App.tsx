@@ -544,6 +544,7 @@ export default function App() {
 
   useEffect(() => {
     setVersionIndex(null);
+    setError(null);
   }, [selectedId]);
 
   useEffect(() => {
@@ -572,6 +573,14 @@ export default function App() {
         .then(setDigest)
         .catch((exc) => setError(String(exc)));
     }
+    if (tab === "connectors") {
+      api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
+        .then((data) => {
+          setElevenlabsStatus(data.elevenlabs);
+          setWpStatus(data.wordpress);
+        })
+        .catch((exc) => setError(String(exc)));
+    }
   }, [tab]);
 
   useEffect(() => {
@@ -594,6 +603,10 @@ export default function App() {
         })
         .catch((exc) => setError(String(exc)));
     }
+  }, [tab]);
+
+  useEffect(() => {
+    setError(null);
   }, [tab]);
 
   useEffect(() => {
@@ -622,19 +635,23 @@ export default function App() {
     const audioActive = ["queued", "synthesizing", "scripting"].includes(
       detail?.audio?.status ?? "",
     );
-    if (
-      !["queued", "researching", "research_accepted", "drafting"].includes(
-        detail?.status ?? "",
-      ) &&
-      !videoActive &&
-      !audioActive
-    )
-      return;
+    const runActive =
+      ["queued", "researching", "drafting", "seo_review"].includes(detail?.status ?? "") ||
+      (detail?.status === "research_accepted" && !detail?.article && !detail?.error);
+    if (!runActive && !videoActive && !audioActive) return;
     const timer = setInterval(() => {
       loadDetail(selectedId).catch(() => undefined);
     }, 1200);
     return () => clearInterval(timer);
-  }, [selectedId, detail?.status, detail?.video?.status, detail?.audio?.status, loadDetail]);
+  }, [
+    selectedId,
+    detail?.status,
+    detail?.error,
+    detail?.article,
+    detail?.video?.status,
+    detail?.audio?.status,
+    loadDetail,
+  ]);
 
   async function startRun(topic: string, files: File[], directDraft: boolean): Promise<boolean> {
     if (!topic.trim()) return false;
@@ -871,7 +888,7 @@ export default function App() {
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/v1/runs/${selectedId}/publish`, {
+      const result = await api<Publication>(`/api/v1/runs/${selectedId}/publish`, {
         method: "POST",
         body: JSON.stringify({
           target,
@@ -879,6 +896,9 @@ export default function App() {
           url: target === "manual" ? publishUrl : null,
         }),
       });
+      if (result?.status === "failed") {
+        setError(result.error || "Publishing to WordPress failed.");
+      }
       await loadDetail(selectedId);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -1110,9 +1130,16 @@ export default function App() {
 
       {error ? (
         <div className="mx-auto w-full max-w-6xl px-6 pt-4">
-          <p className="rounded-xl bg-[#f6e7e5] px-4 py-2.5 text-sm leading-6 text-[var(--red)]">
-            {cleanErrorText(error)}
-          </p>
+          <div className="flex items-start justify-between gap-3 rounded-xl bg-[#f6e7e5] px-4 py-2.5 text-sm leading-6 text-[var(--red)]">
+            <p>{cleanErrorText(error)}</p>
+            <button
+              onClick={() => setError(null)}
+              aria-label="Dismiss error"
+              className="shrink-0 text-xs underline underline-offset-4"
+            >
+              Dismiss
+            </button>
+          </div>
         </div>
       ) : null}
 
@@ -1313,7 +1340,9 @@ export default function App() {
                     <p className="text-[17px] text-[var(--body)]">
                       {detail.status === "drafting"
                         ? "Drafting the article…"
-                        : "Researching the web and drafting a brief…"}
+                        : detail.status === "seo_review"
+                          ? "Checking SEO and AEO…"
+                          : "Researching the web and drafting a brief…"}
                     </p>
                     <p className="mt-2 text-sm text-[var(--muted)]">
                       This page updates by itself. You can also run{" "}

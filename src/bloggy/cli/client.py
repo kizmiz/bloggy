@@ -26,6 +26,24 @@ class DaemonUnavailable(RuntimeError):
     pass
 
 
+class ApiError(RuntimeError):
+    pass
+
+
+def _raise_for_status(response: httpx.Response) -> None:
+    if response.status_code == 401:
+        raise DaemonUnavailable("The daemon rejected this token. Try `bloggy doctor`.")
+    if response.status_code >= 400:
+        detail = response.text[:300]
+        try:
+            body = response.json()
+            if isinstance(body, dict) and body.get("detail"):
+                detail = str(body["detail"])
+        except ValueError:
+            pass
+        raise ApiError(detail)
+
+
 def base_url() -> str:
     runtime = read_runtime()
     host = runtime.host if runtime else None
@@ -99,9 +117,7 @@ def request(
     except httpx.HTTPError as exc:
         raise DaemonUnavailable(f"Cannot reach the Bloggy daemon: {exc}") from exc
 
-    if response.status_code == 401:
-        raise DaemonUnavailable("The daemon rejected this token. Try `bloggy doctor`.")
-    response.raise_for_status()
+    _raise_for_status(response)
     return response.json()
 
 
@@ -117,9 +133,7 @@ def request_text(method: str, path: str, *, timeout: float = 30.0) -> str:
     except httpx.HTTPError as exc:
         raise DaemonUnavailable(f"Cannot reach the Bloggy daemon: {exc}") from exc
 
-    if response.status_code == 401:
-        raise DaemonUnavailable("The daemon rejected this token. Try `bloggy doctor`.")
-    response.raise_for_status()
+    _raise_for_status(response)
     return response.text
 
 
@@ -135,9 +149,7 @@ def request_bytes(method: str, path: str, *, timeout: float = 120.0) -> bytes:
     except httpx.HTTPError as exc:
         raise DaemonUnavailable(f"Cannot reach the Bloggy daemon: {exc}") from exc
 
-    if response.status_code == 401:
-        raise DaemonUnavailable("The daemon rejected this token. Try `bloggy doctor`.")
-    response.raise_for_status()
+    _raise_for_status(response)
     return response.content
 
 

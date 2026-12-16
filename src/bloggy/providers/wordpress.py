@@ -11,6 +11,43 @@ class WordPressError(RuntimeError):
     pass
 
 
+def _wordpress_error_message(response: httpx.Response) -> str:
+    code = ""
+    message = response.text[:300]
+    try:
+        body = response.json()
+        if isinstance(body, dict):
+            code = str(body.get("code") or "")
+            message = str(body.get("message") or message)
+    except ValueError:
+        pass
+    status = response.status_code
+    if status in (401, 403) or code in (
+        "rest_cannot_create",
+        "rest_not_logged_in",
+        "incorrect_password",
+        "invalid_username",
+    ):
+        return (
+            f"WordPress {status}: {message} WordPress did not accept the sign-in. Use an "
+            "Application Password (wp-admin → Users → Profile → Application Passwords), not "
+            "your account password, with the WordPress username shown on that profile page, "
+            "for a user who can publish posts (Author, Editor or Administrator). Reconnect in "
+            "Connectors."
+        )
+    return f"WordPress {status}: {message}"
+
+
+def normalize_wordpress_url(url: str) -> str:
+    """Ensure a WordPress site URL has a scheme and no trailing slash."""
+    cleaned = (url or "").strip().rstrip("/")
+    if not cleaned:
+        return ""
+    if not cleaned.startswith(("http://", "https://")):
+        cleaned = f"https://{cleaned}"
+    return cleaned
+
+
 class WordPressClient:
     def __init__(
         self,
@@ -21,7 +58,9 @@ class WordPressClient:
         timeout: float = 60.0,
         client: httpx.Client | None = None,
     ) -> None:
-        self.base_url = base_url.rstrip("/")
+        self.base_url = normalize_wordpress_url(base_url)
+        if not self.base_url:
+            raise WordPressError("WordPress site URL is empty.")
         self.auth = httpx.BasicAuth(username, app_password)
         self.timeout = timeout
         self._client = client
@@ -35,9 +74,7 @@ class WordPressClient:
                 method, url, auth=self.auth, timeout=self.timeout, **kwargs
             )
         if response.status_code >= 400:
-            raise WordPressError(
-                f"WordPress {response.status_code}: {response.text[:300]}"
-            )
+            raise WordPressError(_wordpress_error_message(response))
         return response
 
     def me(self) -> dict[str, Any]:
@@ -110,19 +147,23 @@ class WordPressClient:
         category: str | None = None,
         seo: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        response = self._request(
-            "POST",
-            "/wp-json/wp/v2/posts",
-            json=self._post_payload(
-                title,
-                content,
-                status,
-                excerpt=excerpt,
-                tags=tags,
-                category=category,
-                seo=seo,
-            ),
+        payload = self._post_payload(
+            title,
+            content,
+            status,
+            excerpt=excerpt,
+            tags=tags,
+            category=category,
+            seo=seo,
         )
+        try:
+            response = self._request("POST", "/wp-json/wp/v2/posts", json=payload)
+        except WordPressError as exc:
+            if "meta" in payload and str(exc).startswith("WordPress 400"):
+                payload.pop("meta", None)
+                response = self._request("POST", "/wp-json/wp/v2/posts", json=payload)
+            else:
+                raise
         body = response.json()
         return {
             "id": int(body.get("id", 0)),

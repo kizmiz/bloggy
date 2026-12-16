@@ -328,6 +328,25 @@ def test_manual_publish_and_dismiss_proposal(db: str) -> None:
     assert dismissed["status"] == "dismissed"
 
 
+def test_wordpress_url_is_normalized_without_protocol() -> None:
+    from bloggy.providers.wordpress import normalize_wordpress_url
+
+    assert normalize_wordpress_url("mlexplained.blog") == "https://mlexplained.blog"
+    assert normalize_wordpress_url("http://site.example/") == "http://site.example"
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        return httpx.Response(
+            200, json={"id": 1, "link": "https://mlexplained.blog/1", "status": "draft"}
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    wp = WordPressClient("mlexplained.blog", "user", "pass", client=client)
+    wp.publish("Title", "Body")
+    assert seen[0].startswith("https://mlexplained.blog/wp-json/wp/v2/posts")
+
+
 def test_wordpress_client_publish_with_seo_tags_and_stats() -> None:
     captured: dict = {}
 

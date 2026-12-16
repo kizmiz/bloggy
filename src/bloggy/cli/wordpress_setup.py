@@ -10,6 +10,7 @@ import typer
 
 from bloggy.core.config import Config
 from bloggy.core.secrets import store_key
+from bloggy.providers.wordpress import normalize_wordpress_url
 
 WP_CLI_INSTALL = (
     "Install WP-CLI with `brew install wp-cli` (macOS) or follow https://wp-cli.org/#installing"
@@ -138,6 +139,7 @@ def setup_wordpress(
         if interactive:
             if url is None:
                 url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
+            url = normalize_wordpress_url(url)
             if username is None:
                 username = typer.prompt(
                     "WordPress username", default=config.wordpress_username or ""
@@ -151,7 +153,7 @@ def setup_wordpress(
             store_key("wordpress", app_password)
         return {
             "mode": "rest",
-            "url": url,
+            "url": normalize_wordpress_url(url or ""),
             "username": username,
             "app_password": app_password,
             "path": None,
@@ -200,6 +202,7 @@ def setup_wordpress(
             ssh = entered_ssh or ssh
             detected_url = wp_cli_site_url(wp_bin, path, ssh)
         if detected_url:
+            detected_url = normalize_wordpress_url(detected_url)
             typer.echo(f"WordPress CLI connected: {detected_url}")
             connected = True
 
@@ -225,6 +228,7 @@ def setup_wordpress(
         return {"mode": None}
     if url is None:
         url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
+    url = normalize_wordpress_url(url)
     if username is None:
         username = typer.prompt("WordPress username", default=config.wordpress_username or "")
     if app_password is None:

@@ -900,7 +900,7 @@ class AudioRepository:
             .where(
                 AudioTrack.tenant_id == self.tenant_id,
                 AudioTrack.run_id == run_id,
-                AudioTrack.status.in_(("queued", "synthesizing")),
+                AudioTrack.status.in_(("queued", "synthesizing", "scripting")),
             )
             .order_by(AudioTrack.id.desc())
             .limit(1)
@@ -911,7 +911,7 @@ class AudioRepository:
             self.session.scalars(
                 select(AudioTrack).where(
                     AudioTrack.tenant_id == self.tenant_id,
-                    AudioTrack.status.in_(("queued", "synthesizing")),
+                    AudioTrack.status.in_(("queued", "synthesizing", "scripting")),
                 )
             )
         )
@@ -968,6 +968,19 @@ class PublicationRepository:
         return self.session.scalar(
             select(Publication)
             .where(Publication.tenant_id == self.tenant_id, Publication.run_id == run_id)
+            .order_by(Publication.id.desc())
+            .limit(1)
+        )
+
+    def latest_wordpress_for_run(self, run_id: int) -> Publication | None:
+        return self.session.scalar(
+            select(Publication)
+            .where(
+                Publication.tenant_id == self.tenant_id,
+                Publication.run_id == run_id,
+                Publication.target == "wordpress",
+                Publication.wp_post_id.is_not(None),
+            )
             .order_by(Publication.id.desc())
             .limit(1)
         )

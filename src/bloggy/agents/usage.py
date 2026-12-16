@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from bloggy.core.jsonutil import jsonable
+
+# Serializes read-modify-write updates of a run's usage JSON across worker threads.
+USAGE_LOCK = threading.RLock()
 
 
 def usage_to_dict(usage: Any) -> dict[str, Any]:

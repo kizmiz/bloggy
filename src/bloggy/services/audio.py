@@ -9,7 +9,7 @@ from typing import Any
 
 from bloggy.agents.narrator import NarratorError, narrator_system_prompt, run_narrator
 from bloggy.agents.schemas import NarrationScript
-from bloggy.agents.usage import merge_usage
+from bloggy.agents.usage import USAGE_LOCK, merge_usage
 from bloggy.core.assets import LocalAssetStore
 from bloggy.core.config import Config, load_config
 from bloggy.core.db import session_scope
@@ -106,8 +106,8 @@ class AudioService:
             audio = repo.create(
                 run_id,
                 article.id,
-                provider=provider or self.config.tts_provider or "elevenlabs",
-                voice=voice or self.config.tts_voice or "",
+                provider=provider or load_config().tts_provider or "elevenlabs",
+                voice=voice or load_config().tts_voice or "",
             )
             repo.update(audio, status="scripting")
             job = JobRepository(session, self.tenant_id).create(
@@ -144,8 +144,8 @@ class AudioService:
                 audio = repo.create(
                     run_id,
                     article.id,
-                    provider=self.config.tts_provider or "elevenlabs",
-                    voice=self.config.tts_voice or "",
+                    provider=load_config().tts_provider or "elevenlabs",
+                    voice=load_config().tts_voice or "",
                     script=script,
                 )
             if audio.status in ("queued", "synthesizing", "scripting"):
@@ -190,13 +190,13 @@ class AudioService:
             resolved_provider = (
                 provider
                 or (latest.provider if latest else None)
-                or self.config.tts_provider
+                or load_config().tts_provider
                 or "elevenlabs"
             )
             resolved_voice = (
                 voice
                 or (latest.voice if latest else None)
-                or self.config.tts_voice
+                or load_config().tts_voice
                 or ""
             )
             if not resolved_voice:
@@ -401,6 +401,15 @@ class AudioService:
             result = provider.synthesize(script_text, voice, fmt)
             key = f"audio/{run_id}/{audio_id}/narration.{fmt}"
             self.assets.put(key, result.audio)
+            self._record_agent(
+                run_id,
+                "audio",
+                {
+                    "cost_usd": float(result.cost_usd),
+                    "total_tokens": 0,
+                    "chars": result.chars or len(script_text),
+                },
+            )
             duration = result.duration_s
             if duration is None:
                 with self.assets.open(key) as handle:
@@ -425,18 +434,6 @@ class AudioService:
                         cost_usd=float(result.cost_usd),
                         error=None,
                     )
-                run = RunRepository(session, self.tenant_id).get(run_id)
-                if run is not None:
-                    usage = dict(run.agent_usage or {})
-                    usage["audio"] = {
-                        "cost_usd": float(result.cost_usd),
-                        "total_tokens": 0,
-                        "chars": chars,
-                        "provider": provider_name,
-                    }
-                    RunRepository(session, self.tenant_id).update(
-                        run, agent_usage=jsonable(usage)
-                    )
                 job = JobRepository(session, self.tenant_id).get(job_id)
                 if job is not None:
                     JobRepository(session, self.tenant_id).update(
@@ -456,14 +453,16 @@ class AudioService:
             self._fail(audio_id, job_id, str(exc))
 
     def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:
-        with session_scope() as session:
+        with USAGE_LOCK, session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 return
             agent_usage = dict(run.agent_usage or {})
             agent_usage[agent] = jsonable(merge_usage(agent_usage.get(agent), usage))
             RunRepository(session, self.tenant_id).update(
-                run, agent_usage=jsonable(agent_usage)
+                run,
+                agent_usage=jsonable(agent_usage),
+                usage=jsonable(merge_usage(*agent_usage.values())),
             )
 
     def _fail(self, audio_id: int, job_id: int, error: str) -> None:

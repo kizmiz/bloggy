@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import threading
+import time
+
+import pytest
+from fakes import (
+    FakeSearch,
+    fake_drafter_factory,
+    fake_refiner_factory,
+    fake_researcher_factory,
+    fake_seo_factory,
+)
+
+from bloggy.core.config import Config, Defaults
+from bloggy.core.db import session_scope
+from bloggy.core.repositories import ArticleRepository, AudioRepository, RunRepository
+from bloggy.providers.wordpress import WordPressError
+from bloggy.services.performance import PerformanceService
+from bloggy.services.research import InvalidState, ResearchService
+
+
+def _config() -> Config:
+    return Config(provider="anthropic", model="test-model", defaults=Defaults(auto_refine=False))
+
+
+def _service(**overrides) -> ResearchService:
+    kwargs = {
+        "config": _config(),
+        "search_factory": lambda config: FakeSearch(),
+        "researcher": fake_researcher_factory(),
+        "drafter": fake_drafter_factory(),
+        "seo": fake_seo_factory(),
+        "refiner": fake_refiner_factory(),
+    }
+    kwargs.update(overrides)
+    return ResearchService(**kwargs)
+
+
+def test_create_run_with_missing_reference_leaves_no_orphan(db: str) -> None:
+    service = _service()
+    with pytest.raises(ValueError):
+        service.create_run("topic", ["/definitely/missing.txt"])
+    assert service.list_runs() == []
+
+
+def test_unexpected_research_error_marks_run_failed(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+
+    def broken_assemble(*args, **kwargs):
+        raise RuntimeError("prompt store exploded")
+
+    service.prompts.assemble = broken_assemble  # type: ignore[method-assign]
+    service._execute_safe(run["id"])
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "failed"
+    assert "prompt store exploded" in detail["error"]
+
+
+def test_unexpected_draft_error_returns_run_to_accepted(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    with session_scope() as session:
+        repo = RunRepository(session)
+        row = repo.get(run["id"])
+        repo.update(row, status="research_accepted")
+    def explode(markdown):
+        raise RuntimeError("marker failure")
+
+    import bloggy.services.research as research_module
+
+    real = research_module.add_block_markers
+    research_module.add_block_markers = explode
+    try:
+        service._draft_safe(run["id"])
+    finally:
+        research_module.add_block_markers = real
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "research_accepted"
+    assert "marker failure" in detail["error"]
+
+
+def test_concurrent_drafts_are_deduplicated(db: str) -> None:
+    calls: list[int] = []
+    gate = threading.Event()
+    base = fake_drafter_factory()
+
+    def slow_drafter(**kwargs):
+        calls.append(1)
+        gate.wait(timeout=2)
+        return base(**kwargs)
+
+    service = _service(drafter=slow_drafter)
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    assert service.start_draft_async(run["id"]) is True
+    time.sleep(0.1)
+    with pytest.raises(InvalidState):
+        service.retry_draft(run["id"])
+    gate.set()
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        time.sleep(0.05)
+    assert service.get_run(run["id"])["status"] == "article_ready"
+    assert len(calls) == 1
+
+
+class RecordingWordPress:
+    def __init__(self) -> None:
+        self.created = 0
+        self.updated: list[int] = []
+
+    def publish(self, title, content, status="draft", **kwargs):
+        self.created += 1
+        return {"id": 42, "link": "https://site.example/p42", "status": status}
+
+    def update(self, post_id, **kwargs):
+        self.updated.append(post_id)
+        return {"id": post_id, "link": "https://site.example/p42", "status": kwargs.get("status")}
+
+    def fetch_metrics(self, post_id):
+        return {"views": 5, "clicks": 1, "impressions": 10}
+
+
+def test_republish_updates_existing_post_and_metrics_survive_manual_publish(db: str) -> None:
+    research = _service()
+    run = research.create_run("topic", direct_draft=True)
+    research.execute(run["id"])
+    wp = RecordingWordPress()
+    service = PerformanceService(config=_config(), wordpress_factory=lambda cfg: wp)
+    service.publish(run["id"], target="wordpress", mode="draft")
+    service.publish(run["id"], target="wordpress", mode="publish")
+    assert wp.created == 1
+    assert wp.updated == [42]
+    service.publish(run["id"], target="manual", mode="manual", url="https://elsewhere/p")
+    refreshed = service.refresh_metrics(run["id"])
+    assert refreshed["views"] == 5
+
+
+def test_audio_scripting_counts_as_active(db: str) -> None:
+    research = _service()
+    run = research.create_run("topic", direct_draft=True)
+    research.execute(run["id"])
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run["id"])
+        repo = AudioRepository(session)
+        audio = repo.create(run["id"], article.id, provider="elevenlabs", voice="v")
+        repo.update(audio, status="scripting")
+        assert repo.active_for_run(run["id"]) is not None
+        assert any(row.id == audio.id for row in repo.incomplete())
+
+
+def test_wordpress_401_message_is_actionable() -> None:
+    import httpx
+
+    from bloggy.providers.wordpress import WordPressClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401,
+            json={
+                "code": "rest_cannot_create",
+                "message": "Sorry, you are not allowed to create posts as this user.",
+            },
+        )
+
+    transport = httpx.MockTransport(handler)
+    client = WordPressClient(
+        "mlexplained.blog", "user", "pass", client=httpx.Client(transport=transport)
+    )
+    with pytest.raises(WordPressError) as excinfo:
+        client.publish("t", "c")
+    assert "Application Password" in str(excinfo.value)

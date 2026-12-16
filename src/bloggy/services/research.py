@@ -15,6 +15,8 @@ from typing import Any
 
 from bloggy.agents.drafter import DraftError, drafter_system_prompt, run_drafter
 from bloggy.agents.errors import clean_error_text
+from bloggy.agents.managing_editor import ManagingEditorError
+from bloggy.agents.narrator import NarratorError
 from bloggy.agents.refiner import RefinerError, run_refiner
 from bloggy.agents.researcher import ResearchError, run_researcher
 from bloggy.agents.schemas import (
@@ -23,8 +25,8 @@ from bloggy.agents.schemas import (
     SeoReview,
 )
 from bloggy.agents.schemas import ResearchBrief as BriefOutput
-from bloggy.agents.seo import SeoError, run_seo
-from bloggy.agents.usage import merge_usage
+from bloggy.agents.seo import SEO_CORE, SeoError, run_seo
+from bloggy.agents.usage import USAGE_LOCK, merge_usage
 from bloggy.core.assets import LocalAssetStore
 from bloggy.core.config import Config, load_config
 from bloggy.core.db import session_scope
@@ -61,6 +63,8 @@ from bloggy.core.repositories import (
 )
 from bloggy.core.telemetry import span
 from bloggy.providers.search import SearchError, get_search_provider
+from bloggy.providers.tts import TTSError
+from bloggy.providers.wordpress import WordPressError
 from bloggy.services.export import embed_storyboard, render_article_document
 from bloggy.services.prompts import PromptStore
 from bloggy.video.storyboard import normalize_storyboard
@@ -71,6 +75,8 @@ TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".csv", ".json", ".yaml", "
 DRAFT_TERMINAL = {"research_ready", "research_rejected", "article_ready", "failed"}
 
 _refine_lock = threading.Lock()
+_drafting_lock = threading.Lock()
+_drafting_runs: set[int] = set()
 
 
 class NotFound(LookupError):
@@ -151,6 +157,9 @@ class ResearchService:
         topic = topic.strip()
         if not topic:
             raise ValueError("Topic cannot be empty")
+        for raw_path in reference_paths or []:
+            if not Path(raw_path).expanduser().is_file():
+                raise ValueError(f"Reference not found: {Path(raw_path).expanduser()}")
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).create(
                 topic,
@@ -202,8 +211,51 @@ class ResearchService:
         with span("research.run", run_id=run_id):
             try:
                 self.execute(run_id)
-            except Exception:  # noqa: BLE001 - recorded on the run already
+            except Exception as exc:  # noqa: BLE001 - make sure the run never hangs
                 log.exception("Research run %s failed", run_id)
+                self._mark_stuck(
+                    run_id,
+                    stuck=("queued", "researching"),
+                    status="failed",
+                    exc=exc,
+                    event="run.failed",
+                )
+
+    def _mark_stuck(
+        self,
+        run_id: int,
+        *,
+        stuck: tuple[str, ...],
+        status: str,
+        exc: Exception,
+        event: str,
+    ) -> None:
+        """Move a run out of an in-flight status after an unexpected worker error."""
+        message = clean_error_text(str(exc)) or exc.__class__.__name__
+        try:
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is None or run.status not in stuck:
+                    return
+                RunRepository(session, self.tenant_id).update(
+                    run, status=status, error=message[:2000]
+                )
+                for job in JobRepository(session, self.tenant_id).list():
+                    if (job.payload or {}).get("run_id") == run_id and job.status in (
+                        "queued",
+                        "running",
+                    ):
+                        JobRepository(session, self.tenant_id).update(
+                            job, status="failed", error=message[:2000]
+                        )
+                EventRepository(session, self.tenant_id).append(
+                    event,
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"error": message[:500]},
+                )
+        except Exception:  # noqa: BLE001 - never raise from the safety net
+            log.exception("Could not record failure for run %s", run_id)
 
     def execute(self, run_id: int) -> None:
         with session_scope() as session:
@@ -224,10 +276,10 @@ class ResearchService:
             profile = ProfileRepository(session, self.tenant_id).get()
             profile_dict = profile_to_dict(profile) if profile else None
 
-        system_text, fragment_ids = self.prompts.assemble(
-            researcher_system_prompt(profile_dict), "researcher"
-        )
         try:
+            system_text, fragment_ids = self.prompts.assemble(
+                researcher_system_prompt(profile_dict), "researcher"
+            )
             search = self.search_factory(self.config)
             sources = search.search(topic)
             if not sources:
@@ -327,40 +379,78 @@ class ResearchService:
                 )
 
         if direct and not capped:
-            self.draft(run_id)
+            self._draft_safe(run_id)
 
     # ---- drafting -------------------------------------------------------
 
-    def start_draft_async(self, run_id: int) -> None:
-        thread = threading.Thread(target=self._draft_safe, args=(run_id,), daemon=True)
+    def _claim_draft(self, run_id: int) -> bool:
+        with _drafting_lock:
+            if run_id in _drafting_runs:
+                return False
+            _drafting_runs.add(run_id)
+            return True
+
+    def _release_draft(self, run_id: int) -> None:
+        with _drafting_lock:
+            _drafting_runs.discard(run_id)
+
+    def start_draft_async(self, run_id: int) -> bool:
+        if not self._claim_draft(run_id):
+            return False
+        thread = threading.Thread(
+            target=self._draft_safe, args=(run_id, True), daemon=True
+        )
         thread.start()
+        return True
 
     def retry_draft(self, run_id: int) -> dict:
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
-            if run.status not in ("research_ready", "research_accepted"):
+            if run.status not in (
+                "research_ready",
+                "research_accepted",
+                "drafting",
+                "seo_review",
+            ):
                 raise InvalidState(f"Run {run_id} is {run.status}, not ready to draft")
             if ArticleRepository(session, self.tenant_id).get_for_run(run_id) is not None:
                 raise InvalidState(f"Run {run_id} already has a draft")
-        self.start_draft_async(run_id)
+        if not self.start_draft_async(run_id):
+            raise InvalidState(f"Run {run_id} is already drafting")
         return self.get_run(run_id)
 
     def resume_incomplete(self) -> int:
+        run_ids: list[int] = []
         with session_scope() as session:
-            runs = RunRepository(session, self.tenant_id).list(status="drafting", limit=50)
-            run_ids = [run.id for run in runs]
+            for status in ("drafting", "seo_review"):
+                runs = RunRepository(session, self.tenant_id).list(status=status, limit=50)
+                run_ids.extend(run.id for run in runs)
+        started = 0
         for run_id in run_ids:
-            self.start_draft_async(run_id)
-        return len(run_ids)
+            if self.start_draft_async(run_id):
+                started += 1
+        return started
 
-    def _draft_safe(self, run_id: int) -> None:
+    def _draft_safe(self, run_id: int, claimed: bool = False) -> None:
+        if not claimed and not self._claim_draft(run_id):
+            log.info("Run %s is already drafting; skipping duplicate", run_id)
+            return
         with span("draft.run", run_id=run_id):
             try:
                 self.draft(run_id)
-            except Exception:  # noqa: BLE001 - recorded on the run already
+            except Exception as exc:  # noqa: BLE001 - make sure the run never hangs
                 log.exception("Drafting run %s failed", run_id)
+                self._mark_stuck(
+                    run_id,
+                    stuck=("drafting", "seo_review"),
+                    status="research_accepted",
+                    exc=exc,
+                    event="draft.failed",
+                )
+            finally:
+                self._release_draft(run_id)
 
     def draft(self, run_id: int) -> None:
         cap = self.config.defaults.cost_cap_usd
@@ -368,7 +458,12 @@ class ResearchService:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
-            if run.status not in ("research_ready", "research_accepted", "drafting"):
+            if run.status not in (
+                "research_ready",
+                "research_accepted",
+                "drafting",
+                "seo_review",
+            ):
                 raise InvalidState(f"Run {run_id} is {run.status}, not ready to draft")
             if _total_cost(run.agent_usage) >= cap:
                 RunRepository(session, self.tenant_id).update(
@@ -448,7 +543,7 @@ class ResearchService:
                 )
             try:
                 seo_system, seo_fragments = self.prompts.assemble(
-                    "You are the SEO/AEO specialist in Bloggy.",
+                    SEO_CORE,
                     "seo",
                     category=current.category,
                     tags=current.tags,
@@ -463,13 +558,14 @@ class ResearchService:
                     system_prompt=seo_system,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the draft
-                reviews.append({"error": str(exc)[:500]})
+                message = clean_error_text(str(exc))
+                reviews.append({"error": message[:500]})
                 with session_scope() as session:
                     EventRepository(session, self.tenant_id).append(
                         "seo.failed",
                         entity="run",
                         entity_id=str(run_id),
-                        payload={"error": str(exc)[:300]},
+                        payload={"error": message[:300]},
                     )
                 break
             self._record_agent(run_id, "seo", seo_usage)
@@ -506,6 +602,13 @@ class ResearchService:
                         )
                 break
             try:
+                if current.category or current.tags:
+                    system_text, fragment_ids = self.prompts.assemble(
+                        drafter_system_prompt(profile_dict),
+                        "drafter",
+                        category=current.category,
+                        tags=current.tags,
+                    )
                 revision, revision_usage = self.drafter(
                     topic=topic,
                     brief=brief_dict,
@@ -517,7 +620,7 @@ class ResearchService:
                     system_prompt=system_text,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the current draft
-                reviews.append({"revision_error": str(exc)[:500]})
+                reviews.append({"revision_error": clean_error_text(str(exc))[:500]})
                 break
             current = revision
             self._record_agent(run_id, "drafter", revision_usage)
@@ -575,20 +678,21 @@ class ResearchService:
     def _fail_draft(self, run_id: int, job_id: int, exc: Exception) -> None:
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
+            message = clean_error_text(str(exc))
             if run is not None:
                 RunRepository(session, self.tenant_id).update(
-                    run, status="research_accepted", error=str(exc)[:2000]
+                    run, status="research_accepted", error=message[:2000]
                 )
             job_row = JobRepository(session, self.tenant_id).get(job_id)
             if job_row is not None:
                 JobRepository(session, self.tenant_id).update(
-                    job_row, status="failed", error=str(exc)[:2000]
+                    job_row, status="failed", error=message[:2000]
                 )
             EventRepository(session, self.tenant_id).append(
                 "draft.failed",
                 entity="run",
                 entity_id=str(run_id),
-                payload={"error": str(exc)[:500]},
+                payload={"error": message[:500]},
             )
 
     # ---- usage and costs ------------------------------------------------
@@ -602,7 +706,7 @@ class ResearchService:
         return merge_usage(*self._agent_usage(run_id).values())
 
     def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:
-        with session_scope() as session:
+        with USAGE_LOCK, session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 return
@@ -1061,6 +1165,10 @@ def error_message(exc: Exception) -> str:
             DraftError,
             SeoError,
             RefinerError,
+            NarratorError,
+            ManagingEditorError,
+            TTSError,
+            WordPressError,
         ),
     ):
         return clean_error_text(str(exc))

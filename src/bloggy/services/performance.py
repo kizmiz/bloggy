@@ -10,7 +10,7 @@ from typing import Any
 
 from bloggy.agents.managing_editor import ManagingEditorError, run_managing_editor
 from bloggy.agents.schemas import EditProposalBatch
-from bloggy.agents.usage import merge_usage
+from bloggy.agents.usage import USAGE_LOCK, merge_usage
 from bloggy.core.config import Config, load_config, save_config
 from bloggy.core.db import session_scope
 from bloggy.core.jsonutil import jsonable
@@ -27,9 +27,9 @@ from bloggy.core.repositories import (
     proposal_to_dict,
     publication_to_dict,
 )
-from bloggy.core.secrets import get_key, store_key
+from bloggy.core.secrets import delete_key, get_key, store_key
 from bloggy.core.telemetry import span
-from bloggy.providers.wordpress import WordPressClient, WordPressError
+from bloggy.providers.wordpress import WordPressClient, WordPressError, normalize_wordpress_url
 from bloggy.providers.wordpress_cli import WordPressCliClient
 from bloggy.services.export import display_markdown, embed_storyboard
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
@@ -49,7 +49,13 @@ class PerformanceService:
         self.config = config or load_config()
         self.tenant_id = tenant_id
         self.managing_editor = managing_editor or run_managing_editor
+        self._default_wordpress = wordpress_factory is None
         self.wordpress_factory = wordpress_factory or self._make_wordpress_client
+
+    def _wordpress_client(self) -> Any:
+        # Read config fresh so `bloggy init` / Connectors changes apply without a restart.
+        config = load_config() if self._default_wordpress else self.config
+        return self.wordpress_factory(config)
 
     def _make_wordpress_client(self, config: Config) -> Any:
         if config.wordpress_mode == "cli":
@@ -80,7 +86,7 @@ class PerformanceService:
             return {
                 "connected": connected,
                 "mode": "cli",
-                "url": config.wordpress_url or None,
+                "url": normalize_wordpress_url(config.wordpress_url or "") or None,
                 "username": config.wordpress_username or None,
                 "path": config.wordpress_path or None,
                 "ssh": config.wordpress_ssh or None,
@@ -92,7 +98,7 @@ class PerformanceService:
                 config.wordpress_url and config.wordpress_username and get_key("wordpress")
             ),
             "mode": "rest",
-            "url": config.wordpress_url or None,
+            "url": normalize_wordpress_url(config.wordpress_url) or None,
             "username": config.wordpress_username or None,
             "path": None,
             "ssh": None,
@@ -118,10 +124,10 @@ class PerformanceService:
             client = WordPressCliClient(
                 path=path, ssh=ssh, wp_bin=config.wp_cli_path
             )
-            detected_url = url
+            detected_url = normalize_wordpress_url(url or "")
             if validate or not detected_url:
                 info = client.me()
-                detected_url = detected_url or info.get("url")
+                detected_url = normalize_wordpress_url(info.get("url") or detected_url)
             config.wordpress_mode = "cli"
             config.wordpress_url = detected_url or None
             config.wordpress_username = (username or "").strip() or None
@@ -131,7 +137,7 @@ class PerformanceService:
             self.config = config
             return self.wordpress_status()
 
-        url = (url or "").strip().rstrip("/")
+        url = normalize_wordpress_url(url or "")
         username = (username or "").strip()
         app_password = (app_password or "").strip()
         if not url or not username or not app_password:
@@ -149,6 +155,7 @@ class PerformanceService:
         return self.wordpress_status()
 
     def wordpress_disconnect(self) -> dict[str, Any]:
+        delete_key("wordpress")
         config = load_config()
         config.wordpress_url = None
         config.wordpress_username = None
@@ -216,18 +223,30 @@ class PerformanceService:
                 )
                 return publication_to_dict(pub)
 
-        try:
-            client = self.wordpress_factory(self.config)
-            wp_status = "publish" if mode == "publish" else "draft"
-            result = client.publish(
-                title,
-                content,
-                status=wp_status,
-                excerpt=excerpt,
-                tags=tags,
-                category=category,
-                seo={"description": excerpt or "", "focus_keyword": focus_keyword},
+        with session_scope() as session:
+            existing = PublicationRepository(session, self.tenant_id).latest_wordpress_for_run(
+                run_id
             )
+            existing_post_id = existing.wp_post_id if existing is not None else None
+        try:
+            client = self._wordpress_client()
+            wp_status = "publish" if mode == "publish" else "draft"
+            fields = {
+                "excerpt": excerpt,
+                "tags": tags,
+                "category": category,
+                "seo": {"description": excerpt or "", "focus_keyword": focus_keyword},
+            }
+            if existing_post_id and hasattr(client, "update"):
+                result = client.update(
+                    existing_post_id,
+                    title=title,
+                    content=content,
+                    status=wp_status,
+                    **fields,
+                )
+            else:
+                result = client.publish(title, content, status=wp_status, **fields)
         except (WordPressError, InvalidState, Exception) as exc:  # noqa: BLE001
             with session_scope() as session:
                 pub = PublicationRepository(session, self.tenant_id).create(
@@ -315,13 +334,15 @@ class PerformanceService:
 
     def refresh_metrics(self, run_id: int) -> dict:
         with session_scope() as session:
-            publication = PublicationRepository(session, self.tenant_id).latest_for_run(run_id)
+            publication = PublicationRepository(
+                session, self.tenant_id
+            ).latest_wordpress_for_run(run_id)
             if publication is None or publication.wp_post_id is None:
                 raise InvalidState(
                     "No WordPress post is linked to this run; record metrics manually."
                 )
             post_id = publication.wp_post_id
-        client = self.wordpress_factory(self.config)
+        client = self._wordpress_client()
         stats = client.fetch_metrics(post_id)
         if not stats:
             raise InvalidState(
@@ -531,12 +552,14 @@ class PerformanceService:
             }
 
     def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:
-        with session_scope() as session:
+        with USAGE_LOCK, session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 return
             agent_usage = dict(run.agent_usage or {})
             agent_usage[agent] = jsonable(merge_usage(agent_usage.get(agent), usage))
             RunRepository(session, self.tenant_id).update(
-                run, agent_usage=jsonable(agent_usage)
+                run,
+                agent_usage=jsonable(agent_usage),
+                usage=jsonable(merge_usage(*agent_usage.values())),
             )

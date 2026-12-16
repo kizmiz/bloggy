@@ -312,7 +312,9 @@ def run_init(
         config.telegram_bot_username = telegram_bot.lstrip("@").strip() or None
     if wordpress_mode:
         config.wordpress_mode = wordpress_mode
-        config.wordpress_url = (wordpress_url or "").strip().rstrip("/") or config.wordpress_url
+        from bloggy.providers.wordpress import normalize_wordpress_url
+
+        config.wordpress_url = normalize_wordpress_url(wordpress_url or "") or config.wordpress_url
         config.wordpress_username = (
             (wordpress_username or "").strip() or config.wordpress_username
         )

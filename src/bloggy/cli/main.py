@@ -40,6 +40,9 @@ def _guard(fn):  # type: ignore[no-untyped-def]
     except client.DaemonUnavailable as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=EXIT_DAEMON) from exc
+    except client.ApiError as exc:
+        typer.echo(str(exc), err=True)
+        raise typer.Exit(code=1) from exc
 
 
 @app.callback()
@@ -1271,6 +1274,10 @@ def publish(
         typer.echo(json.dumps(data, indent=2))
     else:
         typer.echo(f"Publication {data.get('status')}: {data.get('url') or '-'}")
+    if data.get("status") == "failed":
+        if not _json(ctx):
+            typer.echo(data.get("error") or "Publishing failed.", err=True)
+        raise typer.Exit(code=1)
 
 
 @app.command()
