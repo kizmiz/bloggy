@@ -1381,3 +1381,64 @@ def test_init_rejects_unsupported_provider() -> None:
             no_start=True,
         )
     assert excinfo.value.exit_code == 2
+
+
+def test_search_usage_is_recorded_and_counted(db: str, monkeypatch) -> None:
+    import httpx
+
+    from bloggy.providers.search.claude import ClaudeSearchProvider
+
+    def fake_post(*args, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "content": [
+                    {
+                        "type": "web_search_tool_result",
+                        "content": [
+                            {
+                                "type": "web_search_result",
+                                "url": "https://example.com/caching",
+                                "title": "Caching",
+                            }
+                        ],
+                    }
+                ],
+                "usage": {
+                    "input_tokens": 1000,
+                    "output_tokens": 200,
+                    "server_tool_use": {"web_search_requests": 2},
+                },
+            },
+        )
+
+    monkeypatch.setattr("bloggy.providers.search.claude.httpx.post", fake_post)
+    provider = ClaudeSearchProvider(model="m", api_key="k", fetch_pages=0)
+    provider.search("topic")
+    assert provider.last_usage is not None
+    assert provider.last_usage["web_search_requests"] == 2
+    assert provider.last_usage["cost_usd"] > 0.02
+
+    class SearchWithUsage(FakeSearch):
+        last_usage = {"web_search_requests": 2, "total_tokens": 1200, "cost_usd": 0.023}
+
+    service = _service(search_factory=lambda config: SearchWithUsage())
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    detail = service.get_run(run["id"])
+    assert detail["agent_usage"]["search"]["web_search_requests"] == 2
+    assert detail["usage"]["web_search_requests"] == 2
+
+
+def test_execute_can_defer_direct_draft(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"], auto_draft=False)
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "drafting"
+    assert detail["article"] is None
+    assert service.start_draft_async(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        time.sleep(0.05)
+    assert service.get_run(run["id"])["status"] == "article_ready"

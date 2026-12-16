@@ -418,18 +418,30 @@ class ResearchService:
                 return False
             _research_runs.add(run_id)
         thread = threading.Thread(
-            target=_run_bounded,
-            args=(self._research_sem, self._execute_safe, run_id),
+            target=self._research_then_draft,
+            args=(run_id,),
             daemon=True,
         )
         thread.start()
         return True
 
-    def _execute_safe(self, run_id: int) -> None:
+    def _research_then_draft(self, run_id: int) -> None:
+        with self._research_sem:
+            self._execute_safe(run_id, auto_draft=False)
+        try:
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                status = run.status if run else None
+            if status == "drafting":
+                self.start_draft_async(run_id)
+        except Exception:  # noqa: BLE001 - never raise from the background wrapper
+            log.exception("Could not start deferred draft for run %s", run_id)
+
+    def _execute_safe(self, run_id: int, *, auto_draft: bool = True) -> None:
         try:
             with span("research.run", run_id=run_id):
                 try:
-                    self.execute(run_id)
+                    self.execute(run_id, auto_draft=auto_draft)
                 except Exception as exc:  # noqa: BLE001 - make sure the run never hangs
                     log.exception("Research run %s failed", run_id)
                     self._mark_stuck(
@@ -479,7 +491,7 @@ class ResearchService:
         except Exception:  # noqa: BLE001 - never raise from the safety net
             log.exception("Could not record failure for run %s", run_id)
 
-    def execute(self, run_id: int) -> None:
+    def execute(self, run_id: int, *, auto_draft: bool = True) -> None:
         self._refresh_config()
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
@@ -540,6 +552,7 @@ class ResearchService:
                 ]
             else:
                 sources = search.search(query)
+            search_usage = getattr(search, "last_usage", None)
             if not sources:
                 if excluded_urls:
                     raise SearchError(
@@ -614,11 +627,14 @@ class ResearchService:
             )
             direct = bool(run.config.get("direct_draft")) if run is not None else False
             agent_usage = {"research": jsonable(usage)}
+            if search_usage:
+                agent_usage["search"] = jsonable(search_usage)
+            merged_usage = merge_usage(search_usage, jsonable(usage))
             if run is not None:
                 RunRepository(session, self.tenant_id).update(
                     run,
                     status="drafting" if direct and not capped else "research_ready",
-                    usage=jsonable(usage),
+                    usage=merged_usage,
                     agent_usage=agent_usage,
                     error=(
                         f"Cost cap ${self.config.defaults.cost_cap_usd:.2f} reached during "
@@ -649,7 +665,7 @@ class ResearchService:
                     payload={"auto": True},
                 )
 
-        if direct and not capped:
+        if direct and not capped and auto_draft:
             self._draft_safe(run_id)
 
     # ---- drafting -------------------------------------------------------

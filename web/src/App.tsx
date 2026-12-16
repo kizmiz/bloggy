@@ -1193,7 +1193,7 @@ export default function App() {
     try {
       const status = await api<WordPressStatus>("/api/v1/wordpress/connect", {
         method: "POST",
-        body: JSON.stringify(wpForm),
+        body: JSON.stringify({ ...wpForm, verify: true }),
       });
       setWpStatus(status);
       setWpForm((form) => ({ ...form, app_password: "" }));

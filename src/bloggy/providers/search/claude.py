@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import time
 from concurrent.futures import ThreadPoolExecutor
+from typing import Any
 
 import httpx
 
@@ -12,6 +13,25 @@ from bloggy.providers.search.base import SearchError, SearchResult, url_key
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2023-06-01"
+
+
+def _search_usage(body: dict[str, Any]) -> dict[str, Any]:
+    usage = body.get("usage") if isinstance(body, dict) else None
+    usage = usage if isinstance(usage, dict) else {}
+    tool_use = usage.get("server_tool_use")
+    tool_use = tool_use if isinstance(tool_use, dict) else {}
+    searches = int(tool_use.get("web_search_requests") or 0)
+    input_tokens = int(usage.get("input_tokens") or 0)
+    output_tokens = int(usage.get("output_tokens") or 0)
+    cost = searches * 0.01 + input_tokens * 3e-6 + output_tokens * 15e-6
+    return {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": int(usage.get("total_tokens") or input_tokens + output_tokens),
+        "requests": 1,
+        "web_search_requests": searches,
+        "cost_usd": round(cost, 6),
+    }
 
 
 def _search_error(response: httpx.Response) -> str:
@@ -64,6 +84,7 @@ class ClaudeSearchProvider:
         self.max_uses = max_uses
         self.fetch_pages = fetch_pages
         self.timeout = timeout
+        self.last_usage: dict[str, Any] | None = None
 
     def search(
         self,
@@ -147,6 +168,7 @@ class ClaudeSearchProvider:
             body = response.json()
         except ValueError as exc:
             raise SearchError("Web search returned a non-JSON response.") from exc
+        self.last_usage = _search_usage(body)
         parsed = self._parse(body)
         excluded_keys = {url_key(url) for url in (exclude or set())}
         results = [result for result in parsed if url_key(result.url) not in excluded_keys]

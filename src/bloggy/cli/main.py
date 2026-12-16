@@ -43,6 +43,13 @@ def _guard(fn):  # type: ignore[no-untyped-def]
     except client.ApiError as exc:
         typer.echo(str(exc), err=True)
         raise typer.Exit(code=1) from exc
+    except Exception as exc:  # noqa: BLE001 - known CLI errors should not dump tracebacks
+        from bloggy.core.migration import MigrationError
+
+        if isinstance(exc, MigrationError):
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(code=1) from exc
+        raise
 
 
 @app.callback()
@@ -1596,14 +1603,24 @@ def metrics(
         client.ensure_daemon()
         supplied = any(value is not None for value in (views, clicks, impressions, avg_position))
         if refresh or supplied:
+            latest: dict[str, Any] = {}
+            if supplied and not refresh:
+                current = client.request("GET", f"/api/v1/runs/{run_id}/metrics")
+                latest = current.get("latest") or {}
             return client.request(
                 "POST",
                 f"/api/v1/runs/{run_id}/metrics",
                 json_body={
-                    "views": views or 0,
-                    "clicks": clicks or 0,
-                    "impressions": impressions or 0,
-                    "avg_position": avg_position,
+                    "views": views if views is not None else int(latest.get("views") or 0),
+                    "clicks": clicks if clicks is not None else int(latest.get("clicks") or 0),
+                    "impressions": (
+                        impressions
+                        if impressions is not None
+                        else int(latest.get("impressions") or 0)
+                    ),
+                    "avg_position": (
+                        avg_position if avg_position is not None else latest.get("avg_position")
+                    ),
                     "refresh": refresh,
                 },
             )
