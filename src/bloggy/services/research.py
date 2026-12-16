@@ -510,7 +510,13 @@ class ResearchService:
                 try:
                     with self.assets.open(ref.asset_key) as handle:
                         data = handle.read()
-                except Exception:  # noqa: BLE001 - missing/broken asset must not fail research
+                except Exception as exc:  # noqa: BLE001 - must not fail research
+                    log.warning(
+                        "Skipping binary reference %s for run %s: %s",
+                        ref.asset_key,
+                        run_id,
+                        exc,
+                    )
                     continue
                 reference_files.append(
                     {
@@ -1344,13 +1350,18 @@ class ResearchService:
             while True:
                 with _refine_state_lock:
                     reason = _refine_queued.pop(run_id, None)
-                if reason is None:
-                    break
+                    if reason is None:
+                        _refine_active.discard(run_id)
+                        return
                 with span("prompt.refine", run_id=run_id, reason=reason):
-                    self._refine_locked(run_id, reason)
-        finally:
+                    try:
+                        self._refine_locked(run_id, reason)
+                    except Exception:  # noqa: BLE001 - keep the worker alive for queued work
+                        log.exception("Prompt refinement failed for run %s", run_id)
+        except BaseException:
             with _refine_state_lock:
                 _refine_active.discard(run_id)
+            raise
 
     def _refine_locked(self, run_id: int, reason: str) -> None:
         self._refresh_config()

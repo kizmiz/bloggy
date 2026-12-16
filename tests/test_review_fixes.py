@@ -1298,3 +1298,10 @@ def test_publish_from_rejected_article_upgrades_run(db: str) -> None:
     assert detail["verdict"] == "accept"
     assert detail["verdict_reason"] == ""
     assert detail["verdict_comment"] == ""
+
+
+def test_fetch_text_rejects_bad_port() -> None:
+    from bloggy.providers.fetch import fetch_text
+
+    with pytest.raises(RuntimeError, match="invalid port"):
+        fetch_text("http://example.com:99999/")

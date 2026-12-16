@@ -41,22 +41,28 @@ class _TextExtractor(HTMLParser):
         return raw.strip()
 
 
+def _is_public_ip(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(str(address).split("%")[0])
+    except ValueError:
+        return True
+    return bool(ip.is_global)
+
+
 def _check_public_url(url: str) -> None:
     parts = urlsplit(url)
     if parts.scheme not in ("http", "https") or not parts.hostname:
         raise RuntimeError(f"Refusing to fetch {url}: only http(s) URLs are allowed")
-    port = parts.port or (443 if parts.scheme == "https" else 80)
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+    except ValueError as exc:
+        raise RuntimeError(f"Refusing to fetch {url}: invalid port") from exc
     try:
         infos = socket.getaddrinfo(parts.hostname, port, type=socket.SOCK_STREAM)
     except OSError as exc:
         raise RuntimeError(f"Could not fetch {url}: {exc}") from exc
     for info in infos:
-        address = str(info[4][0]).split("%")[0]
-        try:
-            ip = ipaddress.ip_address(address)
-        except ValueError:
-            continue
-        if not ip.is_global:
+        if not _is_public_ip(str(info[4][0])):
             raise RuntimeError(
                 f"Refusing to fetch private or internal address: {parts.hostname}"
             )
@@ -73,16 +79,34 @@ def fetch_text(
     current = url
     text = ""
     is_plain = False
-    for _ in range(5):
+    for _ in range(10):
         _check_public_url(current)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise RuntimeError(f"Could not fetch {url}: deadline exceeded")
         try:
             with httpx.stream(
                 "GET",
                 current,
                 headers={"User-Agent": USER_AGENT},
                 follow_redirects=False,
-                timeout=timeout,
+                trust_env=False,
+                timeout=remaining,
             ) as response:
+                extensions = getattr(response, "extensions", {}) or {}
+                network_stream = extensions.get("network_stream")
+                if network_stream is not None:
+                    try:
+                        peer = network_stream.get_extra_info("server_addr")
+                    except Exception:  # noqa: BLE001
+                        peer = None
+                    if peer:
+                        peer_host = peer[0] if isinstance(peer, (tuple, list)) else peer
+                        if not _is_public_ip(str(peer_host)):
+                            raise RuntimeError(
+                                "Refusing to fetch private or internal address: "
+                                f"{urlsplit(current).hostname}"
+                            )
                 if 300 <= response.status_code < 400 and response.headers.get("location"):
                     current = urljoin(current, response.headers["location"])
                     continue

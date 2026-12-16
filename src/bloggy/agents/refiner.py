@@ -68,7 +68,7 @@ def run_refiner(
         output_type=RefinementProposal,
         system_prompt=REFINER_CORE,
         name="refiner",
-        model_settings=anthropic_model_settings(),
+        model_settings=anthropic_model_settings(timeout=60.0),
     )
     try:
         result = agent.run_sync(prompt)
