@@ -300,15 +300,19 @@ def list_runs(
     service: ResearchService = Depends(get_research_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    return {
-        "runs": service.list_runs(
-            status=status,
-            limit=min(limit, 200),
-            category=category,
-            tag=tag,
-            verdict=verdict,
-        )
-    }
+    try:
+        return {
+            "runs": service.list_runs(
+                status=status,
+                limit=min(limit, 200),
+                category=category,
+                tag=tag,
+                verdict=verdict,
+            )
+        }
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
 
 
 @router.get("/api/v1/taxonomy")

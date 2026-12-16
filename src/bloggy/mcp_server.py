@@ -44,11 +44,51 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("GET", f"/api/v1/runs/{run_id}")
 
-    @server.tool(description="List recent runs, optionally filtered by status.")
-    def bloggy_list_runs(status: str | None = None, limit: int = 20) -> dict[str, Any]:
+    @server.tool(
+        description=(
+            "List recent runs, optionally filtered by status, category, tag or verdict "
+            "(accept, reject, published)."
+        )
+    )
+    def bloggy_list_runs(
+        status: str | None = None,
+        category: str | None = None,
+        tag: str | None = None,
+        verdict: str | None = None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        from urllib.parse import urlencode
+
         client.ensure_daemon()
-        query = f"?limit={limit}" + (f"&status={status}" if status else "")
-        return client.request("GET", f"/api/v1/runs{query}")
+        params = {"limit": limit}
+        for key, value in (
+            ("status", status),
+            ("category", category),
+            ("tag", tag),
+            ("verdict", verdict),
+        ):
+            if value:
+                params[key] = value
+        return client.request("GET", f"/api/v1/runs?{urlencode(params)}")
+
+    @server.tool(description="List known categories and tags from the newsroom ontology.")
+    def bloggy_taxonomy() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", "/api/v1/taxonomy")
+
+    @server.tool(description="Edit the category and tags on a run's research brief.")
+    def bloggy_set_brief_scopes(
+        run_id: int,
+        category: str | None = None,
+        tags: list[str] | None = None,
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        current = client.request("GET", f"/api/v1/runs/{run_id}").get("brief") or {}
+        body = {
+            "category": category if category is not None else current.get("category") or "",
+            "tags": tags if tags is not None else current.get("tags") or [],
+        }
+        return client.request("PATCH", f"/api/v1/runs/{run_id}/brief", json_body=body)
 
     @server.tool(
         description=(

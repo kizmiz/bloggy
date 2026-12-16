@@ -21,7 +21,10 @@ learn from every decision.
 6. Record decisions with `bloggy_submit_feedback` (targets: `article`, `section`, `source`,
    `scene`, `audio`, `research`) and `bloggy_accept_article` / `bloggy_reject_article`.
 7. `bloggy_refine` (or automatic refinement) turns the feedback into learned prompt commits.
-8. Optional extras: `bloggy_render_video`, `bloggy_synthesize_audio`, `bloggy_publish`,
+8. Browse the ontology with `bloggy_taxonomy` and filter runs with
+   `bloggy_list_runs(category=..., tag=..., verdict=...)`; fix scopes before drafting with
+   `bloggy_set_brief_scopes`.
+9. Optional extras: `bloggy_render_video`, `bloggy_synthesize_audio`, `bloggy_publish`,
    `bloggy_record_metrics`, `bloggy_generate_proposals`, `bloggy_apply_proposal`,
    `bloggy_export_training`.
 

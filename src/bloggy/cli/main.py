@@ -324,16 +324,18 @@ def list_runs(
 
     def run() -> dict[str, Any]:
         client.ensure_daemon()
-        params = [f"limit={limit}"]
-        if status:
-            params.append(f"status={status}")
-        if category:
-            params.append(f"category={category}")
-        if tag:
-            params.append(f"tag={tag}")
-        if verdict:
-            params.append(f"verdict={verdict}")
-        return client.request("GET", f"/api/v1/runs?{'&'.join(params)}")
+        from urllib.parse import urlencode
+
+        params = {"limit": limit}
+        for key, value in (
+            ("status", status),
+            ("category", category),
+            ("tag", tag),
+            ("verdict", verdict),
+        ):
+            if value:
+                params[key] = value
+        return client.request("GET", f"/api/v1/runs?{urlencode(params)}")
 
     data = _guard(run)
     if _json(ctx):
@@ -349,6 +351,52 @@ def list_runs(
             scope += (" · " if scope else "") + ", ".join(item["tags"])
         suffix = f"  [{scope}]" if scope else ""
         typer.echo(f"#{item['id']:<4} {item['status']:<18} {item['topic']}{suffix}")
+
+
+@app.command()
+def taxonomy(ctx: typer.Context) -> None:
+    """List known categories and tags."""
+    data = _guard(
+        lambda: (client.ensure_daemon(), client.request("GET", "/api/v1/taxonomy"))[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    for category in data.get("categories", []):
+        tags = ", ".join(category.get("tags") or [])
+        typer_line = f"{category['name']} ({category['count']})"
+        typer.echo(typer_line + (f": {tags}" if tags else ""))
+    if not data.get("categories"):
+        typer.echo("No categories yet.")
+
+
+@app.command()
+def scope(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    category: str | None = typer.Option(None, "--category", help="Brief category."),
+    tag: list[str] | None = typer.Option(None, "--tag", help="Repeatable tag."),
+) -> None:
+    """Edit the category and tags on a research brief."""
+    if category is None and tag is None:
+        typer.echo("Pass --category and/or --tag.", err=True)
+        raise typer.Exit(code=2)
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        current = client.request("GET", f"/api/v1/runs/{run_id}").get("brief") or {}
+        body = {
+            "category": category if category is not None else current.get("category") or "",
+            "tags": tag if tag is not None else current.get("tags") or [],
+        }
+        return client.request("PATCH", f"/api/v1/runs/{run_id}/brief", json_body=body)
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        tags = ", ".join(data.get("tags") or [])
+        typer.echo(f"Run #{run_id} scope: {data.get('category') or '-'} · {tags}")
 
 
 @app.command()

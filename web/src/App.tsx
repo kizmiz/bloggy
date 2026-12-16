@@ -443,6 +443,14 @@ export default function App() {
     loadRuns().catch(() => undefined);
   }, [runFilter, loadRuns]);
 
+  const loadTaxonomy = useCallback(async () => {
+    const data = await api<{
+      categories: { name: string; count: number; tags: string[] }[];
+      tags: { name: string; count: number }[];
+    }>("/api/v1/taxonomy");
+    setTaxonomy(data);
+  }, []);
+
   const loadDetail = useCallback(async (id: number) => {
     const data = await api<RunDetail>(`/api/v1/runs/${id}`);
     if (selectedRef.current === id) setDetail(data);
@@ -477,10 +485,11 @@ export default function App() {
     refreshTimerRef.current = window.setTimeout(() => {
       refreshTimerRef.current = null;
       loadRuns().catch(() => undefined);
+      loadTaxonomy().catch(() => undefined);
       const current = selectedRef.current;
       if (current !== null) loadDetail(current).catch(() => undefined);
     }, 150);
-  }, [loadRuns, loadDetail]);
+  }, [loadRuns, loadDetail, loadTaxonomy]);
 
   useEffect(() => {
     fetch("/health")
@@ -627,13 +636,7 @@ export default function App() {
         .catch((exc) => setError(String(exc)));
     }
     if (tab === "connectors") {
-      api<{
-      categories: { name: string; count: number; tags: string[] }[];
-      tags: { name: string; count: number }[];
-    }>("/api/v1/taxonomy")
-      .then(setTaxonomy)
-      .catch(() => undefined);
-    api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
+      api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
         .then((data) => {
           setElevenlabsStatus(data.elevenlabs);
           setWpStatus(data.wordpress);
@@ -840,6 +843,7 @@ export default function App() {
       });
       await loadDetail(selectedId);
       await loadRuns();
+      await loadTaxonomy();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -1171,9 +1175,14 @@ export default function App() {
     : Array.from(
         new Set(runs.map((run) => run.category).filter((value): value is string => !!value)),
       ).sort();
-  const runTags = taxonomy
-    ? taxonomy.tags.map((tag) => tag.name)
-    : Array.from(new Set(runs.flatMap((run) => run.tags ?? []))).sort();
+  const selectedCategory = taxonomy?.categories.find(
+    (category) => category.name === runFilter.category,
+  );
+  const runTags = runFilter.category && selectedCategory
+    ? selectedCategory.tags
+    : taxonomy
+      ? taxonomy.tags.map((tag) => tag.name)
+      : Array.from(new Set(runs.flatMap((run) => run.tags ?? []))).sort();
   const filteredRuns = runs;
   const profileNeedsSetup =
     profile !== null &&
@@ -1353,7 +1362,11 @@ export default function App() {
                 aria-label="Filter by category"
                 value={runFilter.category}
                 onChange={(event) =>
-                  setRunFilter((filter) => ({ ...filter, category: event.target.value }))
+                  setRunFilter((filter) => ({
+                    ...filter,
+                    category: event.target.value,
+                    tag: "",
+                  }))
                 }
                 className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-2.5 py-1.5 text-xs text-[var(--body)]"
               >

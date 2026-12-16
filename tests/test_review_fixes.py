@@ -457,3 +457,26 @@ def test_wordpress_same_origin_redirect_message() -> None:
     with pytest.raises(WordPressError) as excinfo:
         client.me()
     assert "redirected to /wp-login.php" in str(excinfo.value)
+
+
+def test_brief_scopes_override_draft_scopes(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    service.update_brief_scopes(run["id"], "Custom Category", ["custom-tag"])
+    service.draft(run["id"])
+    detail = service.get_run(run["id"])
+    assert detail["article"]["category"] == "Custom Category"
+    assert detail["article"]["tags"] == ["custom-tag"]
+
+
+def test_list_runs_rejects_unknown_verdict(db: str) -> None:
+    service = _service()
+    with pytest.raises(ValueError):
+        service.list_runs(verdict="accepted")
+
+
+def test_list_runs_api_rejects_bad_verdict(app_client, auth: dict[str, str]) -> None:
+    response = app_client.get("/api/v1/runs?verdict=accepted", headers=auth)
+    assert response.status_code == 400
+    assert "verdict must be" in response.json()["detail"]

@@ -118,6 +118,7 @@ class ResearchBrief(Base):
     suggested_feedback: Mapped[list] = mapped_column(JSON, default=list)
     category: Mapped[str] = mapped_column(String(120), default="")
     tags: Mapped[list] = mapped_column(JSON, default=list)
+    scopes_locked: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

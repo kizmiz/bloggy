@@ -329,6 +329,20 @@ class BriefRepository:
             )
         )
 
+    def summaries_for_runs(self, run_ids: list[int]) -> list[tuple[int, str, list]]:
+        if not run_ids:
+            return []
+        rows = self.session.execute(
+            select(ResearchBrief.run_id, ResearchBrief.category, ResearchBrief.tags).where(
+                ResearchBrief.tenant_id == self.tenant_id,
+                ResearchBrief.run_id.in_(run_ids),
+            )
+        ).all()
+        return [
+            (int(run_id), category or "", list(tags or []))
+            for run_id, category, tags in rows
+        ]
+
     def update(self, brief: ResearchBrief, **fields) -> ResearchBrief:  # type: ignore[no-untyped-def]
         for key, value in fields.items():
             if value is not None and hasattr(brief, key):
@@ -1429,6 +1443,7 @@ def brief_to_dict(brief: ResearchBrief) -> dict:
         "suggested_feedback": brief.suggested_feedback or [],
         "category": brief.category or "",
         "tags": brief.tags or [],
+        "scopes_locked": bool(brief.scopes_locked),
     }
 
 

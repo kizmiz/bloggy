@@ -278,16 +278,19 @@ class ResearchService:
             include_deleted=include_deleted
         )
         merged: dict[int, tuple[str, list]] = {
-            run_id: (category, tags) for run_id, category, tags in article_rows
+            run_id: (category, tags)
+            for run_id, category, tags in article_rows
+            if category or tags
         }
         for run_id, category, tags in brief_rows:
-            merged.setdefault(run_id, (category, tags))
+            if (category or tags) and run_id not in merged:
+                merged[run_id] = (category, tags)
         return list(merged.values())
 
     def _known_scopes(self, session) -> dict[str, list[str]]:  # type: ignore[no-untyped-def]
         cat_counts: dict[str, Counter] = {}
         tag_counts: dict[str, Counter] = {}
-        rows = self._scope_rows(session, include_deleted=True)
+        rows = self._scope_rows(session, include_deleted=False)
         for category, tags in rows:
             cleaned = (category or "").strip()
             if cleaned:
@@ -720,6 +723,7 @@ class ResearchService:
             if brief is None:
                 raise InvalidState(f"Run {run_id} has no research brief")
             brief_dict = brief_to_dict(brief)
+            scopes_locked = bool(brief.scopes_locked)
             sources = [
                 source_to_dict(source)
                 for source in SourceRepository(session, self.tenant_id).list_for_run(run_id)
@@ -775,11 +779,21 @@ class ResearchService:
                     payload={"round": round_index + 1},
                 )
             try:
+                seo_category = (
+                    brief_dict.get("category")
+                    if scopes_locked and brief_dict.get("category")
+                    else current.category
+                )
+                seo_tags = (
+                    sorted({*(brief_dict.get("tags") or []), *current.tags})
+                    if scopes_locked
+                    else current.tags
+                )
                 seo_system, seo_fragments = self.prompts.assemble(
                     SEO_CORE,
                     "seo",
-                    category=current.category,
-                    tags=current.tags,
+                    category=seo_category,
+                    tags=seo_tags,
                 )
                 review, seo_usage = self.seo(
                     topic=topic,
@@ -891,12 +905,24 @@ class ResearchService:
         with session_scope() as session:
             article_repo = ArticleRepository(session, self.tenant_id)
             existing = article_repo.get_for_run(run_id)
+            brief_row = BriefRepository(session, self.tenant_id).get_for_run(run_id)
+            brief_locked = bool(brief_row is not None and brief_row.scopes_locked)
+            final_category = (
+                brief_row.category
+                if brief_locked and brief_row is not None and brief_row.category
+                else current.category
+            )
+            final_tags = (
+                list(brief_row.tags)
+                if brief_locked and brief_row is not None and brief_row.tags
+                else list(current.tags)
+            )
             payload = {
                 "title": current.title,
                 "markdown": embed_storyboard(marked, storyboard),
                 "summary": current.summary,
-                "category": current.category,
-                "tags": current.tags,
+                "category": final_category,
+                "tags": final_tags,
                 "storyboard": storyboard,
                 "seo_review": {"reviews": reviews},
                 "blocks": blocks,
@@ -1289,7 +1315,11 @@ class ResearchService:
             run_repo = RunRepository(session, self.tenant_id)
             article_repo = ArticleRepository(session, self.tenant_id)
             brief_repo = BriefRepository(session, self.tenant_id)
-            runs = run_repo.list(status=status, limit=500)
+            verdict_key = (verdict or "").strip().lower()
+            if verdict_key and verdict_key not in ("accept", "reject", "published"):
+                raise ValueError("verdict must be accept, reject or published")
+            has_filter = bool(category or tag or verdict_key)
+            runs = run_repo.list(status=status, limit=500 if has_filter else limit)
             run_ids = [run.id for run in runs]
             articles = {
                 run_id: (category, tags, status)
@@ -1297,20 +1327,24 @@ class ResearchService:
                     run_ids
                 )
             }
-            briefs = {row.run_id: row for row in brief_repo.list_for_runs(run_ids)}
+            briefs = {
+                run_id: (brief_category, brief_tags)
+                for run_id, brief_category, brief_tags in brief_repo.summaries_for_runs(
+                    run_ids
+                )
+            }
             rows: list[dict] = []
             cat_key = (category or "").strip().casefold()
             tag_key = (tag or "").strip().casefold()
-            verdict_key = (verdict or "").strip().lower()
             for run in runs:
                 article = articles.get(run.id)
                 brief = briefs.get(run.id)
                 row_category = (
                     (article[0] if article and article[0] else "")
-                    or (brief.category if brief else "")
+                    or (brief[0] if brief else "")
                 )
                 row_tags = list(article[1]) if article and article[1] else (
-                    list(brief.tags or []) if brief else []
+                    list(brief[1]) if brief else []
                 )
                 published = bool(article and article[2] == "published")
                 if cat_key and row_category.strip().casefold() != cat_key:
@@ -1383,7 +1417,15 @@ class ResearchService:
             brief = repo.get_for_run(run_id)
             if brief is None:
                 raise NotFound(f"Run {run_id} has no research brief")
-            repo.update(brief, category=category, tags=cleaned_tags)
+            repo.update(
+                brief, category=category, tags=cleaned_tags, scopes_locked=True
+            )
+            EventRepository(session, self.tenant_id).append(
+                "brief.updated",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"category": category, "tags": cleaned_tags},
+            )
             return brief_to_dict(brief)
 
     def get_run(self, run_id: int) -> dict:
