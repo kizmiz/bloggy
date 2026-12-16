@@ -174,9 +174,9 @@ bloggy mcp                               # stdio MCP server for agents</code></p
       <h2 class="serif">Tracing (optional)</h2>
       <p>
         Add <code>LOGFIRE_TOKEN</code> to <code>.env</code> or run
-        <code>bloggy init --logfire-token &lt;token&gt;</code> to send traces of agent calls, HTTP
-        requests and background jobs to Logfire. Without a token, tracing is off and nothing leaves
-        the machine. Secret-like strings are scrubbed.
+        <code>bloggy init --logfire-token &lt;token&gt;</code> to send traces of agent calls and
+        background jobs to Logfire. HTTP request tracing is intentionally not installed. Without a
+        token, tracing is off and nothing leaves the machine. Secret-like strings are scrubbed.
       </p>
 
       <h2 class="serif">Docker</h2>

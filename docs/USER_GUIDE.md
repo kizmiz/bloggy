@@ -96,8 +96,8 @@ button.
 ## Tracing (optional)
 
 Add `LOGFIRE_TOKEN` to `.env` or run `bloggy init --logfire-token <token>` to send traces of agent
-calls, HTTP requests and background jobs to Logfire. Without a token, tracing is off and nothing
-leaves the machine. Secret-like strings are scrubbed.
+calls and background jobs to Logfire. HTTP request tracing is intentionally not installed. Without
+a token, tracing is off and nothing leaves the machine. Secret-like strings are scrubbed.
 
 ## Troubleshooting
 

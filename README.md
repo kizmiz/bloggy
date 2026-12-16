@@ -93,7 +93,8 @@ of plain fades.
 
 ## Tracing (optional)
 
-Set a Logfire token to send traces of agent runs, HTTP requests and background jobs to Logfire:
+Set a Logfire token to send traces of agent runs and background jobs to Logfire (HTTP request
+instrumentation is intentionally not installed):
 
 ```bash
 uv run bloggy init --logfire-token <token>    # stored in keychain
