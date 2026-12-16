@@ -26,6 +26,12 @@ class ResearchBrief(BaseModel):
     open_questions: list[str] = Field(default_factory=list)
     uncertainties: list[str] = Field(default_factory=list)
     suggested_feedback: list[SuggestedFeedback] = Field(default_factory=list)
+    category: str = Field(
+        default="", description="Proposed main category; reuse a known category when it fits"
+    )
+    tags: list[str] = Field(
+        default_factory=list, description="3-6 proposed tags; reuse known tags when they fit"
+    )
 
 
 class StoryboardScene(BaseModel):

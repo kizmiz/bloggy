@@ -78,33 +78,59 @@ class WordPressClient:
 
     def _request(self, method: str, path: str, **kwargs) -> httpx.Response:
         url = f"{self.base_url}{path}"
-        response = self._client.request(method, url, auth=self.auth, **kwargs)
+        try:
+            response = self._client.request(method, url, auth=self.auth, **kwargs)
+        except httpx.HTTPError as exc:
+            raise WordPressError(f"Could not reach {self.base_url}: {exc}") from exc
+        if 300 <= response.status_code < 400:
+            location = response.headers.get("location") or ""
+            target = ""
+            if location:
+                from urllib.parse import urljoin, urlparse
+
+                resolved = urljoin(url, location)
+                parsed = urlparse(resolved)
+                target = f"{parsed.scheme}://{parsed.netloc}"
+            raise WordPressError(
+                f"WordPress site redirects to {target or 'another URL'}; reconnect using that URL."
+            )
         if response.status_code >= 400:
             raise WordPressError(_wordpress_error_message(response))
         return response
 
+    @staticmethod
+    def _json(response: httpx.Response) -> Any:
+        try:
+            return response.json()
+        except ValueError as exc:
+            raise WordPressError(
+                "WordPress returned a non-JSON response; check the site URL and REST API."
+            ) from exc
+
     def me(self) -> dict[str, Any]:
-        return self._request("GET", "/wp-json/wp/v2/users/me").json()
+        return self._json(self._request("GET", "/wp-json/wp/v2/users/me"))
 
     def _resolve_term(self, taxonomy: str, name: str) -> int | None:
         name = name.strip()
         if not name:
             return None
         try:
-            rows = self._request(
-                "GET",
-                f"/wp-json/wp/v2/{taxonomy}",
-                params={"search": name, "per_page": 100},
-            ).json()
+            rows = self._json(
+                self._request(
+                    "GET",
+                    f"/wp-json/wp/v2/{taxonomy}",
+                    params={"search": name, "per_page": 100},
+                )
+            )
             if isinstance(rows, list):
                 for row in rows:
                     if str(row.get("name", "")).lower() == name.lower() or str(
                         row.get("slug", "")
                     ).lower() == name.lower():
                         return int(row["id"])
-            created = self._request(
-                "POST", f"/wp-json/wp/v2/{taxonomy}", json={"name": name}
-            ).json()
+            created = self._json(
+                self._request("POST", f"/wp-json/wp/v2/{taxonomy}", json={"name": name})
+            )
             return int(created.get("id")) if created.get("id") else None
         except (WordPressError, ValueError, KeyError, TypeError):
             return None
@@ -170,7 +196,7 @@ class WordPressClient:
                 response = self._request("POST", "/wp-json/wp/v2/posts", json=payload)
             else:
                 raise
-        body = response.json()
+        body = self._json(response)
         return {
             "id": int(body.get("id", 0)),
             "link": body.get("link"),
@@ -224,7 +250,7 @@ class WordPressClient:
                 response = self._request("POST", f"/wp-json/wp/v2/posts/{post_id}", json=payload)
             else:
                 raise
-        body = response.json()
+        body = self._json(response)
         return {
             "id": int(body.get("id", post_id)),
             "link": body.get("link"),
@@ -237,5 +263,5 @@ class WordPressClient:
             response = self._request("GET", f"/wp-json/bloggy/v1/stats/{post_id}")
         except WordPressError:
             return None
-        body = response.json()
+        body = self._json(response)
         return body if isinstance(body, dict) else None

@@ -267,6 +267,21 @@ class ResearchService:
             text=text,
         )
 
+    def _known_scopes(self, session) -> dict[str, list[str]]:  # type: ignore[no-untyped-def]
+        known_categories: set[str] = set()
+        known_tags: set[str] = set()
+        article_repo = ArticleRepository(session, self.tenant_id)
+        for run_row in RunRepository(session, self.tenant_id).list(
+            include_deleted=True, limit=200
+        ):
+            article_row = article_repo.get_for_run(run_row.id)
+            if article_row is None:
+                continue
+            if article_row.category:
+                known_categories.add(article_row.category)
+            known_tags.update(article_row.tags or [])
+        return {"categories": sorted(known_categories), "tags": sorted(known_tags)}
+
     def _refresh_config(self) -> None:
         if self._config_is_default:
             self.config = load_config()
@@ -393,6 +408,7 @@ class ResearchService:
                 )
             profile = ProfileRepository(session, self.tenant_id).get()
             profile_dict = profile_to_dict(profile) if profile else None
+            known_scopes = self._known_scopes(session)
 
         try:
             self._wait_for_refines()
@@ -411,6 +427,7 @@ class ResearchService:
                 profile=profile_dict,
                 config=self.config,
                 system_prompt=system_text,
+                known_scopes=known_scopes,
             )
         except Exception as exc:  # noqa: BLE001 - surface on the run
             with session_scope() as session:
@@ -444,6 +461,8 @@ class ResearchService:
                 open_questions=brief.open_questions,
                 uncertainties=brief.uncertainties,
                 suggested_feedback=[item.model_dump() for item in brief.suggested_feedback],
+                category=brief.category,
+                tags=brief.tags,
             )
             SourceRepository(session, self.tenant_id).create_many(
                 run_id,
@@ -682,10 +701,14 @@ class ResearchService:
             profile = ProfileRepository(session, self.tenant_id).get()
             profile_dict = profile_to_dict(profile) if profile else None
             topic = run.topic
+            known_scopes = self._known_scopes(session)
 
         try:
             system_text, fragment_ids = self.prompts.assemble(
-                drafter_system_prompt(profile_dict), "drafter"
+                drafter_system_prompt(profile_dict),
+                "drafter",
+                category=brief_dict.get("category") or None,
+                tags=brief_dict.get("tags") or None,
             )
             current, usage = self.drafter(
                 topic=topic,
@@ -694,6 +717,7 @@ class ResearchService:
                 profile=profile_dict,
                 config=self.config,
                 system_prompt=system_text,
+                known_scopes=known_scopes,
             )
         except Exception as exc:  # noqa: BLE001 - surface on the run
             self._fail_draft(run_id, job.id, exc)
@@ -803,6 +827,7 @@ class ResearchService:
                     previous={"markdown": current.markdown},
                     seo_notes=[issue.model_dump() for issue in blocking],
                     system_prompt=system_text,
+                    known_scopes=known_scopes,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the current draft
                 reviews.append({"revision_error": clean_error_text(str(exc))[:500]})
@@ -1002,22 +1027,7 @@ class ResearchService:
                         }
                         for row in feedback_rows
                     ]
-                    known_categories: set[str] = set()
-                    known_tags: set[str] = set()
-                    article_repo = ArticleRepository(session, self.tenant_id)
-                    for run_row in RunRepository(session, self.tenant_id).list(
-                        include_deleted=True, limit=200
-                    ):
-                        article_row = article_repo.get_for_run(run_row.id)
-                        if article_row is None:
-                            continue
-                        if article_row.category:
-                            known_categories.add(article_row.category)
-                        known_tags.update(article_row.tags or [])
-                    known_scopes = {
-                        "categories": sorted(known_categories),
-                        "tags": sorted(known_tags),
-                    }
+                    known_scopes = self._known_scopes(session)
                     profile = ProfileRepository(session, self.tenant_id).get()
                     profile_dict = profile_to_dict(profile) if profile else None
                 fragments = self.prompts.snapshot()

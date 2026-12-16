@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from bloggy.providers.search.base import SearchResult
@@ -46,6 +47,7 @@ def researcher_user_prompt(
     topic: str,
     sources: list[SearchResult],
     references: list[str] | None = None,
+    known_scopes: dict[str, list[str]] | None = None,
 ) -> str:
     blocks = [f"Topic: {topic}", "Supplied sources:"]
     if not sources:
@@ -65,8 +67,15 @@ def researcher_user_prompt(
         for index, text in enumerate(references, start=1):
             blocks.append(f"[R{index}] {text[:3000]}")
 
+    if known_scopes and (known_scopes.get("categories") or known_scopes.get("tags")):
+        blocks.append(
+            "Known categories and tags (reuse when they fit; propose new ones only if needed):\n"
+            + json.dumps(known_scopes, indent=2)
+        )
+
     blocks.append(
         "Return a research brief: angle, thesis, outline, key claims with source URLs, "
-        "open questions, uncertainties, and suggested feedback options."
+        "open questions, uncertainties, suggested feedback options, and a proposed category "
+        "and tags."
     )
     return "\n\n".join(blocks)

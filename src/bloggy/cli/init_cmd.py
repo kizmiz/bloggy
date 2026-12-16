@@ -179,6 +179,22 @@ def run_init(
         _store_key(explicit_key)
     else:
         stored_key = get_stored_key(provider)
+        found = get_dotenv_key(provider) if not env_value else None
+        dotenv_key: str | None = None
+        dotenv_source = None
+        if found:
+            dotenv_key, dotenv_source = found
+            if dotenv_key != stored_key:
+                if _key_valid(dotenv_key):
+                    _store_key(dotenv_key)
+                    stored_key = dotenv_key
+                    typer.echo(f"Using {env_name} from {dotenv_source}")
+                else:
+                    typer.echo(
+                        f"{env_name} in {dotenv_source} was rejected. Update it or pass --api-key."
+                    )
+                    if stored_key is None:
+                        raise typer.Exit(code=2)
         if stored_key is not None:
             if not _key_valid(stored_key):
                 if env_value:
@@ -209,31 +225,20 @@ def run_init(
                     typer.echo("The provider rejected that key too.")
                 if not recovered:
                     raise typer.Exit(code=2)
-        else:
-            found = get_dotenv_key(provider)
-            if found:
-                dotenv_key, source = found
-                typer.echo(f"Using {env_name} from {source}")
-                if not _key_valid(dotenv_key):
-                    typer.echo(
-                        f"{env_name} in {source} was rejected. Update it or pass --api-key."
-                    )
-                    raise typer.Exit(code=2)
-                _store_key(dotenv_key)
-            elif interactive:
-                for _ in range(3):
-                    entered = typer.prompt(
-                        f"{provider} API key (leave blank to skip)", hide_input=True, default=""
-                    )
-                    candidate = entered.strip()
-                    if not candidate:
-                        break
-                    if _key_valid(candidate):
-                        _store_key(candidate)
-                        break
-                    typer.echo("The provider rejected that API key.")
-                else:
-                    raise typer.Exit(code=2)
+        elif dotenv_key is None and interactive:
+            for _ in range(3):
+                entered = typer.prompt(
+                    f"{provider} API key (leave blank to skip)", hide_input=True, default=""
+                )
+                candidate = entered.strip()
+                if not candidate:
+                    break
+                if _key_valid(candidate):
+                    _store_key(candidate)
+                    break
+                typer.echo("The provider rejected that API key.")
+            else:
+                raise typer.Exit(code=2)
 
     # Logfire tracing is optional: explicit flag, existing storage, .env, then prompt.
     logfire_to_store = logfire_token.strip() if logfire_token and logfire_token.strip() else None

@@ -84,8 +84,14 @@ def _stable_prompt(topic: str, brief: dict[str, Any], sources: list[dict[str, An
 def _volatile_prompt(
     previous: dict[str, Any] | None = None,
     seo_notes: list[dict[str, Any]] | None = None,
+    known_scopes: dict[str, list[str]] | None = None,
 ) -> str:
     blocks = []
+    if known_scopes and (known_scopes.get("categories") or known_scopes.get("tags")):
+        blocks.append(
+            "Known categories and tags (reuse when they fit):\n"
+            + json.dumps(known_scopes, indent=2)
+        )
     if previous:
         blocks.append("Current draft:\n" + previous.get("markdown", ""))
     if seo_notes:
@@ -107,9 +113,10 @@ def _user_prompt(
     sources: list[dict[str, Any]],
     previous: dict[str, Any] | None = None,
     seo_notes: list[dict[str, Any]] | None = None,
+    known_scopes: dict[str, list[str]] | None = None,
 ):
     stable = _stable_prompt(topic, brief, sources)
-    volatile = _volatile_prompt(previous, seo_notes)
+    volatile = _volatile_prompt(previous, seo_notes, known_scopes)
     # Cache the brief and sources so the first revision reads what the draft wrote.
     return [stable, CachePoint(), volatile]
 
@@ -124,6 +131,7 @@ def run_drafter(
     previous: dict[str, Any] | None = None,
     seo_notes: list[dict[str, Any]] | None = None,
     system_prompt: str | None = None,
+    known_scopes: dict[str, list[str]] | None = None,
 ) -> tuple[ArticleDraft, dict[str, Any]]:
     if config.provider != "anthropic":
         raise DraftError(f"Provider {config.provider!r} is not wired yet.")
@@ -139,7 +147,9 @@ def run_drafter(
         model_settings=anthropic_model_settings(),
     )
     try:
-        result = agent.run_sync(_user_prompt(topic, brief, sources, previous, seo_notes))
+        result = agent.run_sync(
+            _user_prompt(topic, brief, sources, previous, seo_notes, known_scopes)
+        )
     except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
         raise DraftError(f"Drafter failed: {clean_provider_error(exc)}") from exc
 

@@ -246,10 +246,13 @@ class PerformanceService:
             existing_post_id = existing.wp_post_id if existing is not None else None
             existing_status = existing.status if existing is not None else None
             existing_url = existing.url if existing is not None else None
+            existing_site_url = existing.site_url if existing is not None else ""
         config_now = load_config() if self._config_is_default else self.config
-        configured_host = _site_host(normalize_wordpress_url(config_now.wordpress_url or ""))
-        if existing_post_id and existing_url and configured_host:
-            if _site_host(existing_url) != configured_host:
+        configured_url = normalize_wordpress_url(config_now.wordpress_url or "")
+        configured_host = _site_host(configured_url)
+        guard_url = existing_site_url or existing_url
+        if existing_post_id and guard_url and configured_host:
+            if _site_host(guard_url) != configured_host:
                 existing_post_id = None
                 existing_status = None
         client = None
@@ -312,6 +315,7 @@ class PerformanceService:
                 status="published" if (mode == "publish" or keep_live) else "draft",
                 wp_post_id=result.get("id"),
                 url=result.get("link"),
+                site_url=configured_url,
             )
             if mode == "publish" or keep_live:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
@@ -401,7 +405,7 @@ class PerformanceService:
                     "No WordPress post is linked to this run; record metrics manually."
                 )
             post_id = publication.wp_post_id
-            publication_url = publication.url
+            publication_url = publication.site_url or publication.url
         config_now = load_config() if self._config_is_default else self.config
         configured_host = _site_host(normalize_wordpress_url(config_now.wordpress_url or ""))
         if publication_url and configured_host and _site_host(publication_url) != configured_host:

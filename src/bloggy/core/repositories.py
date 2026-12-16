@@ -274,6 +274,8 @@ class BriefRepository:
         open_questions: list,
         uncertainties: list,
         suggested_feedback: list,
+        category: str = "",
+        tags: list | None = None,
     ) -> ResearchBrief:
         brief = ResearchBrief(
             tenant_id=self.tenant_id,
@@ -285,6 +287,8 @@ class BriefRepository:
             open_questions=open_questions,
             uncertainties=uncertainties,
             suggested_feedback=suggested_feedback,
+            category=category,
+            tags=tags or [],
         )
         self.session.add(brief)
         self.session.commit()
@@ -966,6 +970,7 @@ class PublicationRepository:
         status: str,
         wp_post_id: int | None = None,
         url: str | None = None,
+        site_url: str = "",
     ) -> Publication:
         row = Publication(
             tenant_id=self.tenant_id,
@@ -976,6 +981,7 @@ class PublicationRepository:
             status=status,
             wp_post_id=wp_post_id,
             url=url,
+            site_url=site_url or "",
         )
         self.session.add(row)
         self.session.commit()
@@ -1259,6 +1265,7 @@ def publication_to_dict(publication: Publication) -> dict:
         "status": publication.status,
         "wp_post_id": publication.wp_post_id,
         "url": publication.url,
+        "site_url": publication.site_url or "",
         "error": publication.error,
         "published_at": (
             publication.published_at.isoformat() if publication.published_at else None
@@ -1348,6 +1355,8 @@ def brief_to_dict(brief: ResearchBrief) -> dict:
         "open_questions": brief.open_questions or [],
         "uncertainties": brief.uncertainties or [],
         "suggested_feedback": brief.suggested_feedback or [],
+        "category": brief.category or "",
+        "tags": brief.tags or [],
     }
 
 

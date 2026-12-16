@@ -31,6 +31,7 @@ def run_researcher(
     config: Config,
     system_prompt: str | None = None,
     reference_files: list[dict[str, Any]] | None = None,
+    known_scopes: dict[str, list[str]] | None = None,
 ) -> tuple[ResearchBrief, dict[str, Any]]:
     if config.provider != "anthropic":
         raise ResearchError(
@@ -43,7 +44,7 @@ def run_researcher(
         )
 
     system_prompt = system_prompt or researcher_system_prompt(profile)
-    user_prompt: Any = researcher_user_prompt(topic, sources, references)
+    user_prompt: Any = researcher_user_prompt(topic, sources, references, known_scopes)
     if reference_files:
         attachments = [
             BinaryContent(data=item["data"], media_type=item["media_type"])

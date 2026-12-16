@@ -57,7 +57,8 @@ class PromptStore:
                 for fragment in repo.fragments(active_only=True)
                 if fragment.agent_role == agent_role
                 and (
-                    fragment.scope_type == "global"
+                    agent_role == "researcher"
+                    or fragment.scope_type == "global"
                     or (
                         fragment.scope_type == "category"
                         and fragment.scope_value.strip().casefold() == category_key

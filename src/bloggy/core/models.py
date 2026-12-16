@@ -116,6 +116,8 @@ class ResearchBrief(Base):
     open_questions: Mapped[list] = mapped_column(JSON, default=list)
     uncertainties: Mapped[list] = mapped_column(JSON, default=list)
     suggested_feedback: Mapped[list] = mapped_column(JSON, default=list)
+    category: Mapped[str] = mapped_column(String(120), default="")
+    tags: Mapped[list] = mapped_column(JSON, default=list)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
@@ -329,6 +331,7 @@ class Publication(Base):
     status: Mapped[str] = mapped_column(String(32), default="draft")
     wp_post_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    site_url: Mapped[str] = mapped_column(String(500), default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

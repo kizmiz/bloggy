@@ -370,3 +370,55 @@ def _fake_managing_editor_for_test():
         )
 
     return advisor
+
+
+def test_wordpress_network_and_redirect_errors() -> None:
+    import httpx
+
+    from bloggy.providers.wordpress import WordPressClient, WordPressError
+
+    def connect_error(request):
+        raise httpx.ConnectError("dns failed")
+
+    client = WordPressClient(
+        "https://site.example",
+        "user",
+        "pass",
+        client=httpx.Client(transport=httpx.MockTransport(connect_error)),
+    )
+    with pytest.raises(WordPressError) as excinfo:
+        client.me()
+    assert "Could not reach" in str(excinfo.value)
+
+    def redirect(request):
+        return httpx.Response(
+            301, headers={"location": "https://www.site.example/wp-json/wp/v2/users/me"}
+        )
+
+    client = WordPressClient(
+        "https://site.example",
+        "user",
+        "pass",
+        client=httpx.Client(transport=httpx.MockTransport(redirect)),
+    )
+    with pytest.raises(WordPressError) as excinfo:
+        client.me()
+    assert "redirects to https://www.site.example;" in str(excinfo.value)
+    assert "/wp-json" not in str(excinfo.value)
+
+
+def test_researcher_uses_previously_scoped_fragments(db: str) -> None:
+    from bloggy.core.repositories import PromptRepository
+    from bloggy.services.prompts import PromptStore
+
+    with session_scope() as session:
+        PromptRepository(session).create_fragment(
+            scope_type="category",
+            scope_value="ML",
+            agent_role="researcher",
+            text="Prefer primary sources.",
+            rationale="old",
+            provenance=[],
+        )
+    fragments = PromptStore().active_for("researcher")
+    assert fragments and fragments[0]["text"] == "Prefer primary sources."
