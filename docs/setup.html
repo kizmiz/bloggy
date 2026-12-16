@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Bloggy setup: hand the install to your coding agent, or do it manually." />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <title>Bloggy setup</title>
+    <style>
+      :root {
+        --paper: #edede8;
+        --field: #f6f6f2;
+        --band: #e5e5df;
+        --ink: #1a1d21;
+        --body: #3b4247;
+        --muted: #6a7176;
+        --rule: #d3d3cc;
+        --blue: #2b4c8c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font: 16px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .serif { font-family: Charter, "Iowan Old Style", Georgia, serif; letter-spacing: -0.01em; }
+      main { width: min(760px, 90vw); margin: 0 auto; padding: 48px 0 96px; }
+      .top { display: flex; align-items: center; gap: 12px; font-size: 15px; }
+      .top img { width: 36px; height: 34px; image-rendering: pixelated; }
+      .top a { color: var(--muted); text-decoration: none; }
+      .top a:hover { color: var(--ink); }
+      h1 { font-size: clamp(34px, 5vw, 46px); line-height: 1.08; margin: 32px 0 12px; font-weight: 600; }
+      h2 { font-size: 24px; line-height: 1.2; margin: 44px 0 10px; font-weight: 600; }
+      h3 { font-size: 17px; margin: 24px 0 6px; }
+      p, li { color: var(--body); }
+      p { margin: 10px 0; max-width: 68ch; }
+      ul, ol { padding-left: 22px; max-width: 68ch; }
+      li { margin: 5px 0; }
+      a { color: var(--blue); }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        background: var(--band);
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+      pre {
+        background: var(--field);
+        border: 1px solid var(--rule);
+        border-radius: 14px;
+        padding: 16px 18px;
+        overflow-x: auto;
+        font-size: 13px;
+        line-height: 1.65;
+        white-space: pre-wrap;
+      }
+      pre code { background: none; padding: 0; font-size: inherit; }
+      .note { border-left: 2px solid var(--blue); padding: 2px 0 2px 16px; margin: 20px 0; color: var(--body); }
+      .foot { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="top">
+        <img src="favicon.svg" alt="" />
+        <a href="./">Bloggy docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Setup</span>
+      </div>
+
+      <h1 class="serif">Set up Bloggy</h1>
+      <p>
+        Pick one: give the install to your coding agent (Claude Code, Cursor, Codex, Hermes, or any
+        agent with shell access), or run the commands yourself.
+      </p>
+
+      <h2 class="serif">1. Prompt your coding agent</h2>
+      <p>Paste this into your coding agent from the folder where you want Bloggy to live:</p>
+      <pre><code>Set up Bloggy on this machine.
+
+1. Clone https://github.com/kizmiz/bloggy and cd into it.
+2. Check prerequisites: uv, Node 20+, and ffmpeg. Install anything missing
+   (Homebrew on macOS, or uv's installer for uv).
+3. Run `uv sync --extra dev` and `cd web &amp;&amp; npm install &amp;&amp; npm run build`.
+4. If `.env` exists, use its keys; never print, echo, or commit key values.
+   If it does not exist, ask me for my ANTHROPIC_API_KEY (and optional
+   LOGFIRE_TOKEN) and write them to `.env` with 0600 permissions.
+5. Run `uv run bloggy init --yes --skip-validation` (or interactive
+   `uv run bloggy init` if I want to answer the profile questions), then
+   `uv run bloggy doctor`.
+6. If I want explainer videos, run `uv run bloggy video-setup` (it reuses an
+   existing Manim venv such as ~/tools/manim-venv when present).
+7. Run `uv run bloggy ping` to confirm the daemon starts, and tell me the URL
+   (http://127.0.0.1:7373).
+
+Report what works and what is missing. Do not run research or spend API
+credits without asking me first.</code></pre>
+      <p class="note">
+        The agent should never print API keys, commit <code>.env</code>, or start a paid research
+        run without your say-so.
+      </p>
+
+      <h2 class="serif">2. Manual setup</h2>
+      <h3>Prerequisites</h3>
+      <ul>
+        <li><code>uv</code> (Python 3.13 is managed by uv)</li>
+        <li>Node 20+ and npm (for the web UI)</li>
+        <li><code>ffmpeg</code> for video/audio processing (<code>brew install ffmpeg</code>)</li>
+        <li>Optional: Manim Community and LaTeX for explainer videos (TinyTeX works)</li>
+      </ul>
+      <h3>Install and run</h3>
+      <pre><code>git clone https://github.com/kizmiz/bloggy.git
+cd bloggy
+
+# Keys stay local. Copy the example and fill it in (never commit .env):
+cp .env.example .env
+
+uv sync --extra dev
+cd web &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; cd ..
+
+# Guided setup: profile, provider key, database, optional voice/Telegram/Logfire
+uv run bloggy init
+uv run bloggy doctor
+uv run bloggy video-setup    # optional: reuse existing Manim or create ~/.bloggy/render/env
+uv run bloggy ping           # starts the daemon and records a test event</code></pre>
+      <p>Or start everything with one script:</p>
+      <pre><code>./startup.sh</code></pre>
+      <p>Open <code>http://127.0.0.1:7373</code>. Everything local lives under <code>~/.bloggy</code>.</p>
+
+      <h3>Docker (one-line deployment)</h3>
+      <pre><code>cp .env.example .env      # fill in ANTHROPIC_API_KEY locally
+docker compose up -d --build</code></pre>
+      <p>
+        Served on <code>http://127.0.0.1:7373</code> with data in the <code>bloggy_data</code>
+        volume. <code>.env</code> is gitignored and excluded from the image; keys are passed only
+        at runtime.
+      </p>
+
+      <p class="foot">
+        Next: <a href="guide.html">User guide</a> · <a href="hermes.html">Hermes integration</a>
+      </p>
+    </main>
+  </body>
+</html>

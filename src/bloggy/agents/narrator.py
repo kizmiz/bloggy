@@ -1,0 +1,80 @@
+"""Narrator agent: turns an approved article into a spoken-word audio script."""
+
+from __future__ import annotations
+
+import os
+from typing import Any
+
+from pydantic_ai import Agent
+from pydantic_ai.models.anthropic import AnthropicModel
+
+from bloggy.agents.schemas import NarrationScript
+from bloggy.agents.settings import anthropic_model_settings
+from bloggy.agents.usage import usage_to_dict
+from bloggy.core.config import Config
+from bloggy.core.secrets import get_key
+
+NARRATOR_CORE = """You are the Narrator in Bloggy, a local newsroom.
+
+Turn the article into a spoken-word narration script for audio.
+
+Rules:
+- Write for the ear: short sentences, natural rhythm, one idea per paragraph.
+- No markdown, headings, bullets, links or image captions. Read URLs never.
+- Keep every fact, number and caveat from the article. Do not invent anything.
+- Open with a hook that states the question; close with the takeaway.
+- About 140 spoken words per minute. Do not add meta commentary or intro/outro fluff.
+- Return the script as plain text in the `script` field.
+"""
+
+
+class NarratorError(RuntimeError):
+    pass
+
+
+def narrator_system_prompt(profile: dict[str, Any] | None) -> str:
+    parts = [NARRATOR_CORE]
+    if profile:
+        context = []
+        if profile.get("audience"):
+            context.append(f"Audience: {profile['audience']}")
+        if profile.get("tone"):
+            context.append(f"Preferred tone: {profile['tone']}")
+        if context:
+            parts.append("Editor context:\n" + "\n".join(f"- {line}" for line in context))
+    return "\n\n".join(parts)
+
+
+def run_narrator(
+    *,
+    article: dict[str, Any],
+    profile: dict[str, Any] | None,
+    config: Config,
+    system_prompt: str | None = None,
+) -> tuple[NarrationScript, dict[str, Any]]:
+    if config.provider != "anthropic":
+        raise NarratorError(f"Provider {config.provider!r} is not wired yet.")
+    key = get_key("anthropic")
+    if not key:
+        raise NarratorError("No Anthropic API key found. Run `bloggy init`.")
+    os.environ.setdefault("ANTHROPIC_API_KEY", key)
+
+    agent = Agent(
+        model=AnthropicModel(config.model),
+        output_type=NarrationScript,
+        system_prompt=system_prompt or narrator_system_prompt(profile),
+        name="narrator",
+        model_settings=anthropic_model_settings(),
+    )
+    prompt = (
+        f"Title: {article.get('title', '')}\n"
+        f"Summary: {article.get('summary', '')}\n\n"
+        "Article:\n"
+        f"{article.get('markdown', '')}\n\n"
+        "Write the narration script now."
+    )
+    try:
+        result = agent.run_sync(prompt)
+    except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
+        raise NarratorError(f"Narrator failed: {exc}") from exc
+    return result.output, usage_to_dict(result.usage)

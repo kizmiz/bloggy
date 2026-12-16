@@ -1,0 +1,157 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="description" content="Bloggy + Hermes integration: agentic and manual setup." />
+    <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <title>Bloggy + Hermes</title>
+    <style>
+      :root {
+        --paper: #edede8;
+        --field: #f6f6f2;
+        --band: #e5e5df;
+        --ink: #1a1d21;
+        --body: #3b4247;
+        --muted: #6a7176;
+        --rule: #d3d3cc;
+        --blue: #2b4c8c;
+      }
+      * { box-sizing: border-box; }
+      body {
+        margin: 0;
+        background: var(--paper);
+        color: var(--ink);
+        font: 16px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        -webkit-font-smoothing: antialiased;
+      }
+      .serif { font-family: Charter, "Iowan Old Style", Georgia, serif; letter-spacing: -0.01em; }
+      main { width: min(760px, 90vw); margin: 0 auto; padding: 48px 0 96px; }
+      .top { display: flex; align-items: center; gap: 12px; font-size: 15px; }
+      .top img { width: 36px; height: 34px; image-rendering: pixelated; }
+      .top a { color: var(--muted); text-decoration: none; }
+      .top a:hover { color: var(--ink); }
+      h1 { font-size: clamp(34px, 5vw, 46px); line-height: 1.08; margin: 32px 0 12px; font-weight: 600; }
+      h2 { font-size: 24px; line-height: 1.2; margin: 44px 0 10px; font-weight: 600; }
+      h3 { font-size: 17px; margin: 24px 0 6px; }
+      p, li { color: var(--body); }
+      p { margin: 10px 0; max-width: 68ch; }
+      ul, ol { padding-left: 22px; max-width: 68ch; }
+      li { margin: 5px 0; }
+      a { color: var(--blue); }
+      code {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 0.88em;
+        background: var(--band);
+        padding: 2px 6px;
+        border-radius: 5px;
+      }
+      pre {
+        background: var(--field);
+        border: 1px solid var(--rule);
+        border-radius: 14px;
+        padding: 16px 18px;
+        overflow-x: auto;
+        font-size: 13px;
+        line-height: 1.65;
+        white-space: pre-wrap;
+      }
+      pre code { background: none; padding: 0; font-size: inherit; }
+      .note { border-left: 2px solid var(--blue); padding: 2px 0 2px 16px; margin: 20px 0; color: var(--body); }
+      .foot { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
+    </style>
+  </head>
+  <body>
+    <main>
+      <div class="top">
+        <img src="favicon.svg" alt="" />
+        <a href="./">Bloggy docs</a>
+        <span aria-hidden="true">/</span>
+        <span>Hermes integration</span>
+      </div>
+
+      <h1 class="serif">Bloggy + Hermes</h1>
+      <p>
+        The Hermes plugin is packaging over Bloggy's own MCP server. Hermes drives the same local
+        daemon the web UI uses, through <code>bloggy mcp</code>; no Python imports into Hermes and
+        no second database. The package lives in
+        <code>hermes-plugin/</code> in the Bloggy repo (<code>plugin.json</code>,
+        <code>mcp.json</code>, <code>skills/bloggy/SKILL.md</code>).
+      </p>
+
+      <h2 class="serif">1. Agentic setup (let Hermes install it)</h2>
+      <p>Paste this into Hermes:</p>
+      <pre><code>Set up the Bloggy Hermes plugin on this machine.
+
+1. Make sure Bloggy itself is installed and healthy:
+   `uv run bloggy doctor` and `uv run bloggy ping` (daemon at http://127.0.0.1:7373).
+   If Bloggy is missing, set it up first from https://github.com/kizmiz/bloggy.
+2. Install the plugin package from the `hermes-plugin/` folder of the Bloggy repo
+   (copy it into Hermes' plugin directory, or install the standalone repo when
+   it is published). Its mcp.json starts the MCP server with:
+   command: bloggy, args: ["mcp"].
+3. Verify Hermes sees the bloggy_* tools: create/get/list run, accept/reject
+   research and article, update source, submit feedback, refine, costs, prompt
+   timeline/checkout, render video, synthesize audio, publish, metrics,
+   generate/list/apply proposals, digest, export training.
+4. Read `hermes-plugin/skills/bloggy/SKILL.md` and follow its workflow:
+   research -> show brief and suggested feedback -> wait for my decision ->
+   draft -> show draft -> record feedback -> refine.
+5. Never accept or reject research or articles on my behalf without explicit
+   instruction. Never print API keys or tokens.</code></pre>
+      <p class="note">
+        The plugin is optional packaging: Bloggy works standalone from its CLI, web UI and any MCP
+        client. Hermes publishing to WordPress can also delegate to the WordPress.com MCP server.
+      </p>
+
+      <h2 class="serif">2. Manual setup</h2>
+      <h3>Install Bloggy first</h3>
+      <pre><code>git clone https://github.com/kizmiz/bloggy.git
+cd bloggy
+uv sync --extra dev
+cd web &amp;&amp; npm install &amp;&amp; npm run build &amp;&amp; cd ..
+uv run bloggy init
+uv run bloggy ping</code></pre>
+      <h3>Install the plugin package</h3>
+      <p>
+        Copy the <code>hermes-plugin/</code> folder into Hermes' plugin directory (or clone the
+        standalone plugin repository once published). The package contains:
+      </p>
+      <ul>
+        <li><code>plugin.json</code> — manifest and metadata.</li>
+        <li><code>mcp.json</code> — stdio MCP server pointing at <code>bloggy mcp</code>.</li>
+        <li><code>skills/bloggy/SKILL.md</code> — the research → review → refine workflow and feedback vocabulary.</li>
+      </ul>
+      <h3>Or add the MCP server directly</h3>
+      <p>If Hermes reads an MCP config file, add:</p>
+      <pre><code>{
+  "mcpServers": {
+    "bloggy": {
+      "command": "bloggy",
+      "args": ["mcp"]
+    }
+  }
+}</code></pre>
+      <p>
+        If <code>bloggy</code> is not on Hermes' <code>PATH</code>, use the absolute path to the
+        Bloggy environment's executable (for example
+        <code>/path/to/bloggy/.venv/bin/bloggy</code>).
+      </p>
+      <h3>Check it works</h3>
+      <pre><code>bloggy doctor          # daemon, keys, database, render env
+bloggy mcp             # starts the stdio MCP server (Ctrl+C to stop)
+bloggy telegram link   # optional: approve gates from your phone
+bloggy audio-script 1  # optional: narration workflow over the same API</code></pre>
+      <p>
+        In Hermes, ask it to call <code>bloggy_list_runs</code> or
+        <code>bloggy_create_run</code>; if tools appear, the plugin is wired correctly. Every action
+        Hermes takes is visible live in the Bloggy web UI.
+      </p>
+
+      <p class="foot">
+        <a href="setup.html">Setup</a> · <a href="guide.html">User guide</a> ·
+        <a href="https://github.com/kizmiz/bloggy/tree/main/hermes-plugin">Plugin source</a>
+      </p>
+    </main>
+  </body>
+</html>

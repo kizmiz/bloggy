@@ -9,14 +9,19 @@ from bloggy.core.models import (
     DEFAULT_TENANT,
     Article,
     ArticleVersion,
+    AudioTrack,
+    ChannelLink,
+    EditProposal,
     Event,
     Feedback,
     Job,
+    PerformanceMetric,
     Profile,
     PromptCommit,
     PromptFragment,
     PromptFragmentVersion,
     PromptSnapshot,
+    Publication,
     Reference,
     ResearchBrief,
     Run,
@@ -834,6 +839,426 @@ class PromptRepository:
         self.session.commit()
         self.session.refresh(commit)
         return commit
+
+
+class AudioRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        article_id: int,
+        *,
+        provider: str,
+        voice: str,
+        script: str = "",
+        fmt: str = "mp3",
+    ) -> AudioTrack:
+        row = AudioTrack(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            article_id=article_id,
+            provider=provider,
+            voice=voice,
+            script=script,
+            format=fmt,
+            chars=len(script),
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def get(self, audio_id: int) -> AudioTrack | None:
+        return self.session.scalar(
+            select(AudioTrack).where(
+                AudioTrack.tenant_id == self.tenant_id, AudioTrack.id == audio_id
+            )
+        )
+
+    def latest_for_run(self, run_id: int) -> AudioTrack | None:
+        return self.session.scalar(
+            select(AudioTrack)
+            .where(AudioTrack.tenant_id == self.tenant_id, AudioTrack.run_id == run_id)
+            .order_by(AudioTrack.id.desc())
+            .limit(1)
+        )
+
+    def active_for_run(self, run_id: int) -> AudioTrack | None:
+        return self.session.scalar(
+            select(AudioTrack)
+            .where(
+                AudioTrack.tenant_id == self.tenant_id,
+                AudioTrack.run_id == run_id,
+                AudioTrack.status.in_(("queued", "synthesizing")),
+            )
+            .order_by(AudioTrack.id.desc())
+            .limit(1)
+        )
+
+    def incomplete(self) -> list[AudioTrack]:
+        return list(
+            self.session.scalars(
+                select(AudioTrack).where(
+                    AudioTrack.tenant_id == self.tenant_id,
+                    AudioTrack.status.in_(("queued", "synthesizing")),
+                )
+            )
+        )
+
+    def update(self, audio: AudioTrack, **fields) -> AudioTrack:
+        for key, value in fields.items():
+            if hasattr(audio, key):
+                setattr(audio, key, value)
+        audio.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(audio)
+        return audio
+
+
+class PublicationRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        article_id: int,
+        *,
+        target: str,
+        mode: str,
+        status: str,
+        wp_post_id: int | None = None,
+        url: str | None = None,
+    ) -> Publication:
+        row = Publication(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            article_id=article_id,
+            target=target,
+            mode=mode,
+            status=status,
+            wp_post_id=wp_post_id,
+            url=url,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def get(self, publication_id: int) -> Publication | None:
+        return self.session.scalar(
+            select(Publication).where(
+                Publication.tenant_id == self.tenant_id, Publication.id == publication_id
+            )
+        )
+
+    def latest_for_run(self, run_id: int) -> Publication | None:
+        return self.session.scalar(
+            select(Publication)
+            .where(Publication.tenant_id == self.tenant_id, Publication.run_id == run_id)
+            .order_by(Publication.id.desc())
+            .limit(1)
+        )
+
+    def update(self, publication: Publication, **fields) -> Publication:
+        for key, value in fields.items():
+            if hasattr(publication, key):
+                setattr(publication, key, value)
+        publication.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(publication)
+        return publication
+
+
+class PerformanceRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        *,
+        source: str = "manual",
+        views: int = 0,
+        clicks: int = 0,
+        impressions: int = 0,
+        ctr: float | None = None,
+        avg_position: float | None = None,
+        raw: dict | None = None,
+    ) -> PerformanceMetric:
+        row = PerformanceMetric(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            source=source,
+            views=views,
+            clicks=clicks,
+            impressions=impressions,
+            ctr=ctr,
+            avg_position=avg_position,
+            raw=raw or {},
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def latest_for_run(self, run_id: int) -> PerformanceMetric | None:
+        return self.session.scalar(
+            select(PerformanceMetric)
+            .where(
+                PerformanceMetric.tenant_id == self.tenant_id,
+                PerformanceMetric.run_id == run_id,
+            )
+            .order_by(PerformanceMetric.id.desc())
+            .limit(1)
+        )
+
+    def history(self, run_id: int, limit: int = 30) -> list[PerformanceMetric]:
+        rows = list(
+            self.session.scalars(
+                select(PerformanceMetric)
+                .where(
+                    PerformanceMetric.tenant_id == self.tenant_id,
+                    PerformanceMetric.run_id == run_id,
+                )
+                .order_by(PerformanceMetric.id.desc())
+                .limit(limit)
+            )
+        )
+        return list(reversed(rows))
+
+    def latest_all(self) -> list[PerformanceMetric]:
+        """Latest metric row per run."""
+        rows = list(
+            self.session.scalars(
+                select(PerformanceMetric)
+                .where(PerformanceMetric.tenant_id == self.tenant_id)
+                .order_by(PerformanceMetric.id.desc())
+            )
+        )
+        seen: set[int] = set()
+        latest: list[PerformanceMetric] = []
+        for row in rows:
+            if row.run_id not in seen:
+                seen.add(row.run_id)
+                latest.append(row)
+        return latest
+
+
+class ProposalRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create(
+        self,
+        run_id: int,
+        *,
+        headline: str,
+        rationale: str = "",
+        evidence: str = "",
+        proposed_markdown: str = "",
+    ) -> EditProposal:
+        row = EditProposal(
+            tenant_id=self.tenant_id,
+            run_id=run_id,
+            headline=headline,
+            rationale=rationale,
+            evidence=evidence,
+            proposed_markdown=proposed_markdown,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def get(self, proposal_id: int) -> EditProposal | None:
+        return self.session.scalar(
+            select(EditProposal).where(
+                EditProposal.tenant_id == self.tenant_id, EditProposal.id == proposal_id
+            )
+        )
+
+    def for_run(self, run_id: int) -> list[EditProposal]:
+        return list(
+            self.session.scalars(
+                select(EditProposal)
+                .where(EditProposal.tenant_id == self.tenant_id, EditProposal.run_id == run_id)
+                .order_by(EditProposal.id.desc())
+            )
+        )
+
+    def pending(self) -> list[EditProposal]:
+        return list(
+            self.session.scalars(
+                select(EditProposal)
+                .where(
+                    EditProposal.tenant_id == self.tenant_id,
+                    EditProposal.status == "proposed",
+                )
+                .order_by(EditProposal.id.desc())
+            )
+        )
+
+    def update(self, proposal: EditProposal, **fields) -> EditProposal:
+        for key, value in fields.items():
+            if hasattr(proposal, key):
+                setattr(proposal, key, value)
+        proposal.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(proposal)
+        return proposal
+
+
+class ChannelRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def create_pairing(
+        self, channel: str, code: str, expires_at
+    ) -> ChannelLink:  # type: ignore[no-untyped-def]
+        row = ChannelLink(
+            tenant_id=self.tenant_id,
+            channel=channel,
+            pairing_code=code,
+            code_expires_at=expires_at,
+        )
+        self.session.add(row)
+        self.session.commit()
+        self.session.refresh(row)
+        return row
+
+    def by_code(self, channel: str, code: str) -> ChannelLink | None:
+        return self.session.scalar(
+            select(ChannelLink).where(
+                ChannelLink.tenant_id == self.tenant_id,
+                ChannelLink.channel == channel,
+                ChannelLink.pairing_code == code,
+            )
+        )
+
+    def linked(self, channel: str) -> list[ChannelLink]:
+        return list(
+            self.session.scalars(
+                select(ChannelLink).where(
+                    ChannelLink.tenant_id == self.tenant_id,
+                    ChannelLink.channel == channel,
+                    ChannelLink.chat_id.is_not(None),
+                )
+            )
+        )
+
+    def is_linked(self, channel: str, chat_id: str) -> bool:
+        return (
+            self.session.scalar(
+                select(ChannelLink.id).where(
+                    ChannelLink.tenant_id == self.tenant_id,
+                    ChannelLink.channel == channel,
+                    ChannelLink.chat_id == chat_id,
+                )
+            )
+            is not None
+        )
+
+    def link_chat(self, link: ChannelLink, chat_id: str, username: str | None) -> ChannelLink:
+        link.chat_id = chat_id
+        link.username = username
+        link.pairing_code = None
+        link.code_expires_at = None
+        link.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(link)
+        return link
+
+    def unlink_all(self, channel: str) -> int:
+        rows = self.linked(channel)
+        for row in rows:
+            self.session.delete(row)
+        self.session.commit()
+        return len(rows)
+
+
+def audio_to_dict(audio: AudioTrack) -> dict:
+    return {
+        "id": audio.id,
+        "run_id": audio.run_id,
+        "status": audio.status,
+        "provider": audio.provider,
+        "voice": audio.voice,
+        "format": audio.format,
+        "script": audio.script,
+        "chars": audio.chars,
+        "cost_usd": audio.cost_usd,
+        "duration_s": audio.duration_s,
+        "error": audio.error,
+        "has_audio": bool(audio.audio_key),
+        "audio_key": audio.audio_key,
+        "created_at": audio.created_at.isoformat() if audio.created_at else None,
+        "updated_at": audio.updated_at.isoformat() if audio.updated_at else None,
+    }
+
+
+def publication_to_dict(publication: Publication) -> dict:
+    return {
+        "id": publication.id,
+        "run_id": publication.run_id,
+        "target": publication.target,
+        "mode": publication.mode,
+        "status": publication.status,
+        "wp_post_id": publication.wp_post_id,
+        "url": publication.url,
+        "error": publication.error,
+        "published_at": (
+            publication.published_at.isoformat() if publication.published_at else None
+        ),
+    }
+
+
+def metric_to_dict(metric: PerformanceMetric) -> dict:
+    return {
+        "id": metric.id,
+        "run_id": metric.run_id,
+        "source": metric.source,
+        "views": metric.views,
+        "clicks": metric.clicks,
+        "impressions": metric.impressions,
+        "ctr": metric.ctr,
+        "avg_position": metric.avg_position,
+        "raw": metric.raw or {},
+        "collected_at": metric.collected_at.isoformat() if metric.collected_at else None,
+    }
+
+
+def proposal_to_dict(proposal: EditProposal) -> dict:
+    return {
+        "id": proposal.id,
+        "run_id": proposal.run_id,
+        "status": proposal.status,
+        "headline": proposal.headline,
+        "rationale": proposal.rationale,
+        "evidence": proposal.evidence,
+        "proposed_markdown": proposal.proposed_markdown,
+        "applied_version": proposal.applied_version,
+        "created_at": proposal.created_at.isoformat() if proposal.created_at else None,
+    }
+
+
+def channel_to_dict(link: ChannelLink) -> dict:
+    return {
+        "id": link.id,
+        "channel": link.channel,
+        "chat_id": link.chat_id,
+        "username": link.username,
+        "linked": bool(link.chat_id),
+        "pairing_code": link.pairing_code,
+        "code_expires_at": link.code_expires_at.isoformat() if link.code_expires_at else None,
+    }
 
 
 def article_to_dict(article: Article) -> dict:

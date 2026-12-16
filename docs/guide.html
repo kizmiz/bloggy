@@ -83,6 +83,10 @@
       </p>
 
       <h2 class="serif">First run</h2>
+      <p>
+        To hand setup to a coding agent, use the prompt in
+        <a href="setup.html">Setup</a>; for the manual path:
+      </p>
       <ol>
         <li><code>./startup.sh</code> (or <code>uv sync --extra dev &amp;&amp; uv run bloggy init &amp;&amp; uv run bloggy serve</code>).</li>
         <li><code>bloggy init</code> walks through your profile, model provider and API key, database, optional Logfire tracing, and starts the local daemon on <code>http://127.0.0.1:7373</code>.</li>
@@ -166,6 +170,7 @@ bloggy mcp                               # stdio MCP server for agents</code></p
       </p>
       <ul>
         <li><code>bloggy video-setup</code> reuses an existing Manim install (for example <code>~/tools/manim-venv</code>) or creates <code>~/.bloggy/render/env</code> with pinned Python 3.13 and Manim.</li>
+        <li>WordPress publishing supports REST (application password) or WP-CLI (<code>bloggy wordpress connect --mode cli --path /var/www/wordpress</code>, optional <code>--ssh</code>); the web UI shows a WordPress sign-in card with the WordPress icon.</li>
         <li>LaTeX is optional and enables typeset equations; TinyTeX under <code>~/tools/TinyTeX</code> is detected.</li>
         <li><code>bloggy doctor</code> reports ffmpeg, LaTeX and render-environment status.</li>
       </ul>
@@ -196,7 +201,10 @@ docker compose up -d --build</code></pre>
         <li>Database: SQLite by default; pass <code>--database-url postgresql://...</code> to <code>bloggy init</code> (or edit <code>~/.bloggy/config.json</code>) to use a hosted Postgres you control.</li>
       </ul>
 
-      <p class="foot">Ship SLOP — Self-Learning Orchestrated Publishing. <a href="https://github.com/kizmiz/bloggy">GitHub</a></p>
+      <p class="foot">
+        <a href="setup.html">Setup</a> · <a href="hermes.html">Hermes integration</a> ·
+        <a href="https://github.com/kizmiz/bloggy">GitHub</a> — Ship SLOP, Self-Learning Orchestrated Publishing.
+      </p>
     </main>
   </body>
 </html>

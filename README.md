@@ -6,11 +6,37 @@ Bloggy is a local-first research and drafting studio. You are the chief editor; 
 research, draft, check SEO/AEO fit, and learn from every decision you make. Articles can ship with a
 Manim explainer video and narrated audio.
 
-This repository is at M5 (polish): research gate, drafting with SEO review, feedback capture,
-learned prompt history, cost tracking, Manim explainer video, exports, live sync and the web
-newsroom.
+This repository is at M6 (integrations): research gate, drafting with SEO review, feedback capture,
+learned prompt history, cost tracking, Manim explainer video, audio narration, training export,
+WordPress publishing, the managing-editor performance loop, Telegram, Hermes plugin, exports and
+the web newsroom.
 
-## Quick start
+## Set up with your coding agent
+
+Paste this into Claude Code, Cursor, Codex, Hermes or any agent with shell access:
+
+```text
+Set up Bloggy on this machine.
+
+1. Clone https://github.com/kizmiz/bloggy and cd into it.
+2. Check prerequisites: uv, Node 20+, and ffmpeg. Install anything missing.
+3. Run `uv sync --extra dev` and `cd web && npm install && npm run build`.
+4. If `.env` exists, use its keys; never print, echo, or commit key values. If it
+   does not exist, ask me for ANTHROPIC_API_KEY (and optional LOGFIRE_TOKEN) and
+   write them to `.env` with 0600 permissions.
+5. Run `uv run bloggy init --yes --skip-validation` (or interactive
+   `uv run bloggy init`), then `uv run bloggy doctor`.
+6. If I want explainer videos, run `uv run bloggy video-setup`.
+7. Run `uv run bloggy ping` to confirm the daemon starts and tell me
+   http://127.0.0.1:7373 is ready.
+
+Report what works and what is missing. Do not run research or spend API credits
+without asking me first.
+```
+
+The full prompt and Docker steps live in [docs/setup.html](docs/setup.html).
+
+## Manual quick start
 
 ```bash
 ./startup.sh
@@ -22,10 +48,13 @@ first use, and serves the app at http://127.0.0.1:7373.
 Or step by step:
 
 ```bash
+cp .env.example .env      # keys stay local; .env is gitignored
 uv sync --extra dev
 uv run bloggy init
 uv run bloggy serve
 ```
+
+See [docs/setup.html](docs/setup.html) for the complete manual setup and Docker one-liner.
 
 ## Research
 
@@ -49,6 +78,19 @@ bloggy list
 bloggy costs
 bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-change
 bloggy prompts refine 2
+
+# M6 integrations
+bloggy audio 2 --provider elevenlabs --voice <voice-id> --wait
+bloggy audio-script 2 --generate | --file script.txt
+bloggy train export --format jsonl --out training.jsonl
+bloggy wordpress connect --url https://site --username editor --app-password <app-password>
+bloggy wordpress connect --mode cli --path /var/www/wordpress  # or --ssh user@host
+bloggy publish 2 --target wordpress --mode publish
+bloggy publish 2 --target manual --url https://site/post
+bloggy metrics 2 --views 120 --clicks 4 --impressions 500
+bloggy proposals generate 2 | list 2 | apply <id>
+bloggy digest
+bloggy telegram link | status | unlink
 ```
 
 The same actions are available in the web UI and over MCP (`bloggy mcp`). For a full walkthrough
@@ -56,6 +98,13 @@ of the UI, CLI, video pipeline and troubleshooting, see [docs/USER_GUIDE.md](doc
 or the static docs site in [`docs/`](docs/index.html), published by GitHub Pages from the
 `main` branch `/docs` folder at https://kizmiz.github.io/bloggy/ (custom domain can be set in
 repo Pages settings).
+
+## Hermes integration
+
+The `hermes-plugin/` folder is a portable Agent Plugins v1 package that exposes Bloggy over MCP:
+`plugin.json`, `mcp.json` (`bloggy mcp`), and `skills/bloggy/SKILL.md`. Agentic and manual setup
+steps are in [docs/hermes.html](docs/hermes.html). Hermes drives the same local daemon as the web
+UI, so approvals and edits appear live in both.
 
 ## Docker (one-line deployment)
 

@@ -1,0 +1,125 @@
+"""WP-CLI adapter for WordPress publishing.
+
+Uses the official WP-CLI (`wp post create`, `wp post update`, `wp option get`) so
+Bloggy can publish to a local or SSH-accessible WordPress install without an
+application password. Commands follow https://developer.wordpress.org/cli/commands/.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+from typing import Any
+
+from bloggy.providers.wordpress import WordPressError
+
+
+class WordPressCliClient:
+    def __init__(
+        self,
+        *,
+        path: str | None = None,
+        ssh: str | None = None,
+        wp_bin: str | None = None,
+        timeout: float = 120.0,
+    ) -> None:
+        self.path = path or None
+        self.ssh = ssh or None
+        self.wp_bin = wp_bin or shutil.which("wp") or "wp"
+        self.timeout = timeout
+
+    def _global_args(self) -> list[str]:
+        args: list[str] = []
+        if self.path:
+            args.append(f"--path={self.path}")
+        if self.ssh:
+            args.append(f"--ssh={self.ssh}")
+        return args
+
+    def _run(self, *args: str, input_text: str | None = None) -> str:
+        command = [self.wp_bin, *args, *self._global_args()]
+        try:
+            result = subprocess.run(
+                command,
+                input=input_text,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise WordPressError(
+                "WP-CLI (`wp`) is not installed. Install it or use REST mode."
+            ) from exc
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise WordPressError(f"WP-CLI failed: {exc}") from exc
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[:500]
+            raise WordPressError(f"WP-CLI exited {result.returncode}: {detail}")
+        return result.stdout.strip()
+
+    def site_url(self) -> str:
+        return self._run("option", "get", "siteurl")
+
+    def me(self) -> dict[str, Any]:
+        """Validate the install is reachable and return basic site info."""
+        version = self._run("cli", "version")
+        url = self.site_url()
+        return {"url": url, "version": version}
+
+    def _post_url(self, post_id: int) -> str | None:
+        try:
+            url = self._run("post", "get", str(post_id), "--field=url")
+            if url:
+                return url
+        except WordPressError:
+            pass
+        try:
+            raw = self._run("post", "get", str(post_id), "--format=json")
+            body = json.loads(raw)
+            return body.get("url") or body.get("link")
+        except (WordPressError, ValueError):
+            return None
+
+    def publish(self, title: str, content: str, status: str = "draft") -> dict[str, Any]:
+        # WP-CLI reads post content from STDIN when the file argument is "-".
+        post_id_raw = self._run(
+            "post",
+            "create",
+            "-",
+            f"--post_title={title}",
+            f"--post_status={status}",
+            "--porcelain",
+            input_text=content,
+        )
+        try:
+            post_id = int(post_id_raw.splitlines()[-1].strip())
+        except (ValueError, IndexError) as exc:
+            raise WordPressError(f"WP-CLI returned an unexpected post id: {post_id_raw!r}") from exc
+        return {"id": post_id, "link": self._post_url(post_id), "status": status}
+
+    def update(
+        self,
+        post_id: int,
+        *,
+        title: str | None = None,
+        content: str | None = None,
+        status: str | None = None,
+    ) -> dict[str, Any]:
+        args = ["post", "update", str(post_id)]
+        if content is not None:
+            args.append("-")
+        if title is not None:
+            args.append(f"--post_title={title}")
+        if status is not None:
+            args.append(f"--post_status={status}")
+        self._run(*args, input_text=content if content is not None else None)
+        return {
+            "id": post_id,
+            "link": self._post_url(post_id),
+            "status": status or "draft",
+        }
+
+    def fetch_metrics(self, post_id: int) -> dict[str, Any] | None:
+        return None

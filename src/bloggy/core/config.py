@@ -77,6 +77,15 @@ class Config(BaseModel):
     port: int = DEFAULT_PORT
     database_url: str | None = None
     render_python: str | None = None
+    tts_provider: str | None = None
+    tts_voice: str | None = None
+    voice_consent: bool = False
+    wordpress_url: str | None = None
+    wordpress_username: str | None = None
+    wordpress_mode: str = "rest"
+    wordpress_path: str | None = None
+    wordpress_ssh: str | None = None
+    telegram_bot_username: str | None = None
     defaults: Defaults = Field(default_factory=Defaults)
 
     def resolved_database_url(self) -> str:

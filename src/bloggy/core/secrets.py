@@ -18,6 +18,8 @@ ENV_KEYS = {
     "fish": "FISH_AUDIO_API_KEY",
     "tavily": "TAVILY_API_KEY",
     "logfire": "LOGFIRE_TOKEN",
+    "telegram": "TELEGRAM_BOT_TOKEN",
+    "wordpress": "WORDPRESS_APP_PASSWORD",
 }
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 

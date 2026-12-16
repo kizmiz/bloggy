@@ -17,7 +17,7 @@ export default defineConfig({
     trace: "retain-on-failure",
   },
   webServer: {
-    command: `rm -rf "${home}" && BLOGGY_HOME="${home}" BLOGGY_IGNORE_DOTENV=1 ../.venv/bin/python ../tests/fake_daemon.py ${port}`,
+    command: `rm -rf "${home}" && BLOGGY_HOME="${home}" BLOGGY_IGNORE_DOTENV=1 BLOGGY_DISABLE_TELEGRAM=1 ../.venv/bin/python ../tests/fake_daemon.py ${port}`,
     url: `http://127.0.0.1:${port}/health`,
     reuseExistingServer: false,
     timeout: 30_000,

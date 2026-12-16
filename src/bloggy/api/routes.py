@@ -15,8 +15,11 @@ from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from bloggy.api.deps import (
+    get_audio_service,
+    get_performance_service,
     get_research_service,
     get_session,
+    get_telegram_service,
     get_video_service,
     require_auth,
 )
@@ -29,12 +32,16 @@ from bloggy.core.repositories import (
     event_to_dict,
     profile_to_dict,
 )
+from bloggy.services.audio import AudioService
+from bloggy.services.performance import PerformanceService
 from bloggy.services.research import (
     InvalidState,
     NotFound,
     ResearchService,
     error_message,
 )
+from bloggy.services.telegram import TelegramService
+from bloggy.services.training import build_dataset
 from bloggy.services.video import VideoService
 
 router = APIRouter()
@@ -72,6 +79,52 @@ class SourceUpdate(BaseModel):
 
 class VideoRenderRequest(BaseModel):
     quality: str = "final"
+
+
+class AudioScriptRequest(BaseModel):
+    provider: str | None = None
+    voice: str | None = None
+
+
+class AudioScriptUpdate(BaseModel):
+    script: str
+
+
+class AudioRenderRequest(BaseModel):
+    provider: str | None = None
+    voice: str | None = None
+    script: str | None = None
+    format: str = "mp3"
+
+
+class TrainExportRequest(BaseModel):
+    format: str = "jsonl"
+    status: str = "approved"
+
+
+class WordPressConnectRequest(BaseModel):
+    url: str | None = None
+    username: str | None = None
+    app_password: str | None = None
+    mode: str = "rest"
+    path: str | None = None
+    ssh: str | None = None
+    verify: bool = False
+
+
+class PublishRequest(BaseModel):
+    target: str = "wordpress"
+    mode: str = "draft"
+    url: str | None = None
+
+
+class MetricsRequest(BaseModel):
+    views: int = 0
+    clicks: int = 0
+    impressions: int = 0
+    ctr: float | None = None
+    avg_position: float | None = None
+    refresh: bool = False
 
 
 class FeedbackCreate(BaseModel):
@@ -594,3 +647,284 @@ async def stream_events(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+# ---- M6 integrations: audio, training, WordPress, performance, Telegram ----
+
+
+@router.get("/api/v1/runs/{run_id}/audio")
+def get_audio(
+    run_id: int,
+    service: AudioService = Depends(get_audio_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.get_audio(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/audio/script")
+def generate_audio_script(
+    run_id: int,
+    body: AudioScriptRequest | None = None,
+    service: AudioService = Depends(get_audio_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.generate_script(
+            run_id,
+            provider=body.provider if body else None,
+            voice=body.voice if body else None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.patch("/api/v1/runs/{run_id}/audio/script")
+def update_audio_script(
+    run_id: int,
+    body: AudioScriptUpdate,
+    service: AudioService = Depends(get_audio_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.update_script(run_id, body.script)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/runs/{run_id}/audio", status_code=201)
+def synthesize_audio(
+    run_id: int,
+    body: AudioRenderRequest | None = None,
+    service: AudioService = Depends(get_audio_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.start_synthesis(
+            run_id,
+            provider=body.provider if body else None,
+            voice=body.voice if body else None,
+            script=body.script if body else None,
+            fmt=body.format if body else "mp3",
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/audio/file")
+def audio_file(
+    run_id: int,
+    service: AudioService = Depends(get_audio_service),
+    tenant: str = Depends(require_auth),
+) -> FileResponse:
+    try:
+        path, media_type = service.file_path(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    return FileResponse(path, media_type=media_type)
+
+
+@router.post("/api/v1/train/export")
+def export_training(
+    body: TrainExportRequest,
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return build_dataset(fmt=body.format, status=body.status, tenant_id=tenant)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/wordpress/status")
+def wordpress_status(
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.wordpress_status()
+
+
+@router.post("/api/v1/wordpress/connect")
+def wordpress_connect(
+    body: WordPressConnectRequest,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.wordpress_connect(
+            body.url,
+            body.username,
+            body.app_password,
+            mode=body.mode,
+            path=body.path,
+            ssh=body.ssh,
+            validate=body.verify,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.delete("/api/v1/wordpress/connect")
+def wordpress_disconnect(
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.wordpress_disconnect()
+
+
+@router.get("/api/v1/runs/{run_id}/publication")
+def get_publication(
+    run_id: int,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"publication": service.publication(run_id)}
+
+
+@router.post("/api/v1/runs/{run_id}/publish")
+def publish_run(
+    run_id: int,
+    body: PublishRequest,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.publish(
+            run_id, target=body.target, mode=body.mode, url=body.url
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/metrics")
+def get_metrics(
+    run_id: int,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.metrics(run_id)
+
+
+@router.post("/api/v1/runs/{run_id}/metrics", status_code=201)
+def record_metrics(
+    run_id: int,
+    body: MetricsRequest,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        if body.refresh:
+            return service.refresh_metrics(run_id)
+        return service.record_metrics(
+            run_id,
+            views=body.views,
+            clicks=body.clicks,
+            impressions=body.impressions,
+            ctr=body.ctr,
+            avg_position=body.avg_position,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/proposals")
+def list_proposals(
+    run_id: int,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"proposals": service.list_proposals(run_id)}
+
+
+@router.post("/api/v1/runs/{run_id}/proposals")
+def generate_proposals(
+    run_id: int,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.generate_proposals(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/proposals/{proposal_id}")
+def get_proposal(
+    proposal_id: int,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.get_proposal(proposal_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/proposals/{proposal_id}/apply")
+def apply_proposal(
+    proposal_id: int,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.apply_proposal(proposal_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/proposals/{proposal_id}/dismiss")
+def dismiss_proposal(
+    proposal_id: int,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.dismiss_proposal(proposal_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/digest")
+def get_digest(
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.digest()
+
+
+@router.get("/api/v1/telegram/status")
+def telegram_status(
+    service: TelegramService = Depends(get_telegram_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.status()
+
+
+@router.post("/api/v1/telegram/link")
+def telegram_link(
+    service: TelegramService = Depends(get_telegram_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.link()
+
+
+@router.delete("/api/v1/telegram/unlink")
+def telegram_unlink(
+    service: TelegramService = Depends(get_telegram_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.unlink()

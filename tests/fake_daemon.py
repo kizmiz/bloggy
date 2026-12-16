@@ -25,7 +25,12 @@ from fakes import (  # noqa: E402
     fake_seo_factory,
 )
 
-from bloggy.agents.schemas import FragmentOperation  # noqa: E402
+from bloggy.agents.schemas import (  # noqa: E402
+    EditProposalBatch,
+    EditProposalItem,
+    FragmentOperation,  # noqa: E402
+    NarrationScript,
+)
 from bloggy.api.app import create_app  # noqa: E402
 from bloggy.core.assets import LocalAssetStore  # noqa: E402
 from bloggy.core.config import (  # noqa: E402
@@ -37,9 +42,32 @@ from bloggy.core.config import (  # noqa: E402
     save_config,
     write_runtime,
 )
+from bloggy.providers.tts import TTSResult, capabilities_for  # noqa: E402
+from bloggy.services.audio import AudioService  # noqa: E402
+from bloggy.services.performance import PerformanceService  # noqa: E402
 from bloggy.services.research import ResearchService  # noqa: E402
+from bloggy.services.telegram import TelegramService  # noqa: E402
 from bloggy.services.video import VideoService  # noqa: E402
 from bloggy.video.renderer import RenderCancelled, RenderOutput  # noqa: E402
+
+
+class FakeTTS:
+    name = "elevenlabs"
+    capabilities = capabilities_for("elevenlabs")
+
+    def synthesize(self, script: str, voice: str, fmt: str = "mp3") -> TTSResult:
+        return TTSResult(audio=b"fake audio", chars=len(script), cost_usd=0.001, format=fmt)
+
+    def list_voices(self):
+        return []
+
+
+class FakeWordPress:
+    def publish(self, title: str, content: str, status: str = "draft") -> dict:
+        return {"id": 7, "link": "https://site.example/post-7", "status": status}
+
+    def fetch_metrics(self, post_id: int) -> dict:
+        return {"views": 50, "clicks": 5, "impressions": 500}
 
 
 class FakeRenderer:
@@ -95,10 +123,45 @@ def main() -> int:
         ),
         assets=LocalAssetStore(),
     )
-    app.state.video_service = VideoService(
+    video_service = VideoService(
         config=fake_config,
         renderer=FakeRenderer(),
         assets=LocalAssetStore(),
+    )
+    app.state.video_service = video_service
+    audio_service = AudioService(
+        config=fake_config,
+        narrator=lambda **kwargs: (
+            NarrationScript(script="Spoken narration for the article."),
+            {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20, "cost_usd": 0.0005},
+        ),
+        provider_factory=lambda name, cfg: FakeTTS(),
+        assets=LocalAssetStore(),
+    )
+    app.state.audio_service = audio_service
+    app.state.performance_service = PerformanceService(
+        config=fake_config,
+        managing_editor=lambda **kwargs: (
+            EditProposalBatch(
+                summary="Tighten the lede.",
+                proposals=[
+                    EditProposalItem(
+                        headline="Sharpen the lede",
+                        rationale="Answer the query sooner.",
+                        evidence="CTR below cohort",
+                        proposed_markdown="## Sharper lede\n\nAnswer first.",
+                    )
+                ],
+            ),
+            {"input_tokens": 10, "output_tokens": 10, "total_tokens": 20, "cost_usd": 0.0005},
+        ),
+        wordpress_factory=lambda cfg: FakeWordPress(),
+    )
+    app.state.telegram_service = TelegramService(
+        config=fake_config,
+        research=app.state.research_service,
+        video=video_service,
+        audio=audio_service,
     )
     write_runtime(Runtime(host="127.0.0.1", port=port, pid=os.getpid()))
     uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")

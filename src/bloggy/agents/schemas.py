@@ -109,3 +109,19 @@ class FragmentOperation(BaseModel):
 class RefinementProposal(BaseModel):
     message: str = Field(description="One-line commit message")
     operations: list[FragmentOperation] = Field(default_factory=list)
+
+
+class NarrationScript(BaseModel):
+    script: str = Field(description="Spoken-word narration script, plain text, no markdown")
+
+
+class EditProposalItem(BaseModel):
+    headline: str = Field(description="Short name for the edit")
+    rationale: str = Field(description="Why this edit should help")
+    evidence: str = Field(description="Metric or observation that supports it")
+    proposed_markdown: str = Field(description="Full revised article in Markdown")
+
+
+class EditProposalBatch(BaseModel):
+    summary: str = Field(default="", description="One-paragraph performance read")
+    proposals: list[EditProposalItem] = Field(default_factory=list)

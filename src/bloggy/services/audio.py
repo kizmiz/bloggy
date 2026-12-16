@@ -1,0 +1,487 @@
+"""Audio narration service: script generation, TTS jobs, cost cap and storage."""
+
+from __future__ import annotations
+
+import logging
+import threading
+from collections.abc import Callable
+from typing import Any
+
+from bloggy.agents.narrator import NarratorError, narrator_system_prompt, run_narrator
+from bloggy.agents.schemas import NarrationScript
+from bloggy.agents.usage import merge_usage
+from bloggy.core.assets import LocalAssetStore
+from bloggy.core.config import Config, load_config
+from bloggy.core.db import session_scope
+from bloggy.core.jsonutil import jsonable
+from bloggy.core.models import DEFAULT_TENANT
+from bloggy.core.repositories import (
+    ArticleRepository,
+    AudioRepository,
+    EventRepository,
+    JobRepository,
+    ProfileRepository,
+    RunRepository,
+    audio_to_dict,
+    profile_to_dict,
+)
+from bloggy.core.telemetry import span
+from bloggy.providers.tts import (
+    TTSError,
+    capabilities_for,
+    get_tts_provider,
+)
+from bloggy.services.export import display_markdown
+from bloggy.services.prompts import PromptStore
+from bloggy.services.research import InvalidState, NotFound
+from bloggy.video.renderer import probe_duration
+
+log = logging.getLogger("bloggy.audio")
+
+
+def _total_cost(agent_usage: dict[str, Any] | None) -> float:
+    return sum(float((value or {}).get("cost_usd") or 0) for value in (agent_usage or {}).values())
+
+
+class AudioService:
+    def __init__(
+        self,
+        *,
+        config: Config | None = None,
+        tenant_id: str = DEFAULT_TENANT,
+        narrator: Callable[..., tuple[NarrationScript, dict]] | None = None,
+        provider_factory: Callable[[str, Config], Any] | None = None,
+        assets: LocalAssetStore | None = None,
+    ) -> None:
+        self.config = config or load_config()
+        self.tenant_id = tenant_id
+        self.narrator = narrator or run_narrator
+        self.provider_factory = provider_factory or get_tts_provider
+        self.assets = assets or LocalAssetStore()
+        self.prompts = PromptStore(tenant_id)
+        self._lock = threading.Lock()
+
+    # ---- public API -----------------------------------------------------
+
+    def get_audio(self, run_id: int) -> dict:
+        with session_scope() as session:
+            audio = AudioRepository(session, self.tenant_id).latest_for_run(run_id)
+            latest = audio_to_dict(audio) if audio else None
+            provider = (
+                audio.provider
+                if audio
+                else (self.config.tts_provider or "elevenlabs")
+            )
+        try:
+            capability = capabilities_for(provider)
+            per_char = capability.per_char_cost
+            formats = list(capability.formats)
+        except ValueError:
+            per_char = 0.0
+            formats = ["mp3"]
+        return {
+            "audio": latest,
+            "per_char_cost": per_char,
+            "formats": formats,
+            "cost_cap_usd": self.config.defaults.cost_cap_usd,
+        }
+
+    def generate_script(
+        self,
+        run_id: int,
+        *,
+        provider: str | None = None,
+        voice: str | None = None,
+    ) -> dict:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            if article is None:
+                raise InvalidState("Draft an article before writing a narration script.")
+            repo = AudioRepository(session, self.tenant_id)
+            if repo.active_for_run(run_id) is not None:
+                raise InvalidState("An audio job is already running for this run.")
+            audio = repo.create(
+                run_id,
+                article.id,
+                provider=provider or self.config.tts_provider or "elevenlabs",
+                voice=voice or self.config.tts_voice or "",
+            )
+            repo.update(audio, status="scripting")
+            job = JobRepository(session, self.tenant_id).create(
+                "audio.script", {"audio_id": audio.id, "run_id": run_id}
+            )
+            EventRepository(session, self.tenant_id).append(
+                "audio.script_queued",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"audio_id": audio.id},
+            )
+            result = audio_to_dict(audio)
+            audio_id, job_id = audio.id, job.id
+        thread = threading.Thread(
+            target=self._script_safe, args=(audio_id, job_id), daemon=True
+        )
+        thread.start()
+        return result
+
+    def update_script(self, run_id: int, script: str) -> dict:
+        script = script.strip()
+        if not script:
+            raise ValueError("Script cannot be empty.")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            if article is None:
+                raise InvalidState("Draft an article before editing a narration script.")
+            repo = AudioRepository(session, self.tenant_id)
+            audio = repo.latest_for_run(run_id)
+            if audio is None:
+                audio = repo.create(
+                    run_id,
+                    article.id,
+                    provider=self.config.tts_provider or "elevenlabs",
+                    voice=self.config.tts_voice or "",
+                    script=script,
+                )
+            if audio.status in ("queued", "synthesizing", "scripting"):
+                raise InvalidState("Wait for the audio job to finish before editing the script.")
+            repo.update(
+                audio,
+                script=script,
+                chars=len(script),
+                status="script_ready",
+                error=None,
+            )
+            EventRepository(session, self.tenant_id).append(
+                "audio.script_updated",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"audio_id": audio.id, "chars": len(script)},
+            )
+            return audio_to_dict(audio)
+
+    def start_synthesis(
+        self,
+        run_id: int,
+        *,
+        provider: str | None = None,
+        voice: str | None = None,
+        script: str | None = None,
+        fmt: str = "mp3",
+    ) -> dict:
+        if fmt not in ("mp3", "wav"):
+            raise ValueError("format must be 'mp3' or 'wav'")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            if article is None:
+                raise InvalidState("Draft an article before synthesizing audio.")
+            repo = AudioRepository(session, self.tenant_id)
+            if repo.active_for_run(run_id) is not None:
+                raise InvalidState("An audio job is already running for this run.")
+            latest = repo.latest_for_run(run_id)
+            resolved_provider = (
+                provider
+                or (latest.provider if latest else None)
+                or self.config.tts_provider
+                or "elevenlabs"
+            )
+            resolved_voice = (
+                voice
+                or (latest.voice if latest else None)
+                or self.config.tts_voice
+                or ""
+            )
+            if not resolved_voice:
+                raise ValueError(
+                    "No voice id configured. Pass --voice or set tts_voice in `bloggy init`."
+                )
+            capability = capabilities_for(resolved_provider)
+            script_text = (
+                script.strip()
+                if script is not None
+                else ((latest.script if latest else "") or "").strip()
+            )
+            estimated_chars = (
+                len(script_text)
+                if script_text
+                else max(1000, len(article.markdown.split()) * 6)
+            )
+            estimated_cost = estimated_chars * capability.per_char_cost
+            spent = _total_cost(run.agent_usage)
+            cap = self.config.defaults.cost_cap_usd
+            if spent + estimated_cost > cap:
+                raise InvalidState(
+                    f"Estimated narration ${estimated_cost:.2f} would exceed the "
+                    f"${cap:.2f} cost cap (spent ${spent:.2f})."
+                )
+            audio = repo.create(
+                run_id,
+                article.id,
+                provider=resolved_provider,
+                voice=resolved_voice,
+                script=script_text,
+                fmt=fmt,
+            )
+            repo.update(audio, status="queued")
+            job = JobRepository(session, self.tenant_id).create(
+                "audio.synthesize", {"audio_id": audio.id, "run_id": run_id}
+            )
+            EventRepository(session, self.tenant_id).append(
+                "audio.queued",
+                entity="run",
+                entity_id=str(run_id),
+                payload={
+                    "audio_id": audio.id,
+                    "provider": resolved_provider,
+                    "chars": estimated_chars,
+                    "estimated_cost_usd": round(estimated_cost, 6),
+                },
+            )
+            result = audio_to_dict(audio)
+            audio_id, job_id = audio.id, job.id
+        thread = threading.Thread(
+            target=self._synthesize_safe, args=(audio_id, job_id), daemon=True
+        )
+        thread.start()
+        return result
+
+    def file_path(self, run_id: int) -> tuple[str, str]:
+        with session_scope() as session:
+            audio = AudioRepository(session, self.tenant_id).latest_for_run(run_id)
+            if audio is None or not audio.audio_key:
+                raise NotFound(f"No audio for run {run_id}")
+            key = audio.audio_key
+            fmt = audio.format
+        if not self.assets.exists(key):
+            raise NotFound(f"No audio file for run {run_id}")
+        media_type = "audio/mpeg" if fmt == "mp3" else "audio/wav"
+        return self.assets.location(key), media_type
+
+    def recover_incomplete(self) -> int:
+        with session_scope() as session:
+            rows = AudioRepository(session, self.tenant_id).incomplete()
+            for audio in rows:
+                AudioRepository(session, self.tenant_id).update(
+                    audio,
+                    status="failed",
+                    error="Audio job interrupted when the daemon restarted.",
+                )
+                EventRepository(session, self.tenant_id).append(
+                    "audio.failed",
+                    entity="run",
+                    entity_id=str(audio.run_id),
+                    payload={"audio_id": audio.id, "error": audio.error},
+                )
+            return len(rows)
+
+    # ---- workers --------------------------------------------------------
+
+    def _script_safe(self, audio_id: int, job_id: int) -> None:
+        with span("audio.script", audio_id=audio_id):
+            try:
+                self._script(audio_id, job_id)
+            except Exception:  # noqa: BLE001
+                log.exception("Narration script %s failed", audio_id)
+                self._fail(audio_id, job_id, "Unexpected script error.")
+
+    def _synthesize_safe(self, audio_id: int, job_id: int) -> None:
+        with span("audio.synthesize", audio_id=audio_id):
+            try:
+                self._synthesize(audio_id, job_id)
+            except Exception:  # noqa: BLE001
+                log.exception("Audio synthesis %s failed", audio_id)
+                self._fail(audio_id, job_id, "Unexpected synthesis error.")
+
+    def _generate_script_text(self, run_id: int) -> tuple[str, dict]:
+        with session_scope() as session:
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            profile = ProfileRepository(session, self.tenant_id).get()
+            profile_dict = profile_to_dict(profile) if profile else None
+            article_dict = {
+                "title": article.title if article else "",
+                "summary": article.summary if article else "",
+                "markdown": display_markdown(article.markdown) if article else "",
+            }
+        system_text, fragment_ids = self.prompts.assemble(
+            narrator_system_prompt(profile_dict), "narrator"
+        )
+        script, usage = self.narrator(
+            article=article_dict,
+            profile=profile_dict,
+            config=self.config,
+            system_prompt=system_text,
+        )
+        text = script.script.strip() if hasattr(script, "script") else str(script).strip()
+        return text, usage
+
+    def _script(self, audio_id: int, job_id: int) -> None:
+        with session_scope() as session:
+            audio = AudioRepository(session, self.tenant_id).get(audio_id)
+            if audio is None:
+                return
+            run_id = audio.run_id
+            job = JobRepository(session, self.tenant_id).get(job_id)
+            if job is not None:
+                JobRepository(session, self.tenant_id).update(job, status="running", progress=10)
+        try:
+            text, usage = self._generate_script_text(run_id)
+            self._record_agent(run_id, "narrator", usage)
+            with session_scope() as session:
+                audio = AudioRepository(session, self.tenant_id).get(audio_id)
+                if audio is not None:
+                    AudioRepository(session, self.tenant_id).update(
+                        audio,
+                        script=text,
+                        chars=len(text),
+                        status="script_ready",
+                        error=None,
+                    )
+                job = JobRepository(session, self.tenant_id).get(job_id)
+                if job is not None:
+                    JobRepository(session, self.tenant_id).update(
+                        job, status="completed", progress=100
+                    )
+                EventRepository(session, self.tenant_id).append(
+                    "audio.script_ready",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"audio_id": audio_id, "chars": len(text)},
+                )
+        except (NarratorError, Exception) as exc:  # noqa: BLE001
+            self._fail(audio_id, job_id, str(exc))
+
+    def _synthesize(self, audio_id: int, job_id: int) -> None:
+        with session_scope() as session:
+            audio = AudioRepository(session, self.tenant_id).get(audio_id)
+            if audio is None:
+                return
+            run_id = audio.run_id
+            script_text = audio.script.strip()
+            AudioRepository(session, self.tenant_id).update(audio, status="synthesizing")
+            job = JobRepository(session, self.tenant_id).get(job_id)
+            if job is not None:
+                JobRepository(session, self.tenant_id).update(job, status="running", progress=15)
+            EventRepository(session, self.tenant_id).append(
+                "audio.started",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"audio_id": audio_id, "provider": audio.provider},
+            )
+        try:
+            if not script_text:
+                text, usage = self._generate_script_text(run_id)
+                self._record_agent(run_id, "narrator", usage)
+                script_text = text
+                with session_scope() as session:
+                    audio = AudioRepository(session, self.tenant_id).get(audio_id)
+                    if audio is not None:
+                        AudioRepository(session, self.tenant_id).update(
+                            audio, script=text, chars=len(text)
+                        )
+                    EventRepository(session, self.tenant_id).append(
+                        "audio.script_ready",
+                        entity="run",
+                        entity_id=str(run_id),
+                        payload={"audio_id": audio_id, "chars": len(text)},
+                    )
+            with session_scope() as session:
+                audio = AudioRepository(session, self.tenant_id).get(audio_id)
+                if audio is None:
+                    return
+                provider_name, voice, fmt = audio.provider, audio.voice, audio.format
+            provider = self.provider_factory(provider_name, self.config)
+            result = provider.synthesize(script_text, voice, fmt)
+            key = f"audio/{run_id}/{audio_id}/narration.{fmt}"
+            self.assets.put(key, result.audio)
+            duration = result.duration_s
+            if duration is None:
+                with self.assets.open(key) as handle:
+                    tmp = handle.read()
+                import tempfile
+                from pathlib import Path
+
+                with tempfile.TemporaryDirectory() as directory:
+                    path = Path(directory) / f"narration.{fmt}"
+                    path.write_bytes(tmp)
+                    duration = probe_duration(path)
+            chars = result.chars or len(script_text)
+            with session_scope() as session:
+                audio = AudioRepository(session, self.tenant_id).get(audio_id)
+                if audio is not None:
+                    AudioRepository(session, self.tenant_id).update(
+                        audio,
+                        status="ready",
+                        audio_key=key,
+                        duration_s=duration,
+                        chars=chars,
+                        cost_usd=float(result.cost_usd),
+                        error=None,
+                    )
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None:
+                    usage = dict(run.agent_usage or {})
+                    usage["audio"] = {
+                        "cost_usd": float(result.cost_usd),
+                        "total_tokens": 0,
+                        "chars": chars,
+                        "provider": provider_name,
+                    }
+                    RunRepository(session, self.tenant_id).update(
+                        run, agent_usage=jsonable(usage)
+                    )
+                job = JobRepository(session, self.tenant_id).get(job_id)
+                if job is not None:
+                    JobRepository(session, self.tenant_id).update(
+                        job, status="completed", progress=100
+                    )
+                EventRepository(session, self.tenant_id).append(
+                    "audio.ready",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={
+                        "audio_id": audio_id,
+                        "duration_s": duration,
+                        "cost_usd": float(result.cost_usd),
+                    },
+                )
+        except (TTSError, Exception) as exc:  # noqa: BLE001
+            self._fail(audio_id, job_id, str(exc))
+
+    def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                return
+            agent_usage = dict(run.agent_usage or {})
+            agent_usage[agent] = jsonable(merge_usage(agent_usage.get(agent), usage))
+            RunRepository(session, self.tenant_id).update(
+                run, agent_usage=jsonable(agent_usage)
+            )
+
+    def _fail(self, audio_id: int, job_id: int, error: str) -> None:
+        with session_scope() as session:
+            audio = AudioRepository(session, self.tenant_id).get(audio_id)
+            if audio is None:
+                return
+            AudioRepository(session, self.tenant_id).update(
+                audio, status="failed", error=error[:2000]
+            )
+            job = JobRepository(session, self.tenant_id).get(job_id)
+            if job is not None:
+                JobRepository(session, self.tenant_id).update(
+                    job, status="failed", error=error[:2000]
+                )
+            EventRepository(session, self.tenant_id).append(
+                "audio.failed",
+                entity="run",
+                entity_id=str(audio.run_id),
+                payload={"audio_id": audio_id, "error": error[:500]},
+            )

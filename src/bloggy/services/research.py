@@ -32,19 +32,27 @@ from bloggy.core.models import DEFAULT_TENANT
 from bloggy.core.prompts import researcher_system_prompt
 from bloggy.core.repositories import (
     ArticleRepository,
+    AudioRepository,
     BriefRepository,
     EventRepository,
     FeedbackRepository,
     JobRepository,
+    PerformanceRepository,
     ProfileRepository,
+    ProposalRepository,
+    PublicationRepository,
     ReferenceRepository,
     RunRepository,
     SnapshotRepository,
     SourceRepository,
     VideoRepository,
     article_to_dict,
+    audio_to_dict,
     brief_to_dict,
+    metric_to_dict,
     profile_to_dict,
+    proposal_to_dict,
+    publication_to_dict,
     reference_to_dict,
     run_to_dict,
     source_to_dict,
@@ -798,7 +806,15 @@ class ResearchService:
         reasons: list[str] | None = None,
         comment: str = "",
     ) -> dict:
-        if target_type not in ("article", "section", "visual", "source", "research", "scene"):
+        if target_type not in (
+            "article",
+            "section",
+            "visual",
+            "source",
+            "research",
+            "scene",
+            "audio",
+        ):
             raise ValueError("Unknown feedback target")
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
@@ -990,11 +1006,19 @@ class ResearchService:
         versions = ArticleRepository(session, self.tenant_id).versions(run.id)
         feedback = FeedbackRepository(session, self.tenant_id).for_run(run.id)
         video = VideoRepository(session, self.tenant_id).latest_for_run(run.id)
+        audio = AudioRepository(session, self.tenant_id).latest_for_run(run.id)
+        publication = PublicationRepository(session, self.tenant_id).latest_for_run(run.id)
+        metric = PerformanceRepository(session, self.tenant_id).latest_for_run(run.id)
+        proposals = ProposalRepository(session, self.tenant_id).for_run(run.id)
         return {
             **run_to_dict(run),
             "brief": brief_to_dict(brief) if brief else None,
             "article": article_to_dict(article) if article else None,
             "video": video_to_dict(video) if video else None,
+            "audio": audio_to_dict(audio) if audio else None,
+            "publication": publication_to_dict(publication) if publication else None,
+            "metrics": metric_to_dict(metric) if metric else None,
+            "proposals": [proposal_to_dict(row) for row in proposals],
             "versions": [
                 {
                     "version": row.version,

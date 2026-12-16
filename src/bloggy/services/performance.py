@@ -1,0 +1,518 @@
+"""WordPress publishing, performance metrics and the managing-editor edit loop."""
+
+from __future__ import annotations
+
+import logging
+import shutil
+from collections.abc import Callable
+from typing import Any
+
+from bloggy.agents.managing_editor import ManagingEditorError, run_managing_editor
+from bloggy.agents.schemas import EditProposalBatch
+from bloggy.agents.usage import merge_usage
+from bloggy.core.config import Config, load_config, save_config
+from bloggy.core.db import session_scope
+from bloggy.core.jsonutil import jsonable
+from bloggy.core.models import DEFAULT_TENANT
+from bloggy.core.repositories import (
+    ArticleRepository,
+    EventRepository,
+    FeedbackRepository,
+    PerformanceRepository,
+    ProposalRepository,
+    PublicationRepository,
+    RunRepository,
+    metric_to_dict,
+    proposal_to_dict,
+    publication_to_dict,
+)
+from bloggy.core.secrets import get_key, store_key
+from bloggy.core.telemetry import span
+from bloggy.providers.wordpress import WordPressClient, WordPressError
+from bloggy.providers.wordpress_cli import WordPressCliClient
+from bloggy.services.export import display_markdown, embed_storyboard
+from bloggy.services.research import InvalidState, NotFound, add_block_markers
+
+log = logging.getLogger("bloggy.performance")
+
+
+class PerformanceService:
+    def __init__(
+        self,
+        *,
+        config: Config | None = None,
+        tenant_id: str = DEFAULT_TENANT,
+        managing_editor: Callable[..., tuple[EditProposalBatch, dict]] | None = None,
+        wordpress_factory: Callable[[Config], Any] | None = None,
+    ) -> None:
+        self.config = config or load_config()
+        self.tenant_id = tenant_id
+        self.managing_editor = managing_editor or run_managing_editor
+        self.wordpress_factory = wordpress_factory or self._make_wordpress_client
+
+    def _make_wordpress_client(self, config: Config) -> Any:
+        if config.wordpress_mode == "cli":
+            return WordPressCliClient(path=config.wordpress_path, ssh=config.wordpress_ssh)
+        if not config.wordpress_url or not config.wordpress_username:
+            raise InvalidState("WordPress is not connected. Run `bloggy wordpress connect`.")
+        password = get_key("wordpress")
+        if not password:
+            raise InvalidState("No WordPress app password stored. Run `bloggy wordpress connect`.")
+        return WordPressClient(config.wordpress_url, config.wordpress_username, password)
+
+    # ---- WordPress connection ------------------------------------------
+
+    def wordpress_status(self) -> dict[str, Any]:
+        config = load_config()
+        mode = config.wordpress_mode or "rest"
+        if mode == "cli":
+            connected = bool(shutil.which("wp"))
+            return {
+                "connected": connected,
+                "mode": "cli",
+                "url": config.wordpress_url or None,
+                "username": config.wordpress_username or None,
+                "path": config.wordpress_path or None,
+                "ssh": config.wordpress_ssh or None,
+                "has_password": bool(get_key("wordpress")),
+                "wp_cli": shutil.which("wp"),
+            }
+        return {
+            "connected": bool(
+                config.wordpress_url and config.wordpress_username and get_key("wordpress")
+            ),
+            "mode": "rest",
+            "url": config.wordpress_url or None,
+            "username": config.wordpress_username or None,
+            "path": None,
+            "ssh": None,
+            "has_password": bool(get_key("wordpress")),
+        }
+
+    def wordpress_connect(
+        self,
+        url: str | None = None,
+        username: str | None = None,
+        app_password: str | None = None,
+        *,
+        mode: str = "rest",
+        path: str | None = None,
+        ssh: str | None = None,
+        validate: bool = False,
+    ) -> dict[str, Any]:
+        mode = (mode or "rest").strip().lower()
+        if mode not in ("rest", "cli"):
+            raise ValueError("mode must be 'rest' or 'cli'")
+        config = load_config()
+        if mode == "cli":
+            client = WordPressCliClient(path=path, ssh=ssh)
+            detected_url = url
+            if validate or not detected_url:
+                info = client.me()
+                detected_url = detected_url or info.get("url")
+            config.wordpress_mode = "cli"
+            config.wordpress_url = detected_url or None
+            config.wordpress_username = (username or "").strip() or None
+            config.wordpress_path = (path or "").strip() or None
+            config.wordpress_ssh = (ssh or "").strip() or None
+            save_config(config)
+            self.config = config
+            return self.wordpress_status()
+
+        url = (url or "").strip().rstrip("/")
+        username = (username or "").strip()
+        app_password = (app_password or "").strip()
+        if not url or not username or not app_password:
+            raise ValueError("url, username and app password are required for REST mode.")
+        if validate:
+            WordPressClient(url, username, app_password).me()
+        config.wordpress_mode = "rest"
+        config.wordpress_url = url
+        config.wordpress_username = username
+        config.wordpress_path = None
+        config.wordpress_ssh = None
+        save_config(config)
+        store_key("wordpress", app_password)
+        self.config = config
+        return self.wordpress_status()
+
+    def wordpress_disconnect(self) -> dict[str, Any]:
+        config = load_config()
+        config.wordpress_url = None
+        config.wordpress_username = None
+        config.wordpress_mode = "rest"
+        config.wordpress_path = None
+        config.wordpress_ssh = None
+        save_config(config)
+        self.config = config
+        return self.wordpress_status()
+
+    # ---- publishing -----------------------------------------------------
+
+    def publication(self, run_id: int) -> dict | None:
+        with session_scope() as session:
+            row = PublicationRepository(session, self.tenant_id).latest_for_run(run_id)
+            return publication_to_dict(row) if row else None
+
+    def publish(
+        self,
+        run_id: int,
+        *,
+        target: str = "wordpress",
+        mode: str = "draft",
+        url: str | None = None,
+    ) -> dict:
+        if target not in ("wordpress", "manual"):
+            raise ValueError("target must be wordpress or manual")
+        if mode not in ("draft", "publish", "manual"):
+            raise ValueError("mode must be draft, publish or manual")
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            if article is None:
+                raise InvalidState("Draft an article before publishing.")
+            title = article.title
+            content = display_markdown(article.markdown)
+            article_id = article.id
+
+        if target == "manual":
+            if not url:
+                raise ValueError("Pass the published URL when marking manually.")
+            with session_scope() as session:
+                article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+                pub = PublicationRepository(session, self.tenant_id).create(
+                    run_id,
+                    article_id,
+                    target="manual",
+                    mode="manual",
+                    status="published",
+                    url=url,
+                )
+                if article is not None:
+                    ArticleRepository(session, self.tenant_id).update(article, status="published")
+                EventRepository(session, self.tenant_id).append(
+                    "article.published",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"target": "manual", "url": url},
+                )
+                return publication_to_dict(pub)
+
+        try:
+            client = self.wordpress_factory(self.config)
+            wp_status = "publish" if mode == "publish" else "draft"
+            result = client.publish(title, content, status=wp_status)
+        except (WordPressError, InvalidState, Exception) as exc:  # noqa: BLE001
+            with session_scope() as session:
+                pub = PublicationRepository(session, self.tenant_id).create(
+                    run_id,
+                    article_id,
+                    target="wordpress",
+                    mode=mode,
+                    status="failed",
+                )
+                PublicationRepository(session, self.tenant_id).update(
+                    pub, error=str(exc)[:2000]
+                )
+                EventRepository(session, self.tenant_id).append(
+                    "publish.failed",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"error": str(exc)[:500]},
+                )
+                return publication_to_dict(pub)
+
+        with session_scope() as session:
+            pub = PublicationRepository(session, self.tenant_id).create(
+                run_id,
+                article_id,
+                target="wordpress",
+                mode=mode,
+                status="published" if mode == "publish" else "draft",
+                wp_post_id=result.get("id"),
+                url=result.get("link"),
+            )
+            if mode == "publish":
+                article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+                if article is not None:
+                    ArticleRepository(session, self.tenant_id).update(article, status="published")
+            EventRepository(session, self.tenant_id).append(
+                "article.published",
+                entity="run",
+                entity_id=str(run_id),
+                payload={
+                    "target": "wordpress",
+                    "mode": mode,
+                    "wp_post_id": result.get("id"),
+                    "url": result.get("link"),
+                },
+            )
+            return publication_to_dict(pub)
+
+    # ---- performance metrics -------------------------------------------
+
+    def record_metrics(
+        self,
+        run_id: int,
+        *,
+        views: int = 0,
+        clicks: int = 0,
+        impressions: int = 0,
+        ctr: float | None = None,
+        avg_position: float | None = None,
+        source: str = "manual",
+        raw: dict | None = None,
+    ) -> dict:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if ctr is None and impressions > 0:
+                ctr = round(clicks / impressions, 4)
+            metric = PerformanceRepository(session, self.tenant_id).create(
+                run_id,
+                source=source,
+                views=views,
+                clicks=clicks,
+                impressions=impressions,
+                ctr=ctr,
+                avg_position=avg_position,
+                raw=raw,
+            )
+            EventRepository(session, self.tenant_id).append(
+                "metrics.recorded",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"source": source, "views": views, "clicks": clicks},
+            )
+            return metric_to_dict(metric)
+
+    def refresh_metrics(self, run_id: int) -> dict:
+        with session_scope() as session:
+            publication = PublicationRepository(session, self.tenant_id).latest_for_run(run_id)
+            if publication is None or publication.wp_post_id is None:
+                raise InvalidState(
+                    "No WordPress post is linked to this run; record metrics manually."
+                )
+            post_id = publication.wp_post_id
+        client = self.wordpress_factory(self.config)
+        stats = client.fetch_metrics(post_id)
+        if not stats:
+            raise InvalidState(
+                "WordPress analytics are not available on this site; record metrics manually."
+            )
+        return self.record_metrics(
+            run_id,
+            views=int(stats.get("views", 0)),
+            clicks=int(stats.get("clicks", 0)),
+            impressions=int(stats.get("impressions", 0)),
+            ctr=stats.get("ctr"),
+            avg_position=stats.get("avg_position"),
+            source="wordpress",
+            raw=stats,
+        )
+
+    def metrics(self, run_id: int) -> dict:
+        with session_scope() as session:
+            repo = PerformanceRepository(session, self.tenant_id)
+            latest = repo.latest_for_run(run_id)
+            history = repo.history(run_id)
+            return {
+                "latest": metric_to_dict(latest) if latest else None,
+                "history": [metric_to_dict(row) for row in history],
+            }
+
+    # ---- managing editor proposals -------------------------------------
+
+    def generate_proposals(self, run_id: int) -> dict:
+        with span("managing_editor.run", run_id=run_id):
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is None:
+                    raise NotFound(f"Run {run_id} not found")
+                article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+                if article is None:
+                    raise InvalidState("Draft an article before asking the managing editor.")
+                metrics_repo = PerformanceRepository(session, self.tenant_id)
+                latest = metrics_repo.latest_for_run(run_id)
+                cohort_rows = [
+                    row for row in metrics_repo.latest_all() if row.run_id != run_id
+                ]
+                cohort = {
+                    "articles": len(cohort_rows),
+                    "avg_views": round(
+                        sum(row.views for row in cohort_rows) / len(cohort_rows), 1
+                    )
+                    if cohort_rows
+                    else 0,
+                    "avg_clicks": round(
+                        sum(row.clicks for row in cohort_rows) / len(cohort_rows), 1
+                    )
+                    if cohort_rows
+                    else 0,
+                    "avg_ctr": round(
+                        sum((row.ctr or 0) for row in cohort_rows) / len(cohort_rows), 4
+                    )
+                    if cohort_rows
+                    else 0,
+                }
+                feedback = [
+                    {
+                        "target_type": row.target_type,
+                        "verdict": row.verdict,
+                        "reasons": row.reasons,
+                        "comment": row.comment,
+                    }
+                    for row in FeedbackRepository(session, self.tenant_id).for_run(run_id)
+                ]
+                article_dict = {
+                    "title": article.title,
+                    "summary": article.summary,
+                    "markdown": display_markdown(article.markdown),
+                }
+                metric_dict = metric_to_dict(latest) if latest else None
+            try:
+                batch, usage = self.managing_editor(
+                    article=article_dict,
+                    metrics=metric_dict,
+                    cohort=cohort,
+                    feedback=feedback,
+                    config=self.config,
+                )
+            except ManagingEditorError:
+                raise
+            self._record_agent(run_id, "managing_editor", usage)
+            with session_scope() as session:
+                repo = ProposalRepository(session, self.tenant_id)
+                created = []
+                for item in batch.proposals:
+                    row = repo.create(
+                        run_id,
+                        headline=item.headline,
+                        rationale=item.rationale,
+                        evidence=item.evidence,
+                        proposed_markdown=item.proposed_markdown,
+                    )
+                    created.append(proposal_to_dict(row))
+                EventRepository(session, self.tenant_id).append(
+                    "proposals.generated",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={
+                        "count": len(created),
+                        "summary": batch.summary,
+                    },
+                )
+                return {"summary": batch.summary, "proposals": created}
+
+    def list_proposals(self, run_id: int) -> list[dict]:
+        with session_scope() as session:
+            rows = ProposalRepository(session, self.tenant_id).for_run(run_id)
+            return [proposal_to_dict(row) for row in rows]
+
+    def get_proposal(self, proposal_id: int) -> dict:
+        with session_scope() as session:
+            row = ProposalRepository(session, self.tenant_id).get(proposal_id)
+            if row is None:
+                raise NotFound(f"Proposal {proposal_id} not found")
+            return proposal_to_dict(row)
+
+    def apply_proposal(self, proposal_id: int) -> dict:
+        with session_scope() as session:
+            repo = ProposalRepository(session, self.tenant_id)
+            proposal = repo.get(proposal_id)
+            if proposal is None:
+                raise NotFound(f"Proposal {proposal_id} not found")
+            if proposal.status != "proposed":
+                raise InvalidState(f"Proposal {proposal_id} is already {proposal.status}.")
+            article_repo = ArticleRepository(session, self.tenant_id)
+            article = article_repo.get_for_run(proposal.run_id)
+            if article is None:
+                raise InvalidState("The article for this proposal no longer exists.")
+            proposed = proposal.proposed_markdown.strip()
+            if not proposed:
+                raise InvalidState("This proposal has no revised Markdown to apply.")
+            marked, blocks = add_block_markers(proposed)
+            storyboard = article.storyboard or {}
+            article_repo.update(
+                article,
+                markdown=embed_storyboard(marked, storyboard),
+                blocks=blocks,
+            )
+            version = article_repo.add_version(
+                proposal.run_id,
+                title=article.title,
+                markdown=proposed,
+                author="managing_editor",
+                note=proposal.headline,
+            )
+            repo.update(proposal, status="applied", applied_version=version.version)
+            EventRepository(session, self.tenant_id).append(
+                "proposal.applied",
+                entity="run",
+                entity_id=str(proposal.run_id),
+                payload={"proposal_id": proposal.id, "version": version.version},
+            )
+            return proposal_to_dict(proposal)
+
+    def dismiss_proposal(self, proposal_id: int) -> dict:
+        with session_scope() as session:
+            repo = ProposalRepository(session, self.tenant_id)
+            proposal = repo.get(proposal_id)
+            if proposal is None:
+                raise NotFound(f"Proposal {proposal_id} not found")
+            repo.update(proposal, status="dismissed")
+            return proposal_to_dict(proposal)
+
+    def digest(self) -> dict:
+        with session_scope() as session:
+            metrics_repo = PerformanceRepository(session, self.tenant_id)
+            latest = metrics_repo.latest_all()
+            runs = RunRepository(session, self.tenant_id).list(include_deleted=True, limit=500)
+            articles = ArticleRepository(session, self.tenant_id)
+            proposals = ProposalRepository(session, self.tenant_id).pending()
+            topics = {run.id: run.topic for run in runs}
+            rows = []
+            for metric in latest:
+                article = articles.get_for_run(metric.run_id)
+                rows.append(
+                    {
+                        "run_id": metric.run_id,
+                        "topic": topics.get(metric.run_id, ""),
+                        "title": article.title if article else "",
+                        "views": metric.views,
+                        "clicks": metric.clicks,
+                        "impressions": metric.impressions,
+                        "ctr": metric.ctr,
+                        "avg_position": metric.avg_position,
+                        "collected_at": (
+                            metric.collected_at.isoformat() if metric.collected_at else None
+                        ),
+                    }
+                )
+            rows.sort(key=lambda row: row["views"], reverse=True)
+            return {
+                "totals": {
+                    "articles": len(rows),
+                    "views": sum(row["views"] for row in rows),
+                    "clicks": sum(row["clicks"] for row in rows),
+                    "impressions": sum(row["impressions"] for row in rows),
+                },
+                "top": rows[:10],
+                "pending_proposals": [
+                    proposal_to_dict(row) for row in proposals
+                ],
+            }
+
+    def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                return
+            agent_usage = dict(run.agent_usage or {})
+            agent_usage[agent] = jsonable(merge_usage(agent_usage.get(agent), usage))
+            RunRepository(session, self.tenant_id).update(
+                run, agent_usage=jsonable(agent_usage)
+            )

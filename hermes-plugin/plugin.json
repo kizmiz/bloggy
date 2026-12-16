@@ -1,0 +1,9 @@
+{
+  "name": "bloggy",
+  "version": "0.1.0",
+  "description": "Bloggy newsroom: research, draft, review and publish with a self-learning prompt loop.",
+  "homepage": "https://github.com/kizmiz/bloggy",
+  "license": "MIT",
+  "mcp": "mcp.json",
+  "skills": ["skills/bloggy"]
+}

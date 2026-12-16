@@ -6,6 +6,9 @@ make.
 
 ## First run
 
+You can hand setup to a coding agent with the prompt in [setup.html](setup.html) (also reproduced
+in the README), or set it up manually:
+
 1. `./startup.sh` (or `uv sync --extra dev && uv run bloggy init && uv run bloggy serve`).
 2. `bloggy init` walks through your profile, model provider and API key, database, optional Logfire
    tracing, and starts the local daemon on http://127.0.0.1:7373.
@@ -98,6 +101,31 @@ button.
 Add `LOGFIRE_TOKEN` to `.env` or run `bloggy init --logfire-token <token>` to send traces of agent
 calls and background jobs to Logfire. HTTP request tracing is intentionally not installed. Without
 a token, tracing is off and nothing leaves the machine. Secret-like strings are scrubbed.
+
+## Integrations (M6)
+
+- **Audio narration**: `bloggy audio-script <run> --generate` writes a spoken script from the
+  article; edit it with `--file`, then `bloggy audio <run> --provider elevenlabs|fish --voice <id>
+  --wait`. Cost is checked against the run cap and recorded per run. The web UI has script editing
+  and an audio player.
+- **Training export**: `bloggy train export --format jsonl|anthropic|openai [--status approved]
+  --out file.jsonl` builds instruction, revision and preference pairs locally; rejected drafts
+  only appear as preference negatives, never as targets.
+- **WordPress and performance**: connect with either REST (`bloggy wordpress connect --url ...
+  --username ... --app-password ...`) or WP-CLI (`bloggy wordpress connect --mode cli [--path
+  /var/www/wordpress] [--ssh user@host]`), or answer the WordPress prompt in `bloggy init`. The
+  web UI has a WordPress sign-in card in the Publish section. Publish with `bloggy publish <run>
+  --target wordpress --mode draft|publish` (or `--target manual --url ...` to mark published).
+  Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
+  `--refresh` reads the optional WordPress stats endpoint when available.
+- **Managing editor**: `bloggy proposals generate <run>` compares the article's metrics to the
+  cohort and proposes edits with rationale and evidence; `bloggy proposals apply <id>` creates a
+  new article version, and `bloggy digest` (or the Desk tab) shows the performance summary.
+- **Telegram**: `bloggy telegram link` prints a 10-minute pairing code; send `/start <code>` to
+  your bot. From chat: `/new`, `/status`, `/list`, `/show`, `/feedback`, `/refine`, `/video`,
+  `/audio`, and Accept/Reject buttons on gate notifications.
+- **Hermes**: the portable plugin package lives in `hermes-plugin/`; see
+  [hermes.html](hermes.html) for agentic and manual setup.
 
 ## Troubleshooting
 

@@ -9,7 +9,10 @@ from sqlalchemy.orm import Session
 
 from bloggy.core.db import session_scope
 from bloggy.core.security import verify_token
+from bloggy.services.audio import AudioService
+from bloggy.services.performance import PerformanceService
 from bloggy.services.research import ResearchService
+from bloggy.services.telegram import TelegramService
 from bloggy.services.video import VideoService
 
 
@@ -34,6 +37,30 @@ def get_video_service(request: Request) -> VideoService:
     if service is None:
         service = VideoService()
         request.app.state.video_service = service
+    return service
+
+
+def get_audio_service(request: Request) -> AudioService:
+    service = getattr(request.app.state, "audio_service", None)
+    if service is None:
+        service = AudioService()
+        request.app.state.audio_service = service
+    return service
+
+
+def get_performance_service(request: Request) -> PerformanceService:
+    service = getattr(request.app.state, "performance_service", None)
+    if service is None:
+        service = PerformanceService()
+        request.app.state.performance_service = service
+    return service
+
+
+def get_telegram_service(request: Request) -> TelegramService:
+    service = getattr(request.app.state, "telegram_service", None)
+    if service is None:
+        service = TelegramService()
+        request.app.state.telegram_service = service
     return service
 
 

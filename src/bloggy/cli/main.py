@@ -68,6 +68,35 @@ def init(
     logfire_token: str | None = typer.Option(
         None, "--logfire-token", help="Logfire token for optional trace tracking."
     ),
+    tts_provider: str | None = typer.Option(
+        None, "--tts-provider", help="Voice provider: none, elevenlabs or fish."
+    ),
+    tts_voice: str | None = typer.Option(None, "--tts-voice", help="Voice / reference id."),
+    voice_consent: bool = typer.Option(
+        False, "--voice-consent", help="Confirm any cloned voice is yours or licensed."
+    ),
+    telegram_token: str | None = typer.Option(
+        None, "--telegram-token", help="Telegram bot token (optional)."
+    ),
+    telegram_bot: str | None = typer.Option(
+        None, "--telegram-bot", help="Telegram bot username (optional)."
+    ),
+    wordpress_mode: str | None = typer.Option(
+        None, "--wordpress-mode", help="WordPress connection: none, rest or cli."
+    ),
+    wordpress_url: str | None = typer.Option(None, "--wordpress-url", help="WordPress site URL."),
+    wordpress_username: str | None = typer.Option(
+        None, "--wordpress-username", help="WordPress username (REST)."
+    ),
+    wordpress_app_password: str | None = typer.Option(
+        None, "--wordpress-app-password", help="WordPress application password (REST)."
+    ),
+    wordpress_path: str | None = typer.Option(
+        None, "--wordpress-path", help="WordPress files path (WP-CLI)."
+    ),
+    wordpress_ssh: str | None = typer.Option(
+        None, "--wordpress-ssh", help="WP-CLI --ssh target."
+    ),
     search_provider: str | None = typer.Option(None, help="Search provider."),
     database_url: str | None = typer.Option(None, help="Postgres URL (default: local SQLite)."),
     yes: bool = typer.Option(False, "--yes", help="Non-interactive; use defaults."),
@@ -87,6 +116,17 @@ def init(
         model=model,
         api_key=api_key,
         logfire_token=logfire_token,
+        tts_provider=tts_provider,
+        tts_voice=tts_voice,
+        voice_consent=voice_consent,
+        telegram_token=telegram_token,
+        telegram_bot=telegram_bot,
+        wordpress_mode=wordpress_mode,
+        wordpress_url=wordpress_url,
+        wordpress_username=wordpress_username,
+        wordpress_app_password=wordpress_app_password,
+        wordpress_path=wordpress_path,
+        wordpress_ssh=wordpress_ssh,
         search_provider=search_provider,
         database_url=database_url,
         yes=yes,
@@ -919,6 +959,426 @@ def profile_set(
         typer.echo(json.dumps(data, indent=2))
     else:
         typer.echo("Profile updated.")
+
+
+train_app = typer.Typer(help="Training dataset export.")
+app.add_typer(train_app, name="train")
+wordpress_app = typer.Typer(help="WordPress publishing.")
+app.add_typer(wordpress_app, name="wordpress")
+proposals_app = typer.Typer(help="Managing-editor edit proposals.")
+app.add_typer(proposals_app, name="proposals")
+telegram_app = typer.Typer(help="Telegram bot pairing and status.")
+app.add_typer(telegram_app, name="telegram")
+
+
+@app.command()
+def audio(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    provider: str | None = typer.Option(None, "--provider", help="elevenlabs or fish."),
+    voice: str | None = typer.Option(None, "--voice", help="Voice / reference id."),
+    script_file: Path | None = typer.Option(None, "--script-file", help="Narration script file."),
+    fmt: str = typer.Option("mp3", "--format", help="mp3 or wav."),
+    wait: bool = typer.Option(False, "--wait", help="Wait for synthesis to finish."),
+) -> None:
+    """Synthesize audio narration for an article."""
+    script = script_file.read_text(encoding="utf-8") if script_file else None
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/audio",
+            json_body={
+                "provider": provider,
+                "voice": voice,
+                "script": script,
+                "format": fmt,
+            },
+        )
+
+    data = _guard(run)
+    if _json(ctx) and not wait:
+        typer.echo(json.dumps(data, indent=2))
+        return
+    if not _json(ctx):
+        typer.echo(f"Audio #{data['id']} queued for run #{run_id}.")
+    if not wait:
+        return
+    last = None
+    while True:
+        current = _guard(lambda: client.request("GET", f"/api/v1/runs/{run_id}/audio"))
+        track = current.get("audio") or {}
+        status = track.get("status")
+        if status != last:
+            if not _json(ctx):
+                typer.echo(f"  {status}")
+            last = status
+        if status in ("ready", "failed"):
+            if _json(ctx):
+                typer.echo(json.dumps(track, indent=2))
+            if status == "failed":
+                if not _json(ctx):
+                    typer.echo(track.get("error") or "Audio failed.", err=True)
+                raise typer.Exit(code=1)
+            return
+        time.sleep(1.0)
+
+
+@app.command("audio-script")
+def audio_script(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    generate: bool = typer.Option(False, "--generate", help="Generate the narration script."),
+    file: Path | None = typer.Option(None, "--file", help="Replace the script with this file."),
+) -> None:
+    """Show, generate or replace the narration script."""
+    if generate:
+        data = _guard(
+            lambda: (
+                client.ensure_daemon(),
+                client.request("POST", f"/api/v1/runs/{run_id}/audio/script", json_body={}),
+            )[1]
+        )
+        if _json(ctx):
+            typer.echo(json.dumps(data, indent=2))
+        else:
+            typer.echo("Narration script queued.")
+        return
+    if file is not None:
+        script = file.read_text(encoding="utf-8")
+        data = _guard(
+            lambda: (
+                client.ensure_daemon(),
+                client.request(
+                    "PATCH",
+                    f"/api/v1/runs/{run_id}/audio/script",
+                    json_body={"script": script},
+                ),
+            )[1]
+        )
+        if _json(ctx):
+            typer.echo(json.dumps(data, indent=2))
+        else:
+            typer.echo(f"Script updated ({len(script)} chars).")
+        return
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("GET", f"/api/v1/runs/{run_id}/audio"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    track = data.get("audio") or {}
+    typer.echo(track.get("script") or "(no script yet)")
+
+
+@train_app.command("export")
+def train_export(
+    ctx: typer.Context,
+    fmt: str = typer.Option("jsonl", "--format", help="jsonl, anthropic or openai."),
+    status: str = typer.Option("approved", "--status", help="approved or all."),
+    out: Path | None = typer.Option(None, "--out", help="Output JSONL path."),
+) -> None:
+    """Build a local fine-tuning dataset from accepted articles and feedback."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request(
+                "POST",
+                "/api/v1/train/export",
+                json_body={"format": fmt, "status": status},
+            ),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    target = out or Path(f"bloggy-training-{fmt}.jsonl")
+    target.write_text(data["jsonl"], encoding="utf-8")
+    counts = ", ".join(f"{key}={value}" for key, value in sorted(data["counts"].items()))
+    typer.echo(f"Wrote {data['records']} records to {target}" + (f" ({counts})" if counts else ""))
+
+
+@wordpress_app.command("connect")
+def wordpress_connect(
+    ctx: typer.Context,
+    url: str | None = typer.Option(None, "--url", help="WordPress site URL (REST mode)."),
+    username: str | None = typer.Option(None, "--username", help="WordPress username (REST mode)."),
+    app_password: str | None = typer.Option(
+        None, "--app-password", help="WordPress application password (stored in keychain)."
+    ),
+    mode: str = typer.Option("rest", "--mode", help="rest or cli (WP-CLI)."),
+    path: str | None = typer.Option(None, "--path", help="WordPress files path (WP-CLI mode)."),
+    ssh: str | None = typer.Option(None, "--ssh", help="SSH target (WP-CLI mode)."),
+    validate: bool = typer.Option(False, "--validate", help="Check the connection."),
+) -> None:
+    """Connect a WordPress site for publishing via REST or WP-CLI."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request(
+                "POST",
+                "/api/v1/wordpress/connect",
+                json_body={
+                    "url": url,
+                    "username": username,
+                    "app_password": app_password,
+                    "mode": mode,
+                    "path": path,
+                    "ssh": ssh,
+                    "verify": validate,
+                },
+            ),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        target = data.get("url") or data.get("path") or "-"
+        typer.echo(f"WordPress connected ({data.get('mode')}): {target}")
+
+
+@wordpress_app.command("status")
+def wordpress_status(ctx: typer.Context) -> None:
+    """Show WordPress connection status."""
+    data = _guard(
+        lambda: (client.ensure_daemon(), client.request("GET", "/api/v1/wordpress/status"))[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(
+            f"connected  {data.get('url') or '-'}\nusername   {data.get('username') or '-'}"
+        )
+
+
+@wordpress_app.command("disconnect")
+def wordpress_disconnect(ctx: typer.Context) -> None:
+    """Remove the WordPress connection."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("DELETE", "/api/v1/wordpress/connect"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo("WordPress disconnected.")
+
+
+@app.command()
+def publish(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    target: str = typer.Option("wordpress", "--target", help="wordpress or manual."),
+    mode: str = typer.Option("draft", "--mode", help="draft, publish or manual."),
+    url: str | None = typer.Option(None, "--url", help="Published URL for manual marking."),
+) -> None:
+    """Publish an article to WordPress or mark it published manually."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request(
+                "POST",
+                f"/api/v1/runs/{run_id}/publish",
+                json_body={"target": target, "mode": mode, "url": url},
+            ),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Publication {data.get('status')}: {data.get('url') or '-'}")
+
+
+@app.command()
+def metrics(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    views: int | None = typer.Option(None, "--views"),
+    clicks: int | None = typer.Option(None, "--clicks"),
+    impressions: int | None = typer.Option(None, "--impressions"),
+    avg_position: float | None = typer.Option(None, "--avg-position"),
+    refresh: bool = typer.Option(False, "--refresh", help="Fetch from WordPress if available."),
+) -> None:
+    """Show or record performance metrics for a run."""
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        supplied = any(value is not None for value in (views, clicks, impressions, avg_position))
+        if refresh or supplied:
+            return client.request(
+                "POST",
+                f"/api/v1/runs/{run_id}/metrics",
+                json_body={
+                    "views": views or 0,
+                    "clicks": clicks or 0,
+                    "impressions": impressions or 0,
+                    "avg_position": avg_position,
+                    "refresh": refresh,
+                },
+            )
+        return client.request("GET", f"/api/v1/runs/{run_id}/metrics")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        latest = data.get("latest") if "latest" in data else data
+        if not latest:
+            typer.echo("No metrics yet.")
+        else:
+            typer.echo(
+                f"views {latest.get('views', 0)} clicks {latest.get('clicks', 0)} "
+                f"impressions {latest.get('impressions', 0)} ctr {latest.get('ctr') or 0}"
+            )
+
+
+@proposals_app.command("list")
+def proposals_list(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """List edit proposals for a run."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("GET", f"/api/v1/runs/{run_id}/proposals"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    for item in data.get("proposals", []):
+        typer.echo(f"#{item['id']} [{item['status']}] {item['headline']}")
+
+
+@proposals_app.command("show")
+def proposals_show(ctx: typer.Context, proposal_id: int = typer.Argument(...)) -> None:
+    """Show one edit proposal."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("GET", f"/api/v1/proposals/{proposal_id}"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    typer.echo(f"#{data['id']} [{data['status']}] {data['headline']}")
+    typer.echo(f"Why: {data['rationale']}")
+    typer.echo(f"Evidence: {data['evidence']}")
+
+
+@proposals_app.command("generate")
+def proposals_generate(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+) -> None:
+    """Ask the managing editor to propose edits from performance."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("POST", f"/api/v1/runs/{run_id}/proposals"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(data.get("summary") or f"{len(data.get('proposals', []))} proposals")
+
+
+@proposals_app.command("apply")
+def proposals_apply(ctx: typer.Context, proposal_id: int = typer.Argument(...)) -> None:
+    """Apply a proposal as a new article version."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("POST", f"/api/v1/proposals/{proposal_id}/apply"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Applied proposal #{data['id']} as version {data.get('applied_version')}.")
+
+
+@proposals_app.command("dismiss")
+def proposals_dismiss(ctx: typer.Context, proposal_id: int = typer.Argument(...)) -> None:
+    """Dismiss a proposal."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("POST", f"/api/v1/proposals/{proposal_id}/dismiss"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Dismissed proposal #{data['id']}.")
+
+
+@app.command()
+def digest(ctx: typer.Context) -> None:
+    """Show the performance digest and pending proposals."""
+    data = _guard(
+        lambda: (client.ensure_daemon(), client.request("GET", "/api/v1/digest"))[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    totals = data.get("totals", {})
+    typer.echo(
+        f"{totals.get('articles', 0)} articles, {totals.get('views', 0)} views, "
+        f"{totals.get('clicks', 0)} clicks"
+    )
+    for row in data.get("top", []):
+        typer.echo(f"  #{row['run_id']} {row['views']} views  {row['title'] or row['topic']}")
+
+
+@telegram_app.command("link")
+def telegram_link(ctx: typer.Context) -> None:
+    """Generate a pairing code for the Telegram bot."""
+    data = _guard(
+        lambda: (client.ensure_daemon(), client.request("POST", "/api/v1/telegram/link"))[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        bot = f" to @{data['bot']}" if data.get("bot") else ""
+        typer.echo(f"Send /start {data['code']}{bot} within 10 minutes.")
+
+
+@telegram_app.command("status")
+def telegram_status(ctx: typer.Context) -> None:
+    """Show Telegram pairing status."""
+    data = _guard(
+        lambda: (client.ensure_daemon(), client.request("GET", "/api/v1/telegram/status"))[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"token {'configured' if data.get('token_configured') else 'missing'}")
+        for link in data.get("linked", []):
+            typer.echo(f"  chat {link['chat_id']} {link.get('username') or ''}")
+
+
+@telegram_app.command("unlink")
+def telegram_unlink(ctx: typer.Context) -> None:
+    """Unlink all Telegram chats."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("DELETE", "/api/v1/telegram/unlink"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        typer.echo(f"Unlinked {data.get('unlinked', 0)} chat(s).")
 
 
 if __name__ == "__main__":

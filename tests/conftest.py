@@ -16,6 +16,7 @@ def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
 
     monkeypatch.setattr(telemetry, "get_token", lambda: None)
     monkeypatch.setattr(telemetry, "_configured", False)
+    monkeypatch.setenv("BLOGGY_DISABLE_TELEGRAM", "1")
     db._engine = None
     db._session_factory = None
     yield target

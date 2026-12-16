@@ -171,6 +171,95 @@ def build_server() -> MCPServer:
             json_body={"status": status, "note": note},
         )
 
+    @server.tool(description="Synthesize narration audio for a drafted article.")
+    def bloggy_synthesize_audio(
+        run_id: int,
+        provider: str | None = None,
+        voice: str | None = None,
+        script: str | None = None,
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/audio",
+            json_body={"provider": provider, "voice": voice, "script": script},
+        )
+
+    @server.tool(description="Get the latest narration audio state and script for a run.")
+    def bloggy_get_audio(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/runs/{run_id}/audio")
+
+    @server.tool(description="Build a local fine-tuning dataset from accepted articles.")
+    def bloggy_export_training(format: str = "jsonl", status: str = "approved") -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            "/api/v1/train/export",
+            json_body={"format": format, "status": status},
+        )
+
+    @server.tool(description="Publish an article to WordPress or mark it published manually.")
+    def bloggy_publish(
+        run_id: int,
+        target: str = "wordpress",
+        mode: str = "draft",
+        url: str | None = None,
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/publish",
+            json_body={"target": target, "mode": mode, "url": url},
+        )
+
+    @server.tool(description="Record performance metrics for a run, or refresh from WordPress.")
+    def bloggy_record_metrics(
+        run_id: int,
+        views: int = 0,
+        clicks: int = 0,
+        impressions: int = 0,
+        avg_position: float | None = None,
+        refresh: bool = False,
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            f"/api/v1/runs/{run_id}/metrics",
+            json_body={
+                "views": views,
+                "clicks": clicks,
+                "impressions": impressions,
+                "avg_position": avg_position,
+                "refresh": refresh,
+            },
+        )
+
+    @server.tool(description="Ask the managing editor for edit proposals based on performance.")
+    def bloggy_generate_proposals(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/proposals")
+
+    @server.tool(description="List edit proposals for a run.")
+    def bloggy_list_proposals(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/runs/{run_id}/proposals")
+
+    @server.tool(description="Apply an edit proposal as a new article version.")
+    def bloggy_apply_proposal(proposal_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/proposals/{proposal_id}/apply")
+
+    @server.tool(description="Show the performance digest and pending edit proposals.")
+    def bloggy_digest() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", "/api/v1/digest")
+
+    @server.tool(description="Generate a Telegram pairing code for the newsroom bot.")
+    def bloggy_telegram_link() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", "/api/v1/telegram/link")
+
     return server
 
 

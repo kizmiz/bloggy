@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from fastapi import FastAPI
 from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -13,7 +15,10 @@ from bloggy.core.db import init_engine
 from bloggy.core.migrate import PROJECT_ROOT, upgrade
 from bloggy.core.security import ensure_token
 from bloggy.core.telemetry import setup_telemetry
+from bloggy.services.audio import AudioService
+from bloggy.services.performance import PerformanceService
 from bloggy.services.research import ResearchService
+from bloggy.services.telegram import TelegramService
 from bloggy.services.video import VideoService
 
 WEB_DIST = PROJECT_ROOT / "web" / "dist"
@@ -118,6 +123,23 @@ def create_app() -> FastAPI:
     video_service = VideoService(config=config)
     app.state.video_service = video_service
     video_service.recover_incomplete()
+    audio_service = AudioService(config=config)
+    app.state.audio_service = audio_service
+    audio_service.recover_incomplete()
+    performance_service = PerformanceService(config=config)
+    app.state.performance_service = performance_service
+    telegram_service = TelegramService(
+        config=config,
+        research=service,
+        video=video_service,
+        audio=audio_service,
+    )
+    app.state.telegram_service = telegram_service
+    if not os.environ.get("BLOGGY_DISABLE_TELEGRAM"):
+        try:
+            telegram_service.start_worker()
+        except Exception:  # noqa: BLE001 - optional integration must not block startup
+            pass
     app.include_router(router)
     register_web(app)
     return app

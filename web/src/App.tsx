@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Composer } from "./Composer";
 import { Newsroom } from "./Newsroom";
+import { WordPressIcon } from "./WordPressIcon";
 
 type Health = { version: string; database: string };
 type RunSummary = { id: number; topic: string; status: string; created_at: string };
@@ -59,6 +60,69 @@ type Video = {
   has_final: boolean;
   has_thumbnail: boolean;
 };
+type AudioTrack = {
+  id: number;
+  status: string;
+  provider: string;
+  voice: string;
+  format: string;
+  script: string;
+  chars: number;
+  cost_usd: number;
+  duration_s: number | null;
+  error: string | null;
+  has_audio: boolean;
+};
+type Publication = {
+  id: number;
+  target: string;
+  mode: string;
+  status: string;
+  wp_post_id: number | null;
+  url: string | null;
+  error: string | null;
+};
+type Metric = {
+  id: number;
+  source: string;
+  views: number;
+  clicks: number;
+  impressions: number;
+  ctr: number | null;
+  avg_position: number | null;
+  collected_at: string;
+};
+type Proposal = {
+  id: number;
+  run_id: number;
+  status: string;
+  headline: string;
+  rationale: string;
+  evidence: string;
+  proposed_markdown: string;
+  applied_version: number | null;
+};
+type WordPressStatus = {
+  connected: boolean;
+  mode: string;
+  url: string | null;
+  username: string | null;
+  path: string | null;
+  ssh: string | null;
+  has_password: boolean;
+};
+type Digest = {
+  totals: { articles: number; views: number; clicks: number; impressions: number };
+  top: {
+    run_id: number;
+    topic: string;
+    title: string;
+    views: number;
+    clicks: number;
+    ctr: number | null;
+  }[];
+  pending_proposals: Proposal[];
+};
 type Article = {
   id: number;
   title: string;
@@ -84,6 +148,10 @@ type RunDetail = RunSummary & {
   brief: Brief | null;
   article: Article | null;
   video: Video | null;
+  audio: AudioTrack | null;
+  publication: Publication | null;
+  metrics: Metric | null;
+  proposals: Proposal[];
   versions: Version[];
   sources: Source[];
   references: { id: number; filename: string }[];
@@ -134,8 +202,8 @@ type Profile = {
   audience: string;
   tone: string;
 };
-type Tab = "write" | "research" | "activity" | "costs" | "prompts";
-const TABS: Tab[] = ["write", "research", "activity", "costs", "prompts"];
+type Tab = "write" | "research" | "activity" | "costs" | "prompts" | "desk";
+const TABS: Tab[] = ["write", "research", "activity", "costs", "prompts", "desk"];
 
 function readRoute(): { tab: Tab; run: number | null } {
   const raw = window.location.hash.replace(/^#\/?/, "");
@@ -284,6 +352,21 @@ export default function App() {
     audience: "",
     tone: "",
   });
+  const [audioScript, setAudioScript] = useState("");
+  const [audioProvider, setAudioProvider] = useState("elevenlabs");
+  const [audioVoice, setAudioVoice] = useState("");
+  const [publishUrl, setPublishUrl] = useState("");
+  const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
+  const [digest, setDigest] = useState<Digest | null>(null);
+  const [wpStatus, setWpStatus] = useState<WordPressStatus | null>(null);
+  const [wpForm, setWpForm] = useState({
+    mode: "rest",
+    url: "",
+    username: "",
+    app_password: "",
+    path: "",
+    ssh: "",
+  });
   const selectedRef = useRef<number | null>(null);
   selectedRef.current = selectedId;
   const lastEventIdRef = useRef(0);
@@ -350,6 +433,9 @@ export default function App() {
           tone: data.tone ?? "",
         });
       })
+      .catch(() => undefined);
+    api<WordPressStatus>("/api/v1/wordpress/status")
+      .then(setWpStatus)
       .catch(() => undefined);
   }, [loadRuns]);
 
@@ -426,6 +512,35 @@ export default function App() {
   }, [selectedId]);
 
   useEffect(() => {
+    setAudioScript(detail?.audio?.script ?? "");
+    setAudioProvider(detail?.audio?.provider || "elevenlabs");
+    setAudioVoice(detail?.audio?.voice || "");
+    setMetricForm({
+      views: detail?.metrics ? String(detail.metrics.views) : "",
+      clicks: detail?.metrics ? String(detail.metrics.clicks) : "",
+      impressions: detail?.metrics ? String(detail.metrics.impressions) : "",
+    });
+    setPublishUrl(detail?.publication?.url ?? "");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    selectedId,
+    detail?.audio?.id,
+    detail?.audio?.script,
+    detail?.audio?.provider,
+    detail?.audio?.voice,
+    detail?.metrics?.id,
+    detail?.publication?.id,
+  ]);
+
+  useEffect(() => {
+    if (tab === "desk") {
+      api<Digest>("/api/v1/digest")
+        .then(setDigest)
+        .catch((exc) => setError(String(exc)));
+    }
+  }, [tab]);
+
+  useEffect(() => {
     if (tab === "costs") {
       api<CostReport>("/api/v1/costs")
         .then(setCostsReport)
@@ -470,18 +585,22 @@ export default function App() {
     const videoActive = ["queued", "rendering", "preview_ready"].includes(
       detail?.video?.status ?? "",
     );
+    const audioActive = ["queued", "synthesizing", "scripting"].includes(
+      detail?.audio?.status ?? "",
+    );
     if (
       !["queued", "researching", "research_accepted", "drafting"].includes(
         detail?.status ?? "",
       ) &&
-      !videoActive
+      !videoActive &&
+      !audioActive
     )
       return;
     const timer = setInterval(() => {
       loadDetail(selectedId).catch(() => undefined);
     }, 1200);
     return () => clearInterval(timer);
-  }, [selectedId, detail?.status, detail?.video?.status, loadDetail]);
+  }, [selectedId, detail?.status, detail?.video?.status, detail?.audio?.status, loadDetail]);
 
   async function startRun(topic: string, files: File[], directDraft: boolean): Promise<boolean> {
     if (!topic.trim()) return false;
@@ -655,6 +774,177 @@ export default function App() {
     }
   }
 
+  async function generateAudioScript() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/audio/script`, {
+        method: "POST",
+        body: JSON.stringify({ provider: audioProvider, voice: audioVoice }),
+      });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function saveAudioScript() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/audio/script`, {
+        method: "PATCH",
+        body: JSON.stringify({ script: audioScript }),
+      });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function synthesizeAudio() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/audio`, {
+        method: "POST",
+        body: JSON.stringify({
+          provider: audioProvider,
+          voice: audioVoice,
+          script: audioScript || null,
+        }),
+      });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function publishArticle(
+    target: "wordpress" | "manual",
+    mode: "draft" | "publish" | "manual",
+  ) {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/publish`, {
+        method: "POST",
+        body: JSON.stringify({
+          target,
+          mode,
+          url: target === "manual" ? publishUrl : null,
+        }),
+      });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function recordMetrics(refresh = false) {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/metrics`, {
+        method: "POST",
+        body: JSON.stringify({
+          views: Number(metricForm.views || 0),
+          clicks: Number(metricForm.clicks || 0),
+          impressions: Number(metricForm.impressions || 0),
+          refresh,
+        }),
+      });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function generateProposals() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${selectedId}/proposals`, { method: "POST" });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function applyProposal(proposalId: number) {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api(`/api/v1/proposals/${proposalId}/apply`, { method: "POST" });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function dismissProposal(proposalId: number) {
+    if (selectedId === null) return;
+    try {
+      await api(`/api/v1/proposals/${proposalId}/dismiss`, { method: "POST" });
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    }
+  }
+
+  async function connectWordPress() {
+    setBusy(true);
+    setError(null);
+    try {
+      const status = await api<WordPressStatus>("/api/v1/wordpress/connect", {
+        method: "POST",
+        body: JSON.stringify(wpForm),
+      });
+      setWpStatus(status);
+      setWpForm((form) => ({ ...form, app_password: "" }));
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function disconnectWordPress() {
+    setBusy(true);
+    setError(null);
+    try {
+      const status = await api<WordPressStatus>("/api/v1/wordpress/connect", {
+        method: "DELETE",
+      });
+      setWpStatus(status);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function deleteRun() {
     if (selectedId === null) return;
     try {
@@ -691,6 +981,8 @@ export default function App() {
   const storyboardScenes = detail?.article?.storyboard?.scenes ?? [];
   const video = detail?.video ?? null;
   const videoActive = ["queued", "rendering", "preview_ready"].includes(video?.status ?? "");
+  const audio = detail?.audio ?? null;
+  const audioActive = ["queued", "synthesizing", "scripting"].includes(audio?.status ?? "");
   const profileNeedsSetup =
     profile !== null &&
     !profileDismissed &&
@@ -721,6 +1013,7 @@ export default function App() {
                   ["activity", "Activity"],
                   ["costs", "Costs"],
                   ["prompts", "Prompts"],
+                  ["desk", "Desk"],
                 ] as const
               ).map(([key, label]) => (
                 <button
@@ -1172,6 +1465,405 @@ export default function App() {
                       </section>
                     ) : null}
 
+                    {detail.article ? (
+                      <section className="border-t border-[var(--rule)] pt-6">
+                        <div className="flex items-baseline justify-between gap-4">
+                          <h2 className="text-sm text-[var(--muted)]">Audio narration</h2>
+                          {audio ? (
+                            <span className="text-xs text-[var(--muted)]">
+                              {audio.status} {audio.chars} chars
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                            Provider
+                            <select
+                              value={audioProvider}
+                              onChange={(event) => setAudioProvider(event.target.value)}
+                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
+                            >
+                              <option value="elevenlabs">ElevenLabs</option>
+                              <option value="fish">Fish Audio</option>
+                            </select>
+                          </label>
+                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                            Voice / reference id
+                            <input
+                              value={audioVoice}
+                              onChange={(event) => setAudioVoice(event.target.value)}
+                              placeholder="voice id"
+                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
+                            />
+                          </label>
+                        </div>
+                        <label className="mt-3 block text-xs text-[var(--muted)]">
+                          Narration script
+                          <textarea
+                            rows={6}
+                            value={audioScript}
+                            onChange={(event) => setAudioScript(event.target.value)}
+                            placeholder="Generate a script from the article, then edit it before synthesis."
+                            className="mt-1 w-full resize-y rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6 text-[var(--ink)]"
+                          />
+                        </label>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <button
+                            onClick={generateAudioScript}
+                            disabled={busy}
+                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                          >
+                            Generate script
+                          </button>
+                          <button
+                            onClick={saveAudioScript}
+                            disabled={busy || !audioScript.trim()}
+                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                          >
+                            Save script
+                          </button>
+                          <button
+                            onClick={synthesizeAudio}
+                            disabled={busy || audioActive}
+                            className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                          >
+                            {audioActive ? "Synthesizing…" : "Synthesize audio"}
+                          </button>
+                        </div>
+                        {audio?.error ? (
+                          <p className="mt-2 text-sm text-[var(--red)]">{audio.error}</p>
+                        ) : null}
+                        {audio?.has_audio ? (
+                          <div className="mt-3">
+                            <audio
+                              key={audio.id}
+                              controls
+                              className="w-full"
+                              src={`/api/v1/runs/${detail.id}/audio/file?v=${audio.id}`}
+                            />
+                            <p className="mt-1 text-xs text-[var(--muted)]">
+                              {audio.duration_s ? `${Math.round(audio.duration_s)}s` : ""}
+                              {audio.cost_usd ? ` · $${audio.cost_usd.toFixed(4)}` : ""}
+                            </p>
+                          </div>
+                        ) : null}
+                      </section>
+                    ) : null}
+
+                    {detail.article ? (
+                      <section className="border-t border-[var(--rule)] pt-6">
+                        <h2 className="text-sm text-[var(--muted)]">Publish and performance</h2>
+                        {wpStatus?.connected ? (
+                          <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5">
+                            <span className="flex items-center gap-2 text-sm text-[var(--body)]">
+                              <WordPressIcon size={20} />
+                              WordPress connected
+                              <span className="text-[var(--muted)]">
+                                ({wpStatus.mode === "cli" ? "WP-CLI" : "REST"})
+                                {wpStatus.url ? ` ${wpStatus.url}` : wpStatus.path ? ` ${wpStatus.path}` : ""}
+                              </span>
+                            </span>
+                            <button
+                              onClick={disconnectWordPress}
+                              disabled={busy}
+                              className="text-xs text-[var(--muted)] underline underline-offset-4 hover:text-[var(--red)]"
+                            >
+                              Disconnect
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="mt-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
+                            <div className="flex items-center gap-2">
+                              <WordPressIcon size={22} />
+                              <p className="text-sm text-[var(--ink)]">Connect WordPress</p>
+                            </div>
+                            <p className="mt-1 text-xs text-[var(--muted)]">
+                              Use the REST API with an application password, or publish through
+                              WP-CLI (<code>wp post create</code>).
+                            </p>
+                            <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                              <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                                Method
+                                <select
+                                  value={wpForm.mode}
+                                  onChange={(event) =>
+                                    setWpForm((form) => ({ ...form, mode: event.target.value }))
+                                  }
+                                  className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                                >
+                                  <option value="rest">REST (application password)</option>
+                                  <option value="cli">WP-CLI (local or SSH)</option>
+                                </select>
+                              </label>
+                              {wpForm.mode === "rest" ? (
+                                <>
+                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                                    Site URL
+                                    <input
+                                      value={wpForm.url}
+                                      onChange={(event) =>
+                                        setWpForm((form) => ({ ...form, url: event.target.value }))
+                                      }
+                                      placeholder="https://site.example"
+                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                                    />
+                                  </label>
+                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                                    Username
+                                    <input
+                                      value={wpForm.username}
+                                      onChange={(event) =>
+                                        setWpForm((form) => ({
+                                          ...form,
+                                          username: event.target.value,
+                                        }))
+                                      }
+                                      placeholder="editor"
+                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                                    />
+                                  </label>
+                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                                    Application password
+                                    <input
+                                      type="password"
+                                      value={wpForm.app_password}
+                                      onChange={(event) =>
+                                        setWpForm((form) => ({
+                                          ...form,
+                                          app_password: event.target.value,
+                                        }))
+                                      }
+                                      placeholder="xxxx xxxx xxxx xxxx"
+                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                                    />
+                                  </label>
+                                </>
+                              ) : (
+                                <>
+                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                                    WordPress files path (optional)
+                                    <input
+                                      value={wpForm.path}
+                                      onChange={(event) =>
+                                        setWpForm((form) => ({ ...form, path: event.target.value }))
+                                      }
+                                      placeholder="/var/www/wordpress"
+                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                                    />
+                                  </label>
+                                  <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                                    SSH target (optional)
+                                    <input
+                                      value={wpForm.ssh}
+                                      onChange={(event) =>
+                                        setWpForm((form) => ({ ...form, ssh: event.target.value }))
+                                      }
+                                      placeholder="user@host:/var/www/wordpress"
+                                      className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
+                                    />
+                                  </label>
+                                </>
+                              )}
+                            </div>
+                            <div className="mt-3 flex items-center gap-3">
+                              <button
+                                onClick={connectWordPress}
+                                disabled={busy}
+                                className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                              >
+                                <WordPressIcon size={16} />
+                                Sign in to WordPress
+                              </button>
+                              <button
+                                onClick={() => {
+                                  setWpForm({ ...wpForm, app_password: "" });
+                                  setError(null);
+                                }}
+                                className="text-xs text-[var(--muted)] underline underline-offset-4"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                        <div className="mt-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <p className="text-sm text-[var(--body)]">
+                              {detail.publication
+                                ? `Publication: ${detail.publication.status} (${detail.publication.target})`
+                                : "Not published yet."}
+                            </p>
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                onClick={() => publishArticle("wordpress", "draft")}
+                                disabled={busy}
+                                className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+                              >
+                                Save WordPress draft
+                              </button>
+                              <button
+                                onClick={() => publishArticle("wordpress", "publish")}
+                                disabled={busy}
+                                className="rounded-full bg-[var(--ink)] px-3 py-1.5 text-xs text-[var(--paper)] disabled:opacity-40"
+                              >
+                                Publish live
+                              </button>
+                            </div>
+                          </div>
+                          {detail.publication?.url ? (
+                            <a
+                              href={detail.publication.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="mt-2 inline-block text-sm text-[var(--blue)] underline underline-offset-4"
+                            >
+                              {detail.publication.url}
+                            </a>
+                          ) : null}
+                          {detail.publication?.error ? (
+                            <p className="mt-2 text-sm text-[var(--red)]">
+                              {detail.publication.error}
+                            </p>
+                          ) : null}
+                          <div className="mt-3 flex flex-wrap items-end gap-2">
+                            <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                              Or mark published manually
+                              <input
+                                value={publishUrl}
+                                onChange={(event) => setPublishUrl(event.target.value)}
+                                placeholder="https://..."
+                                className="w-64 rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-1.5 text-sm"
+                              />
+                            </label>
+                            <button
+                              onClick={() => publishArticle("manual", "manual")}
+                              disabled={busy || !publishUrl.trim()}
+                              className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+                            >
+                              Mark published
+                            </button>
+                          </div>
+                        </div>
+
+                        <div className="mt-4 grid gap-3 sm:grid-cols-4">
+                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                            Views
+                            <input
+                              inputMode="numeric"
+                              value={metricForm.views}
+                              onChange={(event) =>
+                                setMetricForm((form) => ({ ...form, views: event.target.value }))
+                              }
+                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                            Clicks
+                            <input
+                              inputMode="numeric"
+                              value={metricForm.clicks}
+                              onChange={(event) =>
+                                setMetricForm((form) => ({ ...form, clicks: event.target.value }))
+                              }
+                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm"
+                            />
+                          </label>
+                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                            Impressions
+                            <input
+                              inputMode="numeric"
+                              value={metricForm.impressions}
+                              onChange={(event) =>
+                                setMetricForm((form) => ({
+                                  ...form,
+                                  impressions: event.target.value,
+                                }))
+                              }
+                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm"
+                            />
+                          </label>
+                          <div className="flex items-end gap-2">
+                            <button
+                              onClick={() => recordMetrics(false)}
+                              disabled={busy}
+                              className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)]"
+                            >
+                              Save metrics
+                            </button>
+                            <button
+                              onClick={() => recordMetrics(true)}
+                              disabled={busy}
+                              className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)]"
+                            >
+                              Refresh
+                            </button>
+                          </div>
+                        </div>
+                        {detail.metrics ? (
+                          <p className="mt-2 text-xs text-[var(--muted)]">
+                            Latest ({detail.metrics.source}): {detail.metrics.views} views,{" "}
+                            {detail.metrics.clicks} clicks, {detail.metrics.impressions}{" "}
+                            impressions
+                            {detail.metrics.ctr ? `, CTR ${(detail.metrics.ctr * 100).toFixed(2)}%` : ""}
+                          </p>
+                        ) : null}
+
+                        <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
+                          <p className="text-sm text-[var(--body)]">Edit proposals</p>
+                          <button
+                            onClick={generateProposals}
+                            disabled={busy}
+                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                          >
+                            Ask managing editor
+                          </button>
+                        </div>
+                        <ul className="mt-3 space-y-3">
+                          {(detail.proposals ?? []).map((proposal) => (
+                            <li
+                              key={proposal.id}
+                              className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
+                            >
+                              <div className="flex items-baseline justify-between gap-3">
+                                <p className="text-sm font-medium">{proposal.headline}</p>
+                                <span className="shrink-0 text-xs text-[var(--muted)]">
+                                  {proposal.status}
+                                  {proposal.applied_version
+                                    ? ` · v${proposal.applied_version}`
+                                    : ""}
+                                </span>
+                              </div>
+                              <p className="mt-1 text-sm leading-6 text-[var(--body)]">
+                                {proposal.rationale}
+                              </p>
+                              {proposal.evidence ? (
+                                <p className="mt-1 text-xs text-[var(--muted)]">
+                                  Evidence: {proposal.evidence}
+                                </p>
+                              ) : null}
+                              {proposal.status === "proposed" ? (
+                                <div className="mt-2 flex gap-2">
+                                  <button
+                                    onClick={() => applyProposal(proposal.id)}
+                                    disabled={busy}
+                                    className="rounded-full bg-[var(--ink)] px-3 py-1 text-xs text-[var(--paper)] disabled:opacity-40"
+                                  >
+                                    Apply as new version
+                                  </button>
+                                  <button
+                                    onClick={() => dismissProposal(proposal.id)}
+                                    className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--body)]"
+                                  >
+                                    Dismiss
+                                  </button>
+                                </div>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </section>
+                    ) : null}
+
                     {detail.brief && !detail.article ? (
                       <>
                     <section>
@@ -1604,6 +2296,90 @@ export default function App() {
               </ol>
             </section>
           </div>
+        </main>
+      ) : null}
+
+      {tab === "desk" ? (
+        <main className="mx-auto w-full max-w-6xl px-6 py-8 flex-1">
+          <h1 className="serif text-4xl leading-tight tracking-tight">The desk</h1>
+          <p className="mt-2 text-[15px] text-[var(--body)]">
+            How published articles are doing and what the managing editor suggests next.
+          </p>
+          <div className="mt-6 grid gap-4 sm:grid-cols-4">
+            <div className="rounded-2xl bg-[var(--field)] p-4">
+              <p className="text-xs text-[var(--muted)]">Articles tracked</p>
+              <p className="serif mt-1 text-3xl">{digest?.totals.articles ?? 0}</p>
+            </div>
+            <div className="rounded-2xl bg-[var(--field)] p-4">
+              <p className="text-xs text-[var(--muted)]">Views</p>
+              <p className="serif mt-1 text-3xl">{digest?.totals.views ?? 0}</p>
+            </div>
+            <div className="rounded-2xl bg-[var(--field)] p-4">
+              <p className="text-xs text-[var(--muted)]">Clicks</p>
+              <p className="serif mt-1 text-3xl">{digest?.totals.clicks ?? 0}</p>
+            </div>
+            <div className="rounded-2xl bg-[var(--field)] p-4">
+              <p className="text-xs text-[var(--muted)]">Impressions</p>
+              <p className="serif mt-1 text-3xl">{digest?.totals.impressions ?? 0}</p>
+            </div>
+          </div>
+
+          <h2 className="mt-8 text-sm text-[var(--muted)]">Top articles</h2>
+          {digest?.top.length ? (
+            <div className="mt-3 overflow-x-auto">
+              <table className="w-full text-left text-sm">
+                <thead className="text-xs text-[var(--muted)]">
+                  <tr className="border-b border-[var(--rule)]">
+                    <th className="py-2 pr-4 font-normal">Run</th>
+                    <th className="py-2 pr-4 font-normal">Article</th>
+                    <th className="py-2 pr-4 text-right font-normal">Views</th>
+                    <th className="py-2 pr-4 text-right font-normal">Clicks</th>
+                    <th className="py-2 text-right font-normal">CTR</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {digest.top.map((row) => (
+                    <tr key={row.run_id} className="border-b border-[var(--rule)]">
+                      <td className="py-2 pr-4 tabular-nums text-[var(--muted)]">
+                        #{row.run_id}
+                      </td>
+                      <td className="max-w-[42ch] truncate py-2 pr-4">
+                        {row.title || row.topic}
+                      </td>
+                      <td className="py-2 pr-4 text-right tabular-nums">{row.views}</td>
+                      <td className="py-2 pr-4 text-right tabular-nums">{row.clicks}</td>
+                      <td className="py-2 text-right tabular-nums">
+                        {row.ctr ? `${(row.ctr * 100).toFixed(2)}%` : "—"}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          ) : (
+            <p className="mt-3 text-[15px] text-[var(--body)]">
+              No metrics recorded yet. Open a run and add performance numbers.
+            </p>
+          )}
+
+          <h2 className="mt-8 text-sm text-[var(--muted)]">Pending edit proposals</h2>
+          {digest?.pending_proposals.length ? (
+            <ul className="mt-3 space-y-3">
+              {digest.pending_proposals.map((proposal) => (
+                <li
+                  key={proposal.id}
+                  className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
+                >
+                  <p className="text-sm font-medium">
+                    #{proposal.run_id} {proposal.headline}
+                  </p>
+                  <p className="mt-1 text-sm text-[var(--body)]">{proposal.rationale}</p>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-[15px] text-[var(--body)]">No pending proposals.</p>
+          )}
         </main>
       ) : null}
 

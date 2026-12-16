@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "bloggy": {
+      "command": "bloggy",
+      "args": ["mcp"],
+      "description": "Local Bloggy daemon MCP server (research, drafting, video, audio, publishing, performance)."
+    }
+  }
+}

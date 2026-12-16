@@ -1,0 +1,595 @@
+from __future__ import annotations
+
+import json
+import time
+from pathlib import Path
+
+import httpx
+import pytest
+from fakes import (
+    FakeSearch,
+    fake_drafter_factory,
+    fake_refiner_factory,
+    fake_researcher_factory,
+    fake_seo_factory,
+)
+
+from bloggy.agents.schemas import (
+    EditProposalBatch,
+    EditProposalItem,
+    NarrationScript,
+)
+from bloggy.core.assets import LocalAssetStore
+from bloggy.core.config import Config, Defaults
+from bloggy.providers.tts import (
+    ElevenLabsProvider,
+    FishAudioProvider,
+    TTSResult,
+    capabilities_for,
+)
+from bloggy.providers.wordpress import WordPressClient
+from bloggy.services.audio import AudioService
+from bloggy.services.performance import PerformanceService
+from bloggy.services.research import InvalidState, ResearchService
+from bloggy.services.telegram import TelegramService
+from bloggy.services.training import build_dataset
+from bloggy.services.video import VideoService
+from bloggy.video.renderer import RenderOutput
+
+
+def _config(**overrides) -> Config:
+    defaults = Defaults(auto_refine=False, video_timeout_s=30)
+    for key, value in overrides.items():
+        setattr(defaults, key, value)
+    return Config(provider="anthropic", model="test-model", defaults=defaults)
+
+
+def _research(db: str, **kwargs) -> ResearchService:
+    return ResearchService(
+        config=_config(),
+        search_factory=lambda config: FakeSearch(),
+        researcher=fake_researcher_factory(),
+        drafter=fake_drafter_factory(),
+        seo=fake_seo_factory(),
+        refiner=fake_refiner_factory(),
+        assets=kwargs.pop("assets", None) or LocalAssetStore(),
+        **kwargs,
+    )
+
+
+def _drafted_run(db: str, research: ResearchService | None = None) -> int:
+    service = research or _research(db)
+    run = service.create_run("prompt caching", direct_draft=True)
+    service.execute(run["id"])
+    return run["id"]
+
+
+class FakeTTS:
+    name = "elevenlabs"
+    capabilities = capabilities_for("elevenlabs")
+
+    def __init__(self, error: Exception | None = None) -> None:
+        self.error = error
+        self.calls: list[tuple[str, str, str]] = []
+
+    def synthesize(self, script: str, voice: str, fmt: str = "mp3") -> TTSResult:
+        self.calls.append((script, voice, fmt))
+        if self.error:
+            raise self.error
+        return TTSResult(
+            audio=b"ID3fake-audio",
+            chars=len(script),
+            cost_usd=round(len(script) * 0.00015, 6),
+            format=fmt,
+            duration_s=12.0,
+        )
+
+    def list_voices(self):
+        return []
+
+
+def _fake_narrator(**kwargs):
+    return (
+        NarrationScript(script="Hello and welcome. This is the spoken version."),
+        {"input_tokens": 50, "output_tokens": 20, "total_tokens": 70, "cost_usd": 0.001},
+    )
+
+
+def _wait_audio(service: AudioService, run_id: int, status: str, timeout: float = 5.0) -> dict:
+    deadline = time.time() + timeout
+    track = None
+    while time.time() < deadline:
+        track = service.get_audio(run_id)["audio"]
+        if track and track["status"] == status:
+            return track
+        time.sleep(0.02)
+    raise AssertionError(f"audio did not reach {status}: {track}")
+
+
+def test_elevenlabs_provider_synthesizes_and_lists_voices() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["xi-api-key"] == "test-key"
+        if request.url.path.startswith("/v1/voices"):
+            return httpx.Response(200, json={"voices": [{"voice_id": "v1", "name": "Editor"}]})
+        body = json.loads(request.content)
+        assert body["text"] == "hello"
+        return httpx.Response(200, content=b"mp3-bytes")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = ElevenLabsProvider("test-key", client=client)
+    result = provider.synthesize("hello", "v1")
+    assert result.audio == b"mp3-bytes"
+    assert result.chars == 5
+    assert result.cost_usd == round(5 * provider.capabilities.per_char_cost, 6)
+    assert provider.list_voices()[0].id == "v1"
+
+
+def test_fish_provider_synthesizes() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["authorization"] == "Bearer fish-key"
+        body = json.loads(request.content)
+        assert body["reference_id"] == "ref1"
+        return httpx.Response(200, content=b"fish-mp3")
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    provider = FishAudioProvider("fish-key", client=client)
+    result = provider.synthesize("hello", "ref1")
+    assert result.audio == b"fish-mp3"
+    assert result.format == "mp3"
+
+
+def test_audio_service_generates_script_synthesizes_and_records_cost(db: str, home: Path) -> None:
+    run_id = _drafted_run(db)
+    provider = FakeTTS()
+    service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: provider,
+        assets=LocalAssetStore(home / "assets"),
+    )
+    queued = service.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    assert queued["status"] == "queued"
+    ready = _wait_audio(service, run_id, "ready")
+    assert ready["has_audio"] is True
+    assert ready["script"].startswith("Hello and welcome")
+    assert ready["cost_usd"] > 0
+    assert provider.calls and provider.calls[0][1] == "v1"
+    path, media_type = service.file_path(run_id)
+    assert media_type == "audio/mpeg"
+    assert Path(path).read_bytes() == b"ID3fake-audio"
+
+    research = _research(db)
+    detail = research.get_run(run_id)
+    assert detail["audio"]["status"] == "ready"
+    assert "audio" in detail["agent_usage"]
+    assert "narrator" in detail["agent_usage"]
+
+
+def test_audio_script_can_be_generated_and_edited_before_synthesis(db: str, home: Path) -> None:
+    run_id = _drafted_run(db)
+    service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    service.generate_script(run_id, provider="elevenlabs", voice="v1")
+    deadline = time.time() + 5
+    track = None
+    while time.time() < deadline:
+        track = service.get_audio(run_id)["audio"]
+        if track and track["status"] == "script_ready":
+            break
+        time.sleep(0.02)
+    assert track and track["status"] == "script_ready"
+    updated = service.update_script(run_id, "Edited script for the ear.")
+    assert updated["script"] == "Edited script for the ear."
+    assert updated["chars"] == len("Edited script for the ear.")
+
+
+def test_audio_respects_cost_cap_and_failures(db: str, home: Path) -> None:
+    run_id = _drafted_run(db)
+    capped = AudioService(
+        config=_config(cost_cap_usd=0.0000001),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    with pytest.raises(InvalidState):
+        capped.start_synthesis(run_id, provider="elevenlabs", voice="v1", script="long enough")
+
+    failing = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(error=RuntimeError("tts exploded")),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    failing.start_synthesis(run_id, provider="elevenlabs", voice="v1", script="hello")
+    failed = _wait_audio(failing, run_id, "failed")
+    assert "tts exploded" in (failed["error"] or "")
+    assert _research(db).get_run(run_id)["article"]["title"]
+
+
+def test_training_export_builds_pairs_and_keeps_rejected_out_of_targets(db: str) -> None:
+    research = _research(db)
+    approved_id = _drafted_run(db, research)
+    rejected_run = research.create_run("rejected topic", direct_draft=True)
+    research.execute(rejected_run["id"])
+    research.decide_article(rejected_run["id"], "reject", reasons=["Lede is slow"])
+    accepted = research.get_run(approved_id)
+    research.decide_article(approved_id, "accept")
+
+    dataset = build_dataset(fmt="jsonl", status="approved")
+    records = [json.loads(line) for line in dataset["jsonl"].splitlines() if line]
+    types = [record["type"] for record in records]
+    assert "instruction" in types
+    assert "preference" in types
+    assert all(record.get("type") != "rejected" for record in records)
+    preference = next(record for record in records if record["type"] == "preference")
+    assert "Lede is slow" in preference["feedback"]
+    assert preference["chosen"] == preference["chosen"] and "Cache-safe" in preference["chosen"]
+    assert "rejected" in preference
+
+    anthropic = build_dataset(fmt="anthropic")
+    first = json.loads(anthropic["jsonl"].splitlines()[0])
+    assert first["messages"][0]["role"] == "user"
+    openai = build_dataset(fmt="openai")
+    first_openai = json.loads(openai["jsonl"].splitlines()[0])
+    assert first_openai["messages"][-1]["role"] == "assistant"
+    assert accepted["article"]["title"]
+
+
+class FakeWordPress:
+    def __init__(self, metrics: dict | None = None) -> None:
+        self.metrics = metrics
+        self.published: list[tuple[str, str, str]] = []
+
+    def publish(self, title: str, content: str, status: str = "draft") -> dict:
+        self.published.append((title, content, status))
+        return {"id": 42, "link": "https://site.example/post-42", "status": status}
+
+    def fetch_metrics(self, post_id: int) -> dict | None:
+        return self.metrics
+
+
+def _fake_managing_editor(**kwargs):
+    return (
+        EditProposalBatch(
+            summary="CTR is low while views are healthy; tighten the title.",
+            proposals=[
+                EditProposalItem(
+                    headline="Sharpen the lede",
+                    rationale="Answer the query in the first two sentences.",
+                    evidence="CTR 1.2% versus cohort 3.4%",
+                    proposed_markdown="## A sharper lede\n\nAnswer first, then explain.",
+                )
+            ],
+        ),
+        {"input_tokens": 80, "output_tokens": 40, "total_tokens": 120, "cost_usd": 0.002},
+    )
+
+
+def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
+    research = _research(db)
+    run_id = _drafted_run(db, research)
+    wp = FakeWordPress(metrics={"views": 120, "clicks": 4, "impressions": 500})
+    config = _config()
+    config.wordpress_url = "https://site.example"
+    config.wordpress_username = "editor"
+    service = PerformanceService(
+        config=config,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: wp,
+    )
+    publication = service.publish(run_id, target="wordpress", mode="publish")
+    assert publication["status"] == "published"
+    assert publication["wp_post_id"] == 42
+    assert wp.published[0][2] == "publish"
+    assert research.get_run(run_id)["article"]["status"] == "published"
+
+    refreshed = service.refresh_metrics(run_id)
+    assert refreshed["views"] == 120
+    assert refreshed["ctr"] == 0.008
+    manual = service.record_metrics(run_id, views=130, clicks=5, impressions=500)
+    assert manual["source"] == "manual"
+    assert len(service.metrics(run_id)["history"]) == 2
+
+    generated = service.generate_proposals(run_id)
+    assert generated["proposals"][0]["headline"] == "Sharpen the lede"
+    proposal_id = generated["proposals"][0]["id"]
+    applied = service.apply_proposal(proposal_id)
+    assert applied["status"] == "applied"
+    assert applied["applied_version"] >= 2
+    detail = research.get_run(run_id)
+    assert "A sharper lede" in detail["article"]["markdown"]
+    assert "managing_editor" in detail["agent_usage"]
+    digest = service.digest()
+    assert digest["totals"]["views"] >= 120
+    assert digest["top"][0]["run_id"] == run_id
+
+
+def test_manual_publish_and_dismiss_proposal(db: str) -> None:
+    research = _research(db)
+    run_id = _drafted_run(db, research)
+    service = PerformanceService(
+        config=_config(),
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: FakeWordPress(),
+    )
+    manual = service.publish(
+        run_id, target="manual", mode="manual", url="https://blog.example/post"
+    )
+    assert manual["status"] == "published"
+    proposal = service.generate_proposals(run_id)["proposals"][0]
+    dismissed = service.dismiss_proposal(proposal["id"])
+    assert dismissed["status"] == "dismissed"
+
+
+def test_wordpress_client_publish_and_stats() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/stats/42"):
+            return httpx.Response(200, json={"views": 10})
+        return httpx.Response(200, json={"id": 42, "link": "https://site/p", "status": "draft"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    wp = WordPressClient("https://site", "user", "pass", client=client)
+    result = wp.publish("Title", "Body")
+    assert result["id"] == 42
+    assert wp.fetch_metrics(42) == {"views": 10}
+
+
+class FakeTransport:
+    def __init__(self) -> None:
+        self.sent: list[tuple[str, str, dict | None]] = []
+        self.callbacks: list[str] = []
+
+    def send_message(self, chat_id: str, text: str, reply_markup=None):
+        self.sent.append((chat_id, text, reply_markup))
+        return {"ok": True}
+
+    def answer_callback(self, callback_id: str, text: str = ""):
+        self.callbacks.append(callback_id)
+        return {"ok": True}
+
+
+class FakeVideoRenderer:
+    def render(
+        self, *, source, quality, timeout, cancel, on_progress=None, config_quality="1080p30"
+    ):
+        import tempfile
+
+        work = Path(tempfile.mkdtemp())
+        path = work / f"{quality}.mp4"
+        path.write_bytes(b"fake mp4")
+        return RenderOutput(path=path, log="ok", work_dir=work)
+
+
+def test_telegram_pairing_commands_callbacks_and_notifications(db: str, home: Path) -> None:
+    research = _research(db)
+    video = VideoService(
+        config=_config(), renderer=FakeVideoRenderer(), assets=LocalAssetStore(home / "assets")
+    )
+    audio = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    transport = FakeTransport()
+    telegram = TelegramService(
+        config=_config(),
+        research=research,
+        video=video,
+        audio=audio,
+        transport=transport,
+    )
+    # Unknown chats are ignored.
+    assert telegram.handle_update({"message": {"chat": {"id": 9}, "text": "/new hi"}}) == []
+    link = telegram.link()
+    code = link["code"]
+    replies = telegram.handle_update(
+        {"message": {"chat": {"id": 1, "username": "editor"}, "text": f"/start {code}"}}
+    )
+    assert replies and "Linked" in replies[0]["text"]
+    assert telegram.status()["linked"][0]["chat_id"] == "1"
+
+    started = telegram.handle_update(
+        {"message": {"chat": {"id": 1}, "text": "/new prompt caching"}}
+    )
+    assert "started" in started[0]["text"].lower()
+    deadline = time.time() + 5
+    detail = None
+    while time.time() < deadline:
+        detail = research.get_run(1)
+        if detail["status"] == "research_ready":
+            break
+        time.sleep(0.05)
+    assert detail and detail["status"] == "research_ready"
+
+    notified = telegram.notify_event(
+        {"type": "research.ready", "entity_id": "1", "payload": {"sources": 2}}
+    )
+    assert notified and notified[0]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Accept"
+    accepted = telegram.handle_update(
+        {
+            "callback_query": {
+                "id": "cb1",
+                "data": "gate:research:accept:1",
+                "message": {"chat": {"id": 1}},
+            }
+        }
+    )
+    assert "accepted" in accepted[0]["text"]
+    assert transport.callbacks == ["cb1"]
+
+    show = telegram.handle_update({"message": {"chat": {"id": 1}, "text": "/show 1"}})
+    assert "Open:" in show[0]["text"]
+    feedback = telegram.handle_update(
+        {"message": {"chat": {"id": 1}, "text": "/feedback 1 Answer first"}}
+    )
+    assert "Feedback recorded" in feedback[0]["text"]
+    refine = telegram.handle_update({"message": {"chat": {"id": 1}, "text": "/refine 1"}})
+    assert "Refinement queued" in refine[0]["text"]
+    time.sleep(0.2)
+    assert telegram.unlink()["unlinked"] == 1
+
+
+def test_integration_api_endpoints(
+    app_client, auth: dict[str, str], home: Path, monkeypatch
+) -> None:
+    import bloggy.services.performance as performance_module
+
+    monkeypatch.setattr(performance_module, "store_key", lambda provider, key: "file")
+    monkeypatch.setattr(
+        performance_module,
+        "get_key",
+        lambda provider: "app-pass" if provider == "wordpress" else None,
+    )
+    research = _research(home / "bloggy.db")
+    app_client.app.state.research_service = research
+    audio = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    app_client.app.state.audio_service = audio
+    performance = PerformanceService(
+        config=_config(),
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: FakeWordPress(),
+    )
+    app_client.app.state.performance_service = performance
+    app_client.app.state.telegram_service = TelegramService(
+        config=_config(), research=research, audio=audio, transport=FakeTransport()
+    )
+
+    created = app_client.post(
+        "/api/v1/runs", headers=auth, json={"topic": "prompt caching", "direct_draft": True}
+    )
+    run_id = created.json()["id"]
+    deadline = time.time() + 5
+    detail: dict = {}
+    while time.time() < deadline:
+        detail = app_client.get(f"/api/v1/runs/{run_id}", headers=auth).json()
+        if detail["status"] == "article_ready":
+            break
+        time.sleep(0.05)
+    assert detail["audio"] is None
+
+    script = app_client.post(f"/api/v1/runs/{run_id}/audio/script", headers=auth, json={})
+    assert script.status_code == 200
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        body = app_client.get(f"/api/v1/runs/{run_id}/audio", headers=auth).json()
+        if body["audio"] and body["audio"]["status"] == "script_ready":
+            break
+        time.sleep(0.05)
+    assert body["audio"]["status"] == "script_ready"
+    edited = app_client.patch(
+        f"/api/v1/runs/{run_id}/audio/script",
+        headers=auth,
+        json={"script": "Edited spoken script."},
+    )
+    assert edited.json()["script"] == "Edited spoken script."
+    queued = app_client.post(
+        f"/api/v1/runs/{run_id}/audio",
+        headers=auth,
+        json={"provider": "elevenlabs", "voice": "v1"},
+    )
+    assert queued.status_code == 201
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        body = app_client.get(f"/api/v1/runs/{run_id}/audio", headers=auth).json()
+        if body["audio"] and body["audio"]["status"] == "ready":
+            break
+        time.sleep(0.05)
+    assert body["audio"]["status"] == "ready"
+    file_response = app_client.get(f"/api/v1/runs/{run_id}/audio/file", headers=auth)
+    assert file_response.status_code == 200
+    assert file_response.content == b"ID3fake-audio"
+
+    connected = app_client.post(
+        "/api/v1/wordpress/connect",
+        headers=auth,
+        json={"url": "https://site.example", "username": "editor", "app_password": "app-pass"},
+    )
+    assert connected.status_code == 200
+    assert connected.json()["connected"] is True
+    performance.config = app_client.app.state.performance_service.config
+    published = app_client.post(
+        f"/api/v1/runs/{run_id}/publish",
+        headers=auth,
+        json={"target": "wordpress", "mode": "publish"},
+    )
+    assert published.json()["status"] == "published"
+
+    metrics = app_client.post(
+        f"/api/v1/runs/{run_id}/metrics",
+        headers=auth,
+        json={"views": 100, "clicks": 4, "impressions": 400},
+    )
+    assert metrics.status_code == 201
+    assert metrics.json()["ctr"] == 0.01
+    proposals = app_client.post(f"/api/v1/runs/{run_id}/proposals", headers=auth)
+    assert proposals.status_code == 200
+    proposal_id = proposals.json()["proposals"][0]["id"]
+    applied = app_client.post(f"/api/v1/proposals/{proposal_id}/apply", headers=auth)
+    assert applied.json()["status"] == "applied"
+    digest = app_client.get("/api/v1/digest", headers=auth).json()
+    assert digest["totals"]["views"] >= 100
+
+    exported = app_client.post(
+        "/api/v1/train/export", headers=auth, json={"format": "jsonl", "status": "approved"}
+    )
+    assert exported.status_code == 200
+    assert exported.json()["records"] >= 1
+
+    link = app_client.post("/api/v1/telegram/link", headers=auth).json()
+    assert link["code"]
+    status = app_client.get("/api/v1/telegram/status", headers=auth).json()
+    assert status["linked"] == []
+
+
+def test_wp_cli_client_and_service_connect(db: str, home: Path, monkeypatch) -> None:
+    from bloggy.providers.wordpress_cli import WordPressCliClient
+
+    bin_dir = home / "bin"
+    bin_dir.mkdir()
+    wp = bin_dir / "wp"
+    wp.write_text(
+        "#!/usr/bin/env bash\n"
+        'if [ "$1" = "option" ]; then echo "https://cli.example"; exit 0; fi\n'
+        'if [ "$1" = "cli" ]; then echo "WP-CLI 2.11.0"; exit 0; fi\n'
+        'if [ "$1" = "post" ] && [ "$2" = "create" ]; then cat >/dev/null; echo 55; exit 0; fi\n'
+        'if [ "$1" = "post" ] && [ "$2" = "get" ]; then\n'
+        '  echo "https://cli.example/?p=55"; exit 0; fi\n'
+        'if [ "$1" = "post" ] && [ "$2" = "update" ]; then\n'
+        '  cat >/dev/null; echo "Success"; exit 0; fi\n'
+        "exit 1\n"
+    )
+    wp.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{bin_dir}:{Path('/usr/bin:/bin')}")
+
+    client = WordPressCliClient(path="/var/www/wordpress")
+    assert client.site_url() == "https://cli.example"
+    assert client.me()["version"].startswith("WP-CLI")
+    created = client.publish("Title", "Body", status="draft")
+    assert created == {
+        "id": 55,
+        "link": "https://cli.example/?p=55",
+        "status": "draft",
+    }
+    updated = client.update(55, title="New", content="New body", status="publish")
+    assert updated["status"] == "publish"
+
+    research = _research(db)
+    run_id = _drafted_run(db, research)
+    service = PerformanceService(config=_config())
+    status = service.wordpress_connect(mode="cli", path="/var/www/wordpress", validate=True)
+    assert status["connected"] is True
+    assert status["mode"] == "cli"
+    assert status["url"] == "https://cli.example"
+    publication = service.publish(run_id, target="wordpress", mode="publish")
+    assert publication["status"] == "published"
+    assert publication["wp_post_id"] == 55
