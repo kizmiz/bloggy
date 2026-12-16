@@ -530,11 +530,10 @@ export default function App() {
     refreshTimerRef.current = window.setTimeout(() => {
       refreshTimerRef.current = null;
       loadRuns().catch(() => undefined);
-      loadTaxonomy().catch(() => undefined);
       const current = selectedRef.current;
       if (current !== null) loadDetail(current).catch(() => undefined);
     }, 150);
-  }, [loadRuns, loadDetail, loadTaxonomy]);
+  }, [loadRuns, loadDetail]);
 
   useEffect(() => {
     fetch("/health")
@@ -595,8 +594,10 @@ export default function App() {
                 "research.ready",
                 "brief.updated",
                 "article.ready",
+                "article.published",
                 "run.deleted",
                 "run.created",
+                "run.failed",
               ].includes(event.type)
             ) {
               loadTaxonomy().catch(() => undefined);
@@ -655,11 +656,12 @@ export default function App() {
 
   const scopeSource = detail?.article ?? detail?.brief;
   const scopeCategory = scopeSource?.category ?? "";
-  const scopeTagsKey = (scopeSource?.tags ?? []).join(",");
+  const scopeTagsKey = JSON.stringify(scopeSource?.tags ?? []);
   useEffect(() => {
+    const tags = JSON.parse(scopeTagsKey) as string[];
     setBriefScopes({
       category: scopeCategory,
-      tags: scopeTagsKey ? scopeTagsKey.split(",").join(", ") : "",
+      tags: tags.join(", "),
     });
   }, [selectedId, scopeCategory, scopeTagsKey]);
 

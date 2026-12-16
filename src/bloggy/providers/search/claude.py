@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import time
 from concurrent.futures import ThreadPoolExecutor
 
 import httpx
@@ -11,6 +12,27 @@ from bloggy.providers.search.base import SearchError, SearchResult
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2023-06-01"
+
+
+def _search_error(response: httpx.Response) -> str:
+    status = response.status_code
+    message = response.text[:300]
+    try:
+        body = response.json()
+        error = body.get("error") if isinstance(body, dict) else None
+        if isinstance(error, dict) and error.get("message"):
+            message = str(error["message"])
+    except ValueError:
+        pass
+    if status == 401:
+        return "Anthropic rejected the API key (401). Check the key with `bloggy init`."
+    if status == 403:
+        return "Anthropic denied access (403). Check the key and model permissions."
+    if status == 429:
+        return "Anthropic rate limit reached (429). Try again in a moment."
+    if status >= 500:
+        return f"Anthropic had a server error ({status}). Try again in a moment."
+    return f"Web search failed ({status}): {message}"
 
 
 class ClaudeSearchProvider:
@@ -53,23 +75,36 @@ class ClaudeSearchProvider:
                 }
             ],
         }
-        try:
-            response = httpx.post(
-                API_URL,
-                headers={
-                    "x-api-key": self.api_key,
-                    "anthropic-version": API_VERSION,
-                    "content-type": "application/json",
-                },
-                json=payload,
-                timeout=self.timeout,
-            )
-        except httpx.HTTPError as exc:
-            raise SearchError(f"Web search request failed: {exc}") from exc
-
+        response: httpx.Response | None = None
+        for attempt in range(3):
+            try:
+                response = httpx.post(
+                    API_URL,
+                    headers={
+                        "x-api-key": self.api_key,
+                        "anthropic-version": API_VERSION,
+                        "content-type": "application/json",
+                    },
+                    json=payload,
+                    timeout=self.timeout,
+                )
+            except httpx.TimeoutException as exc:
+                if attempt < 2:
+                    time.sleep(1 if attempt == 0 else 3)
+                    continue
+                raise SearchError(
+                    "Web search timed out. Try again in a moment."
+                ) from exc
+            except httpx.HTTPError as exc:
+                raise SearchError(f"Web search request failed: {exc}") from exc
+            if response.status_code in (429, 500, 502, 503, 529) and attempt < 2:
+                time.sleep(1 if attempt == 0 else 3)
+                continue
+            break
+        if response is None:
+            raise SearchError("Web search failed before getting a response.")
         if response.status_code != 200:
-            detail = response.text[:500]
-            raise SearchError(f"Web search failed ({response.status_code}): {detail}")
+            raise SearchError(_search_error(response))
 
         results = self._parse(response.json())
         if not results:

@@ -277,15 +277,17 @@ class ResearchService:
         brief_rows = BriefRepository(session, self.tenant_id).taxonomy(
             include_deleted=include_deleted
         )
-        merged: dict[int, tuple[str, list]] = {
-            run_id: (category, tags)
-            for run_id, category, tags in article_rows
-            if category or tags
-        }
-        for run_id, category, tags in brief_rows:
-            if (category or tags) and run_id not in merged:
-                merged[run_id] = (category, tags)
-        return list(merged.values())
+        articles = {run_id: (category, tags) for run_id, category, tags in article_rows}
+        briefs = {run_id: (category, tags) for run_id, category, tags in brief_rows}
+        merged: list[tuple[str, list]] = []
+        for run_id in set(articles) | set(briefs):
+            a_category, a_tags = articles.get(run_id, ("", []))
+            b_category, b_tags = briefs.get(run_id, ("", []))
+            category = a_category or b_category
+            tags = list(a_tags) if a_tags else list(b_tags)
+            if category or tags:
+                merged.append((category, tags))
+        return merged
 
     def _known_scopes(self, session) -> dict[str, list[str]]:  # type: ignore[no-untyped-def]
         cat_counts: dict[str, Counter] = {}
@@ -459,22 +461,23 @@ class ResearchService:
                 known_scopes=known_scopes,
             )
         except Exception as exc:  # noqa: BLE001 - surface on the run
+            message = clean_error_text(str(exc))
             with session_scope() as session:
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None:
                     RunRepository(session, self.tenant_id).update(
-                        run, status="failed", error=str(exc)[:2000]
+                        run, status="failed", error=message[:2000]
                     )
                 job_row = JobRepository(session, self.tenant_id).get(job.id)
                 if job_row is not None:
                     JobRepository(session, self.tenant_id).update(
-                        job_row, status="failed", error=str(exc)[:2000]
+                        job_row, status="failed", error=message[:2000]
                     )
                 EventRepository(session, self.tenant_id).append(
                     "run.failed",
                     entity="run",
                     entity_id=str(run_id),
-                    payload={"error": str(exc)[:500]},
+                    payload={"error": message[:500]},
                 )
             return
 
@@ -779,16 +782,12 @@ class ResearchService:
                     payload={"round": round_index + 1},
                 )
             try:
-                seo_category = (
-                    brief_dict.get("category")
-                    if scopes_locked and brief_dict.get("category")
-                    else current.category
-                )
-                seo_tags = (
-                    sorted({*(brief_dict.get("tags") or []), *current.tags})
-                    if scopes_locked
-                    else current.tags
-                )
+                if scopes_locked:
+                    seo_category = brief_dict.get("category") or ""
+                    seo_tags = list(brief_dict.get("tags") or [])
+                else:
+                    seo_category = current.category
+                    seo_tags = current.tags
                 seo_system, seo_fragments = self.prompts.assemble(
                     SEO_CORE,
                     "seo",
@@ -851,12 +850,12 @@ class ResearchService:
             try:
                 brief_category = brief_dict.get("category") or ""
                 brief_tags = list(brief_dict.get("tags") or [])
-                union_category = (
-                    (brief_category or current.category)
-                    if scopes_locked
-                    else (current.category or brief_category)
-                )
-                union_tags = sorted({*brief_tags, *current.tags})
+                if scopes_locked:
+                    union_category = brief_category
+                    union_tags = list(brief_tags)
+                else:
+                    union_category = current.category or brief_category
+                    union_tags = sorted({*brief_tags, *current.tags})
                 if union_category or union_tags:
                     candidate_text, candidate_ids = self.prompts.assemble(
                         drafter_system_prompt(profile_dict),
@@ -911,16 +910,12 @@ class ResearchService:
             existing = article_repo.get_for_run(run_id)
             brief_row = BriefRepository(session, self.tenant_id).get_for_run(run_id)
             brief_locked = bool(brief_row is not None and brief_row.scopes_locked)
-            final_category = (
-                brief_row.category
-                if brief_locked and brief_row is not None and brief_row.category
-                else current.category
-            )
-            final_tags = (
-                list(brief_row.tags)
-                if brief_locked and brief_row is not None and brief_row.tags
-                else list(current.tags)
-            )
+            if brief_locked and brief_row is not None:
+                final_category = brief_row.category or ""
+                final_tags = list(brief_row.tags or [])
+            else:
+                final_category = current.category
+                final_tags = list(current.tags)
             payload = {
                 "title": current.title,
                 "markdown": embed_storyboard(marked, storyboard),
@@ -1140,7 +1135,7 @@ class ResearchService:
                     "prompt.failed",
                     entity="run",
                     entity_id=str(run_id),
-                    payload={"error": str(exc)[:300]},
+                    payload={"error": clean_error_text(str(exc))[:300]},
                 )
 
     # ---- review ---------------------------------------------------------

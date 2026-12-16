@@ -507,3 +507,33 @@ def test_tags_only_patch_on_drafted_run_keeps_article_category(db: str) -> None:
     after = service.get_run(run["id"])["article"]
     assert after["category"] == before["category"]
     assert after["tags"] == ["only-tag"]
+
+
+def test_search_error_messages_are_friendly() -> None:
+    import httpx
+
+    from bloggy.providers.search.claude import _search_error
+
+    def response(status: int, body: dict) -> httpx.Response:
+        return httpx.Response(status, json=body)
+
+    assert "API key" in _search_error(
+        response(401, {"error": {"message": "invalid x-api-key"}})
+    )
+    assert "rate limit" in _search_error(
+        response(429, {"error": {"message": "rate limited"}})
+    )
+    assert "server error (529)" in _search_error(
+        response(529, {"error": {"message": "overloaded"}})
+    )
+
+
+def test_cleared_locked_scopes_stay_clear_after_redraft(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    service.update_brief_scopes(run["id"], "", [])
+    service.draft(run["id"])
+    article = service.get_run(run["id"])["article"]
+    assert article["category"] == ""
+    assert article["tags"] == []
