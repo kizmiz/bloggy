@@ -7,6 +7,7 @@ renderer relies on.
 
 from __future__ import annotations
 
+import math
 import uuid
 from typing import Any
 
@@ -76,9 +77,12 @@ def normalize_storyboard(raw: Any, *, fallback_title: str = "") -> dict[str, Any
         if isinstance(raw_values, list):
             for value in raw_values[:8]:
                 try:
-                    values.append(round(float(value), 3))
+                    number = float(value)
                 except (TypeError, ValueError):
                     continue
+                if not math.isfinite(number):
+                    continue
+                values.append(round(number, 3))
         kind = _text(item.get("kind"))
         if kind not in SCENE_KINDS:
             if equations:

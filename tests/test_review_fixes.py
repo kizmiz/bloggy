@@ -1316,3 +1316,68 @@ def test_fetch_text_rejects_bad_port() -> None:
 
     with pytest.raises(RuntimeError, match="invalid port"):
         fetch_text("http://example.com:99999/")
+
+
+def test_storyboard_drops_non_finite_values() -> None:
+    from bloggy.video.storyboard import normalize_storyboard
+
+    raw = {
+        "title": "Explainer",
+        "scenes": [
+            {
+                "heading": "Bars",
+                "narration": "Numbers.",
+                "kind": "bars",
+                "items": ["A", "B"],
+                "values": ["nan", "1.5", "inf", 2],
+            }
+        ],
+    }
+    scene = normalize_storyboard(raw)["scenes"][0]
+    assert scene["values"] == [1.5, 2.0]
+
+
+def test_wp_cli_resolves_category_name_to_id() -> None:
+    from bloggy.providers.wordpress_cli import WordPressCliClient
+
+    calls: list[tuple[str, ...]] = []
+
+    def fake_run(*args, **kwargs):
+        calls.append(args)
+        if args[:3] == ("term", "list", "category"):
+            return json.dumps(
+                [{"term_id": 7, "name": "AI &amp; ML", "slug": "ai-ml"}]
+            )
+        return ""
+
+    client = WordPressCliClient()
+    client._run = fake_run  # type: ignore[method-assign]
+    args = client._meta_args(None, ["tag"], "AI & ML", None)
+    assert "--post_category=7" in args
+
+    def create_run(*args, **kwargs):
+        if args[:3] == ("term", "list", "category"):
+            return "[]"
+        if args[:3] == ("term", "create", "category"):
+            return "9\n"
+        return ""
+
+    client._run = create_run  # type: ignore[method-assign]
+    args = client._meta_args(None, None, "New Cat", None)
+    assert "--post_category=9" in args
+
+
+def test_init_rejects_unsupported_provider() -> None:
+    import typer
+
+    from bloggy.cli.init_cmd import run_init
+
+    with pytest.raises(typer.Exit) as excinfo:
+        run_init(
+            provider="openai",
+            api_key="sk-test",
+            yes=True,
+            skip_validation=True,
+            no_start=True,
+        )
+    assert excinfo.value.exit_code == 2

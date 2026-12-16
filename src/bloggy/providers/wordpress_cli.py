@@ -7,6 +7,7 @@ application password. Commands follow https://developer.wordpress.org/cli/comman
 
 from __future__ import annotations
 
+import html
 import json
 import shutil
 import subprocess
@@ -84,8 +85,29 @@ class WordPressCliClient:
         except (WordPressError, ValueError):
             return None
 
-    @staticmethod
+    def _resolve_category_id(self, name: str) -> int | None:
+        name = name.strip()
+        if not name:
+            return None
+        try:
+            raw = self._run(
+                "term", "list", "category", f"--search={name}", "--format=json"
+            )
+            rows = json.loads(raw) if raw else []
+            if isinstance(rows, list):
+                for row in rows:
+                    row_name = html.unescape(str(row.get("name", ""))).lower()
+                    if row_name == name.lower() or str(row.get("slug", "")).lower() == name.lower():
+                        term_id = row.get("term_id") or row.get("id")
+                        if term_id is not None:
+                            return int(term_id)
+            created = self._run("term", "create", "category", name, "--porcelain")
+            return int(created.splitlines()[-1].strip())
+        except (WordPressError, ValueError, KeyError, TypeError, IndexError):
+            return None
+
     def _meta_args(
+        self,
         excerpt: str | None,
         tags: list[str] | None,
         category: str | None,
@@ -97,7 +119,9 @@ class WordPressCliClient:
         if tags:
             args.append(f"--tags_input={','.join(tags)}")
         if category:
-            args.append(f"--post_category={category}")
+            category_id = self._resolve_category_id(category)
+            if category_id is not None:
+                args.append(f"--post_category={category_id}")
         meta: dict[str, Any] = {}
         description = (seo or {}).get("description") or excerpt
         focus = (seo or {}).get("focus_keyword")

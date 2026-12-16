@@ -155,7 +155,7 @@ def run_drafter(
         output_type=ArticleDraft,
         system_prompt=system_prompt or drafter_system_prompt(profile),
         name="drafter",
-        model_settings=anthropic_model_settings(),
+        model_settings=anthropic_model_settings(timeout=300.0),
     )
     try:
         result = agent.run_sync(

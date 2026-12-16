@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import signal
+import subprocess
 import time
 from pathlib import Path
 from typing import Any
@@ -102,32 +103,72 @@ def _read_state() -> dict[str, Any] | None:
         return None
 
 
+def _pid_alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return True
+
+
+def _looks_like_bloggy(pid: int) -> bool:
+    try:
+        result = subprocess.run(
+            ["ps", "-p", str(pid), "-o", "command="],
+            capture_output=True,
+            text=True,
+            timeout=2,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return True
+    command = (result.stdout or "").strip().lower()
+    if not command:
+        return True
+    return "bloggy" in command or "uvicorn" in command
+
+
 def stop_daemon() -> bool:
-    """Ask the local daemon to exit so the copy sees a quiet database."""
+    """Stop the local daemon so the copy sees a quiet database.
+
+    Returns True when no daemon is running or it exited; False if it is still alive.
+    """
     path = runtime_path()
     if not path.exists():
-        return False
+        return True
     try:
         pid = int(json.loads(path.read_text()).get("pid") or 0)
     except (OSError, ValueError):
-        return False
-    if pid <= 0:
-        return False
+        return True
+    if pid <= 0 or not _pid_alive(pid):
+        return True
+    if not _looks_like_bloggy(pid):
+        return True
     try:
         os.kill(pid, signal.SIGTERM)
     except ProcessLookupError:
-        return False
+        return True
     except OSError:
         return False
-    for _ in range(30):
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except OSError:
+    for _ in range(60):
+        if not _pid_alive(pid):
             return True
         time.sleep(0.1)
-    return True
+    try:
+        os.kill(pid, signal.SIGKILL)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    for _ in range(20):
+        if not _pid_alive(pid):
+            return True
+        time.sleep(0.1)
+    return not _pid_alive(pid)
 
 
 def _require_engine(url: str, *, target: bool = False) -> Engine:
@@ -412,8 +453,10 @@ def run_migration(
         }
     state["region"] = region
 
-    if stop_running_daemon:
-        stop_daemon()
+    if stop_running_daemon and not stop_daemon():
+        raise MigrationError(
+            "Could not stop the running daemon; close the web UI and retry the migration."
+        )
 
     try:
         upgrade(normalized)

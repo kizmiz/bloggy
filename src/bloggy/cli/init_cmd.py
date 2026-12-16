@@ -152,6 +152,19 @@ def run_init(
         model = model or config.model
         search_provider = search_provider or config.search_provider
 
+    if provider != "anthropic":
+        typer.echo(
+            f"Provider {provider!r} is not supported yet; only 'anthropic' is wired.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+    if search_provider != "claude":
+        typer.echo(
+            f"Search provider {search_provider!r} is not supported yet; only 'claude' is wired.",
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
     # API key: validate before storing, and allow recovering from a rejected key.
     env_name = ENV_KEYS.get(provider, "API key")
     env_value = os.environ.get(env_name) if env_name else None

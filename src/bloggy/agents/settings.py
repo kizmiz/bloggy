@@ -5,7 +5,7 @@ from __future__ import annotations
 from pydantic_ai.models.anthropic import AnthropicModelSettings
 
 
-def anthropic_model_settings(timeout: float | None = None) -> AnthropicModelSettings:
+def anthropic_model_settings(timeout: float | None = 180.0) -> AnthropicModelSettings:
     """Explicit Anthropic prompt caching.
 
     Cache the system instructions and tool definitions (stable across runs) for five

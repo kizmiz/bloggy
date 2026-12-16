@@ -50,6 +50,7 @@ def serve(host: str | None = None, port: int | None = None, log_level: str = "in
             port=port,
             log_level=log_level,
             access_log=False,
+            timeout_graceful_shutdown=5,
         )
     finally:
         clear_runtime()
