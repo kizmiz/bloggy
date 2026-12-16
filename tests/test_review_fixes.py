@@ -829,7 +829,8 @@ def test_redo_search_uses_feedback_query_and_excludes_before_cut(db: str) -> Non
     deadline = time.time() + 5
     while time.time() < deadline and service.get_run(child["id"])["status"] != "research_ready":
         time.sleep(0.05)
-    assert "Too generic" in search.queries[-1]
+    assert "rejected because: Too generic" in search.queries[-1]
+    assert "Editor note: Benchmarks" in search.queries[-1]
     assert "different angle" in search.queries[-1]
     urls = [row["url"] for row in service.get_run(child["id"])["sources"]]
     assert source["url"] not in urls and urls
@@ -853,3 +854,22 @@ def test_refiner_feedback_includes_source_details(db: str) -> None:
     rows = [row for row in seen if row["target_type"] == "source"]
     assert rows[0]["source"]["url"] == source["url"]
     assert rows[0]["source"]["note"] == "Vendor blog"
+
+
+def test_claude_search_prompt_lists_excluded_urls(monkeypatch) -> None:
+    import httpx
+
+    from bloggy.providers.search.claude import ClaudeSearchProvider
+
+    sent: list[dict] = []
+
+    def fake_post(*args, **kwargs):
+        sent.append(kwargs["json"])
+        return httpx.Response(200, json={"content": []})
+
+    monkeypatch.setattr("bloggy.providers.search.claude.httpx.post", fake_post)
+    provider = ClaudeSearchProvider(model="m", api_key="k", fetch_pages=0)
+    provider.search("topic", exclude={"https://old.example/a"})
+    content = sent[0]["messages"][0]["content"]
+    assert "Do not return these URLs" in content
+    assert "https://old.example/a" in content

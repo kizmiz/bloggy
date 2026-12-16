@@ -190,11 +190,10 @@ def _source_evidence(source_repo, row) -> dict[str, Any]:  # type: ignore[no-unt
 
 def _redo_query(topic: str, prior: dict[str, Any]) -> str:
     parts = [topic]
-    feedback = "; ".join(
-        part for part in (prior.get("reasons") or "", prior.get("comment") or "") if part
-    )
-    if feedback:
-        parts.append(f"Focus: {feedback}")
+    if prior.get("reasons"):
+        parts.append(f"Previous research was rejected because: {prior['reasons']}")
+    if prior.get("comment"):
+        parts.append(f"Editor note: {prior['comment']}")
     if prior.get("angle"):
         parts.append(f"Take a different angle than: {prior['angle']}")
     return "\n".join(parts)

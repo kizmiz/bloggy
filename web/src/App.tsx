@@ -1659,6 +1659,19 @@ export default function App() {
                   </div>
                 ) : null}
 
+                {detail.redo_of ? (
+                  <p className="mt-4 text-sm text-[var(--muted)]">
+                    Researched again from{" "}
+                    <button
+                      onClick={() => setSelectedId(detail.redo_of ?? null)}
+                      className="text-[var(--blue)] underline underline-offset-4"
+                    >
+                      #{detail.redo_of}
+                    </button>
+                    , with your rejection notes.
+                  </p>
+                ) : null}
+
                 {detail.status === "research_rejected" ? (
                   <div className="mt-8 border-l-2 border-[var(--rule)] pl-3">
                     <p className="text-sm text-[var(--body)]">

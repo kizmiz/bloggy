@@ -28,6 +28,9 @@ Rules:
 - Scope a lesson to global, category or tag when the evidence supports it; default to global.
 - Researcher fragments must always be global; category/tag scope only helps drafter and seo.
 - Cite the feedback ids that justify each operation in the rationale.
+- Source decisions (target_type "source", with url/domain/title/note) show which kinds of
+  sources the editor trusts or rejects. Generalise them into a global researcher fragment by
+  source type or domain class; never list individual URLs.
 - Retire a fragment only when the feedback clearly contradicts it.
 - If the feedback does not justify a change, return no operations.
 - The commit message is one short line describing what changed.

@@ -72,6 +72,13 @@ class ClaudeSearchProvider:
         max_results: int = 8,
         exclude: set[str] | None = None,
     ) -> list[SearchResult]:
+        avoid = ""
+        if exclude:
+            listed = sorted(exclude)[:20]
+            avoid = (
+                "\n\nDo not return these URLs; find different sources:\n"
+                + "\n".join(f"- {url}" for url in listed)
+            )
         payload = {
             "model": self.model,
             "max_tokens": 1500,
@@ -89,6 +96,7 @@ class ClaudeSearchProvider:
                         "Research this topic and find recent, credible, primary sources: "
                         f"{query}\n\nUse web search. Prefer primary sources, documentation "
                         "and reputable publications."
+                        f"{avoid}"
                     ),
                 }
             ],
