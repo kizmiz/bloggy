@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 from pydantic_ai import Agent, CachePoint
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import ArticleDraft
@@ -110,10 +110,8 @@ def _user_prompt(
 ):
     stable = _stable_prompt(topic, brief, sources)
     volatile = _volatile_prompt(previous, seo_notes)
-    if previous or seo_notes:
-        # Cache the brief and sources across draft/revision calls.
-        return [stable, CachePoint(), volatile]
-    return stable + "\n\n" + volatile
+    # Cache the brief and sources so the first revision reads what the draft wrote.
+    return [stable, CachePoint(), volatile]
 
 
 def run_drafter(
@@ -132,10 +130,9 @@ def run_drafter(
     key = get_key("anthropic")
     if not key:
         raise DraftError("No Anthropic API key found. Run `bloggy init`.")
-    os.environ.setdefault("ANTHROPIC_API_KEY", key)
 
     agent = Agent(
-        model=AnthropicModel(config.model),
+        model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
         output_type=ArticleDraft,
         system_prompt=system_prompt or drafter_system_prompt(profile),
         name="drafter",

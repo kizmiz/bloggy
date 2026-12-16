@@ -114,6 +114,10 @@ def request(
             json=json_body,
             timeout=timeout,
         )
+    except httpx.ReadTimeout as exc:
+        raise ApiError(
+            "The daemon is still working; check `bloggy show <id>` in a moment."
+        ) from exc
     except httpx.HTTPError as exc:
         raise DaemonUnavailable(f"Cannot reach the Bloggy daemon: {exc}") from exc
 
@@ -130,6 +134,10 @@ def request_text(method: str, path: str, *, timeout: float = 30.0) -> str:
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
         )
+    except httpx.ReadTimeout as exc:
+        raise ApiError(
+            "The daemon is still working; check `bloggy show <id>` in a moment."
+        ) from exc
     except httpx.HTTPError as exc:
         raise DaemonUnavailable(f"Cannot reach the Bloggy daemon: {exc}") from exc
 
@@ -146,6 +154,10 @@ def request_bytes(method: str, path: str, *, timeout: float = 120.0) -> bytes:
             headers={"Authorization": f"Bearer {token}"},
             timeout=timeout,
         )
+    except httpx.ReadTimeout as exc:
+        raise ApiError(
+            "The daemon is still working; check `bloggy show <id>` in a moment."
+        ) from exc
     except httpx.HTTPError as exc:
         raise DaemonUnavailable(f"Cannot reach the Bloggy daemon: {exc}") from exc
 

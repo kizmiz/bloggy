@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from pydantic_ai import Agent, BinaryContent
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import ResearchBrief
@@ -41,7 +41,6 @@ def run_researcher(
         raise ResearchError(
             "No Anthropic API key found. Run `bloggy init` or set ANTHROPIC_API_KEY."
         )
-    os.environ.setdefault("ANTHROPIC_API_KEY", key)
 
     system_prompt = system_prompt or researcher_system_prompt(profile)
     user_prompt: Any = researcher_user_prompt(topic, sources, references)
@@ -52,7 +51,7 @@ def run_researcher(
         ]
         user_prompt = [user_prompt, *attachments]
     agent = Agent(
-        model=AnthropicModel(config.model),
+        model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
         output_type=ResearchBrief,
         system_prompt=system_prompt,
         name="researcher",

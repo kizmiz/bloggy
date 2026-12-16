@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-import os
 from typing import Any
 
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import NarrationScript
@@ -58,10 +58,9 @@ def run_narrator(
     key = get_key("anthropic")
     if not key:
         raise NarratorError("No Anthropic API key found. Run `bloggy init`.")
-    os.environ.setdefault("ANTHROPIC_API_KEY", key)
 
     agent = Agent(
-        model=AnthropicModel(config.model),
+        model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
         output_type=NarrationScript,
         system_prompt=system_prompt or narrator_system_prompt(profile),
         name="narrator",

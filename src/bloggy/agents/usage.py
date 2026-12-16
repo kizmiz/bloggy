@@ -18,6 +18,8 @@ def usage_to_dict(usage: Any) -> dict[str, Any]:
             "output_tokens": getattr(usage, "output_tokens", None),
             "total_tokens": getattr(usage, "total_tokens", None),
             "requests": getattr(usage, "requests", None),
+            "cache_read_tokens": getattr(usage, "cache_read_tokens", None),
+            "cache_write_tokens": getattr(usage, "cache_write_tokens", None),
             "cost_usd": getattr(usage, "cost", None),
         }
     )

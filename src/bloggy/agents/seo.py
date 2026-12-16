@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 from pydantic_ai import Agent, CachePoint
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import SeoReview
@@ -52,7 +52,6 @@ def run_seo(
     key = get_key("anthropic")
     if not key:
         raise SeoError("No Anthropic API key found. Run `bloggy init`.")
-    os.environ.setdefault("ANTHROPIC_API_KEY", key)
 
     source_lines = [
         f"[{index}] {source.get('title') or '(untitled)'} — {source.get('url')}"
@@ -73,7 +72,7 @@ def run_seo(
     )
     prompt = [stable, CachePoint(), volatile]
     agent = Agent(
-        model=AnthropicModel(config.model),
+        model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
         output_type=SeoReview,
         system_prompt=system_prompt or SEO_CORE,
         name="seo",

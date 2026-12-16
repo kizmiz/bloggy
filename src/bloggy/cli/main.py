@@ -1285,6 +1285,7 @@ def publish(
                 "POST",
                 f"/api/v1/runs/{run_id}/publish",
                 json_body={"target": target, "mode": mode, "url": url},
+                timeout=300.0,
             ),
         )[1]
     )
@@ -1385,7 +1386,7 @@ def proposals_generate(
     data = _guard(
         lambda: (
             client.ensure_daemon(),
-            client.request("POST", f"/api/v1/runs/{run_id}/proposals"),
+            client.request("POST", f"/api/v1/runs/{run_id}/proposals", timeout=300.0),
         )[1]
     )
     if _json(ctx):

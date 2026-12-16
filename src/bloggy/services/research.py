@@ -8,6 +8,7 @@ import logging
 import mimetypes
 import os
 import threading
+import time
 import uuid
 import zipfile
 from collections.abc import Callable
@@ -74,6 +75,13 @@ from bloggy.video.storyboard import normalize_storyboard
 log = logging.getLogger("bloggy.research")
 
 TEXT_SUFFIXES = {".txt", ".md", ".markdown", ".rst", ".csv", ".json", ".yaml", ".yml"}
+SUPPORTED_BINARY_TYPES = {
+    "image/jpeg",
+    "image/png",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+}
 
 
 def extract_reference_text(filename: str, content_type: str, data: bytes) -> str | None:
@@ -201,6 +209,7 @@ class ResearchService:
         self.prompts.ensure_initial()
         cores = max(1, (os.cpu_count() or 2) // 2)
         limit = max(1, min(self.config.defaults.max_parallel_research, cores))
+        self._parallel_limit = limit
         self._research_sem = threading.BoundedSemaphore(limit)
         self._draft_sem = threading.BoundedSemaphore(limit)
 
@@ -261,10 +270,25 @@ class ResearchService:
     def _refresh_config(self) -> None:
         if self._config_is_default:
             self.config = load_config()
+            cores = max(1, (os.cpu_count() or 2) // 2)
+            limit = max(1, min(self.config.defaults.max_parallel_research, cores))
+            if getattr(self, "_parallel_limit", limit) != limit:
+                self._parallel_limit = limit
+                self._research_sem = threading.BoundedSemaphore(limit)
+                self._draft_sem = threading.BoundedSemaphore(limit)
+
+    def _wait_for_refines(self, timeout: float = 120.0) -> None:
+        deadline = time.time() + timeout
+        while time.time() < deadline:
+            with _refine_state_lock:
+                if not _refine_active:
+                    return
+            time.sleep(0.5)
 
     # ---- execution ------------------------------------------------------
 
     def start_async(self, run_id: int) -> bool:
+        self._refresh_config()
         with _research_lock:
             if run_id in _research_runs:
                 return False
@@ -351,10 +375,7 @@ class ResearchService:
             for ref in ref_rows:
                 if ref.text or len(reference_files) >= 4:
                     continue
-                if not (
-                    ref.content_type.startswith("image/")
-                    or ref.content_type == "application/pdf"
-                ):
+                if ref.content_type not in SUPPORTED_BINARY_TYPES:
                     continue
                 if ref.size > 5 * 1024 * 1024:
                     continue
@@ -374,6 +395,7 @@ class ResearchService:
             profile_dict = profile_to_dict(profile) if profile else None
 
         try:
+            self._wait_for_refines()
             system_text, fragment_ids = self.prompts.assemble(
                 researcher_system_prompt(profile_dict), "researcher"
             )
@@ -493,6 +515,7 @@ class ResearchService:
             _drafting_runs.discard(run_id)
 
     def start_draft_async(self, run_id: int) -> bool:
+        self._refresh_config()
         if not self._claim_draft(run_id):
             return False
         try:
@@ -763,12 +786,14 @@ class ResearchService:
                 break
             try:
                 if current.category or current.tags:
-                    system_text, fragment_ids = self.prompts.assemble(
+                    candidate_text, candidate_ids = self.prompts.assemble(
                         drafter_system_prompt(profile_dict),
                         "drafter",
                         category=current.category,
                         tags=current.tags,
                     )
+                    if candidate_ids != fragment_ids:
+                        system_text, fragment_ids = candidate_text, candidate_ids
                 revision, revision_usage = self.drafter(
                     topic=topic,
                     brief=brief_dict,
@@ -911,6 +936,7 @@ class ResearchService:
     # ---- prompt learning ------------------------------------------------
 
     def refine_async(self, run_id: int, reason: str, *, force: bool = False) -> None:
+        self._refresh_config()
         if not force and not self.config.defaults.auto_refine:
             return
         with _refine_state_lock:

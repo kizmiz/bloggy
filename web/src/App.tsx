@@ -1371,7 +1371,9 @@ export default function App() {
                       >
                         {ref.filename}
                         {ref.has_text === false
-                          ? ref.content_type?.startsWith("image/")
+                          ? ["image/jpeg", "image/png", "image/gif", "image/webp"].includes(
+                              ref.content_type ?? "",
+                            )
                             ? " (image)"
                             : ref.content_type === "application/pdf"
                               ? " (pdf)"

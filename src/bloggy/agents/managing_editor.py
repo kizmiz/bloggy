@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import EditProposalBatch
@@ -50,10 +50,9 @@ def run_managing_editor(
     key = get_key("anthropic")
     if not key:
         raise ManagingEditorError("No Anthropic API key found. Run `bloggy init`.")
-    os.environ.setdefault("ANTHROPIC_API_KEY", key)
 
     agent = Agent(
-        model=AnthropicModel(config.model),
+        model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
         output_type=EditProposalBatch,
         system_prompt=system_prompt or MANAGING_EDITOR_CORE,
         name="managing_editor",

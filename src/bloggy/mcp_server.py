@@ -216,6 +216,7 @@ def build_server() -> MCPServer:
             "POST",
             f"/api/v1/runs/{run_id}/publish",
             json_body={"target": target, "mode": mode, "url": url},
+            timeout=300.0,
         )
 
     @server.tool(description="Record performance metrics for a run, or refresh from WordPress.")
@@ -243,7 +244,9 @@ def build_server() -> MCPServer:
     @server.tool(description="Ask the managing editor for edit proposals based on performance.")
     def bloggy_generate_proposals(run_id: int) -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("POST", f"/api/v1/runs/{run_id}/proposals")
+        return client.request(
+            "POST", f"/api/v1/runs/{run_id}/proposals", timeout=300.0
+        )
 
     @server.tool(description="List edit proposals for a run.")
     def bloggy_list_proposals(run_id: int) -> dict[str, Any]:

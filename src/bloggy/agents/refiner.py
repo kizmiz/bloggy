@@ -3,11 +3,11 @@
 from __future__ import annotations
 
 import json
-import os
 from typing import Any
 
 from pydantic_ai import Agent
 from pydantic_ai.models.anthropic import AnthropicModel
+from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.schemas import RefinementProposal
 from bloggy.agents.settings import anthropic_model_settings
@@ -48,7 +48,6 @@ def run_refiner(
     key = get_key("anthropic")
     if not key:
         raise RefinerError("No Anthropic API key found. Run `bloggy init`.")
-    os.environ.setdefault("ANTHROPIC_API_KEY", key)
 
     prompt = "\n\n".join(
         [
@@ -58,7 +57,7 @@ def run_refiner(
         ]
     )
     agent = Agent(
-        model=AnthropicModel(config.model),
+        model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
         output_type=RefinementProposal,
         system_prompt=REFINER_CORE,
         name="refiner",

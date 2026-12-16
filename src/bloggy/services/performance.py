@@ -216,6 +216,11 @@ class PerformanceService:
                 )
                 if article is not None:
                     ArticleRepository(session, self.tenant_id).update(article, status="published")
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None and run.status == "article_ready":
+                    RunRepository(session, self.tenant_id).update(
+                        run, status="article_accepted", verdict="accept"
+                    )
                 self._record_published_feedback(session, run_id, "manual publish", url or "")
                 EventRepository(session, self.tenant_id).append(
                     "article.published",
@@ -291,6 +296,11 @@ class PerformanceService:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if article is not None:
                     ArticleRepository(session, self.tenant_id).update(article, status="published")
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None and run.status == "article_ready":
+                    RunRepository(session, self.tenant_id).update(
+                        run, status="article_accepted", verdict="accept"
+                    )
                 self._record_published_feedback(
                     session, run_id, "wordpress publish", result.get("link") or ""
                 )

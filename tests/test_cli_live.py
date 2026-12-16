@@ -240,8 +240,11 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     live.cli("telegram", "status")
 
     # Article verdict and soft delete.
+    third = live.json("new", "reject topic", "--direct-draft", "--wait")
+    third_id = third["id"]
+    _wait_status(live, third_id, "article_ready")
     live.cli(
-        "article-reject", str(draft_id), "--reason", "Lede is slow", "--comment", "Answer first"
+        "article-reject", str(third_id), "--reason", "Lede is slow", "--comment", "Answer first"
     )
     second = live.json("new", "second topic", "--direct-draft", "--wait")
     second_id = second["id"]
