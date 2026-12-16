@@ -1656,7 +1656,8 @@ export default function App() {
                   </div>
                 ) : null}
 
-                {detail.status === "research_accepted" && !detail.article ? (
+                {detail.status === "research_accepted" &&
+                (!detail.article || detail.error) ? (
                   <div className="mt-8 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
                     {detail.error ? (
                       <div>
