@@ -72,8 +72,18 @@ class AudioService:
 
     def get_audio(self, run_id: int) -> dict:
         with session_scope() as session:
-            audio = AudioRepository(session, self.tenant_id).latest_for_run(run_id)
+            repo = AudioRepository(session, self.tenant_id)
+            audio = repo.latest_for_run(run_id)
             latest = audio_to_dict(audio) if audio else None
+            if audio is not None and latest is not None and not audio.audio_key:
+                ready = repo.latest_ready_for_run(run_id)
+                if ready is not None:
+                    latest = {
+                        **latest,
+                        "has_audio": True,
+                        "ready_id": ready.id,
+                        "duration_s": ready.duration_s,
+                    }
             provider = (
                 audio.provider
                 if audio
@@ -162,6 +172,15 @@ class AudioService:
                 )
             if audio.status in ("queued", "synthesizing", "scripting"):
                 raise InvalidState("Wait for the audio job to finish before editing the script.")
+            if audio.audio_key or audio.status == "ready":
+                # Keep the finished track playable; the edit becomes a new script draft.
+                audio = repo.create(
+                    run_id,
+                    article.id,
+                    provider=audio.provider,
+                    voice=audio.voice,
+                    script=script,
+                )
             repo.update(
                 audio,
                 script=script,

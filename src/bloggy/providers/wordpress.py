@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import html
 from typing import Any
 
 import httpx
 
 
 class WordPressError(RuntimeError):
-    pass
+    def __init__(self, message: str, *, body: Any = None) -> None:
+        super().__init__(message)
+        self.body = body
 
 
 def _wordpress_error_message(response: httpx.Response) -> str:
@@ -107,7 +110,11 @@ class WordPressClient:
                 f"WordPress site redirects to {target or 'another URL'}; reconnect using that URL."
             )
         if response.status_code >= 400:
-            raise WordPressError(_wordpress_error_message(response))
+            try:
+                body = response.json()
+            except ValueError:
+                body = None
+            raise WordPressError(_wordpress_error_message(response), body=body)
         return response
 
     @staticmethod
@@ -135,14 +142,22 @@ class WordPressClient:
                 )
             )
             if isinstance(rows, list):
+                wanted = name.lower()
                 for row in rows:
-                    if str(row.get("name", "")).lower() == name.lower() or str(
-                        row.get("slug", "")
-                    ).lower() == name.lower():
+                    row_name = html.unescape(str(row.get("name", ""))).lower()
+                    if row_name == wanted or str(row.get("slug", "")).lower() == wanted:
                         return int(row["id"])
-            created = self._json(
-                self._request("POST", f"/wp-json/wp/v2/{taxonomy}", json={"name": name})
-            )
+            try:
+                created = self._json(
+                    self._request("POST", f"/wp-json/wp/v2/{taxonomy}", json={"name": name})
+                )
+            except WordPressError as exc:
+                body = exc.body if isinstance(exc.body, dict) else {}
+                if body.get("code") == "term_exists":
+                    data = body.get("data") or {}
+                    term_id = data.get("term_id") if isinstance(data, dict) else None
+                    return int(term_id) if term_id else None
+                raise
             return int(created.get("id")) if created.get("id") else None
         except (WordPressError, ValueError, KeyError, TypeError):
             return None

@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 import httpx
 
 from bloggy.providers.fetch import fetch_text
-from bloggy.providers.search.base import SearchError, SearchResult
+from bloggy.providers.search.base import SearchError, SearchResult, url_key
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2023-06-01"
@@ -148,7 +148,8 @@ class ClaudeSearchProvider:
         except ValueError as exc:
             raise SearchError("Web search returned a non-JSON response.") from exc
         parsed = self._parse(body)
-        results = [result for result in parsed if result.url not in (exclude or set())]
+        excluded_keys = {url_key(url) for url in (exclude or set())}
+        results = [result for result in parsed if url_key(result.url) not in excluded_keys]
         if not results:
             if parsed:
                 raise SearchError(

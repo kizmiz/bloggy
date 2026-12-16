@@ -51,7 +51,10 @@ class FakeSearch:
         self.queries.append(query)
         if self.error:
             raise self.error
-        kept = [result for result in self.results if result.url not in (exclude or set())]
+        from bloggy.providers.search.base import url_key
+
+        excluded = {url_key(url) for url in (exclude or set())}
+        kept = [result for result in self.results if url_key(result.url) not in excluded]
         return kept[:max_results]
 
 

@@ -63,6 +63,7 @@ bloggy list
 bloggy show 1
 bloggy accept 1
 bloggy reject 1 --reason "Sources are too old" --comment "Prefer 2026 material"
+bloggy redo 1                                # research again with the rejection notes
 bloggy source 1 2 --reject --note "Not a primary source"
 bloggy draft 1
 bloggy article-accept 1

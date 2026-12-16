@@ -3,8 +3,33 @@
 from __future__ import annotations
 
 from typing import Protocol
+from urllib.parse import parse_qsl, urlencode, urlsplit
 
 from pydantic import BaseModel
+
+_TRACKING_PARAMS = {"ref", "ref_src", "fbclid", "gclid", "mc_cid", "mc_eid"}
+
+
+def url_key(url: str) -> str:
+    """Normalise a URL so the same page compares equal across trivial variants."""
+    raw = (url or "").strip()
+    if not raw:
+        return ""
+    parts = urlsplit(raw if "://" in raw else f"https://{raw}")
+    host = parts.netloc.lower()
+    if host.startswith("www."):
+        host = host[4:]
+    if host.endswith(":80") or host.endswith(":443"):
+        host = host.rsplit(":", 1)[0]
+    path = parts.path.rstrip("/") or ""
+    query = urlencode(
+        sorted(
+            (key, value)
+            for key, value in parse_qsl(parts.query, keep_blank_values=True)
+            if not key.lower().startswith("utm_") and key.lower() not in _TRACKING_PARAMS
+        )
+    )
+    return f"{host}{path}" + (f"?{query}" if query else "")
 
 
 class SearchError(RuntimeError):

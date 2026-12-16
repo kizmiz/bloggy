@@ -67,6 +67,7 @@ from bloggy.core.repositories import (
 )
 from bloggy.core.telemetry import span
 from bloggy.providers.search import SearchError, get_search_provider
+from bloggy.providers.search.base import url_key
 from bloggy.providers.tts import TTSError
 from bloggy.providers.wordpress import WordPressError
 from bloggy.services.export import embed_storyboard, render_article_document
@@ -505,7 +506,10 @@ class ResearchService:
             query = _redo_query(topic, prior) if prior else topic
             if excluded_urls:
                 sources = search.search(query, exclude=excluded_urls)
-                sources = [source for source in sources if source.url not in excluded_urls]
+                excluded_keys = {url_key(url) for url in excluded_urls}
+                sources = [
+                    source for source in sources if url_key(source.url) not in excluded_keys
+                ]
             else:
                 sources = search.search(query)
             if not sources:
@@ -707,18 +711,11 @@ class ResearchService:
                 raise InvalidState(f"Run {run_id} was already researched again as #{child_id}")
             brief = BriefRepository(session, self.tenant_id).get_for_run(run_id)
             earlier = (old_config.get("prior_feedback") or {}).get("rejected_urls") or []
-            rejected_urls = sorted(
-                {
-                    *earlier,
-                    *(
-                        source.url
-                        for source in SourceRepository(session, self.tenant_id).list_for_run(
-                            run_id
-                        )
-                        if source.status == "rejected"
-                    ),
-                }
-            )
+            by_key: dict[str, str] = {url_key(url): url for url in earlier}
+            for source in SourceRepository(session, self.tenant_id).list_for_run(run_id):
+                if source.status == "rejected":
+                    by_key.setdefault(url_key(source.url), source.url)
+            rejected_urls = sorted(by_key.values())
             prior = {
                 "run_id": run_id,
                 "angle": brief.angle if brief else "",
@@ -870,7 +867,7 @@ class ResearchService:
             scopes_locked = bool(brief.scopes_locked)
             source_rows = SourceRepository(session, self.tenant_id).list_for_run(run_id)
             rejected_urls = {
-                source.url for source in source_rows if source.status == "rejected"
+                url_key(source.url) for source in source_rows if source.status == "rejected"
             }
             sources = [
                 source_to_dict(source)
@@ -883,7 +880,7 @@ class ResearchService:
                     urls = [
                         url
                         for url in (claim.get("source_urls") or [])
-                        if url not in rejected_urls
+                        if url_key(url) not in rejected_urls
                     ]
                     if urls or not claim.get("source_urls"):
                         kept_claims.append({**claim, "source_urls": urls})
@@ -1777,10 +1774,18 @@ class ResearchService:
         audio_repo = AudioRepository(session, self.tenant_id)
         audio = audio_repo.latest_for_run(run.id)
         audio_data = audio_to_dict(audio) if audio else None
-        if audio is not None and not audio.audio_key and audio.status == "failed":
+        if audio is not None and not audio.audio_key:
             fallback_audio = audio_repo.latest_ready_for_run(run.id)
-            if fallback_audio is not None:
+            if fallback_audio is not None and audio.status == "failed":
                 audio_data = {**audio_to_dict(fallback_audio), "error": audio.error}
+            elif fallback_audio is not None and audio_data is not None:
+                # A newer script draft exists; keep the finished track playable.
+                audio_data = {
+                    **audio_data,
+                    "has_audio": True,
+                    "ready_id": fallback_audio.id,
+                    "duration_s": fallback_audio.duration_s,
+                }
         pub_repo = PublicationRepository(session, self.tenant_id)
         publication = pub_repo.latest_for_run(run.id)
         publication_data = publication_to_dict(publication) if publication else None
@@ -1790,8 +1795,13 @@ class ResearchService:
                 publication_data["url"] = previous.url
         metric = PerformanceRepository(session, self.tenant_id).latest_for_run(run.id)
         proposals = ProposalRepository(session, self.tenant_id).for_run(run.id)
+        run_data = run_to_dict(run)
+        if run_data.get("redo_of") and not RunRepository(session, self.tenant_id).get(
+            int(run_data["redo_of"])
+        ):
+            run_data["redo_of"] = None
         return {
-            **run_to_dict(run),
+            **run_data,
             "error": clean_error_text(run.error) if run.error else None,
             "brief": brief_to_dict(brief) if brief else None,
             "article": article_to_dict(article) if article else None,

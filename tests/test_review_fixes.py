@@ -873,3 +873,80 @@ def test_claude_search_prompt_lists_excluded_urls(monkeypatch) -> None:
     content = sent[0]["messages"][0]["content"]
     assert "Do not return these URLs" in content
     assert "https://old.example/a" in content
+
+
+def test_url_key_matches_trivial_variants() -> None:
+    from bloggy.providers.search.base import url_key
+
+    base = url_key("https://example.com/post")
+    assert url_key("http://www.example.com/post/") == base
+    assert url_key("https://example.com/post?utm_source=x#top") == base
+    assert url_key("https://EXAMPLE.com/post?id=2") != base
+
+
+def test_redo_skips_rejected_source_url_variants(db: str) -> None:
+    from bloggy.providers.search.base import SearchResult
+
+    search = FakeSearch(
+        [
+            SearchResult(url="https://example.com/caching", title="A", snippet="a"),
+            SearchResult(url="https://example.com/agents", title="B", snippet="b"),
+        ]
+    )
+    service = _service(search_factory=lambda config: search)
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    rejected = service.get_run(run["id"])["sources"][0]
+    service.update_source(run["id"], rejected["id"], status="rejected")
+    service.decide_research(run["id"], "reject", reasons=["Too generic"])
+    search.results = [
+        SearchResult(url=rejected["url"].replace("https://", "http://www.") + "/?utm_source=x"),
+        SearchResult(url="https://example.com/new", title="C", snippet="c"),
+    ]
+    child = service.redo_research(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(child["id"])["status"] != "research_ready":
+        time.sleep(0.05)
+    urls = [row["url"] for row in service.get_run(child["id"])["sources"]]
+    assert urls == ["https://example.com/new"]
+
+
+def test_deleted_parent_hides_redo_of_link(db: str) -> None:
+    service = _service()
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    service.decide_research(run["id"], "reject", reasons=["Too generic"])
+    child = service.redo_research(run["id"])
+    service.delete_run(run["id"])
+    assert service.get_run(child["id"])["redo_of"] is None
+
+
+def test_wordpress_term_resolution_handles_escaped_and_existing_terms() -> None:
+    import httpx
+
+    from bloggy.providers.wordpress import WordPressClient
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.method == "GET" and "categories" in request.url.path:
+            return httpx.Response(200, json=[{"id": 7, "name": "AI &amp; ML", "slug": "ai-ml"}])
+        if request.method == "GET" and "tags" in request.url.path:
+            return httpx.Response(200, json=[])
+        if request.method == "POST" and "tags" in request.url.path:
+            return httpx.Response(
+                400,
+                json={
+                    "code": "term_exists",
+                    "message": "A term with the name provided already exists.",
+                    "data": {"status": 400, "term_id": 42},
+                },
+            )
+        return httpx.Response(404, json={})
+
+    client = WordPressClient(
+        "https://site.example",
+        "user",
+        "pass",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    assert client._resolve_term("categories", "AI & ML") == 7
+    assert client._resolve_term("tags", "R&D") == 42

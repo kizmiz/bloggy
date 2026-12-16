@@ -16,8 +16,9 @@ learn from every decision.
 3. Show the editor the brief, sources and suggested feedback chips. Do not accept or reject on
    their behalf without an explicit instruction.
 4. `bloggy_accept_research` starts drafting (optional `reasons`/`comment` become notes for the
-   drafter); `bloggy_reject_research` takes reasons and a note. Per-source calls use
-   `bloggy_update_source`.
+   drafter); `bloggy_reject_research` takes reasons and a note. When the editor wants another
+   attempt, `bloggy_redo_research(run_id)` starts a new run that carries the rejection notes and
+   skips rejected sources. Per-source calls use `bloggy_update_source`.
 5. Wait for `article_ready`, then present the draft, category/tags, SEO score and section blocks.
 6. Record decisions with `bloggy_submit_feedback` (targets: `article`, `section`, `source`,
    `scene`, `audio`, `research`) and `bloggy_accept_article` / `bloggy_reject_article`.

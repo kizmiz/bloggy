@@ -87,6 +87,7 @@ type AudioTrack = {
   duration_s: number | null;
   error: string | null;
   has_audio: boolean;
+  ready_id?: number;
 };
 type Publication = {
   id: number;
@@ -2035,10 +2036,10 @@ export default function App() {
                         {audio?.has_audio ? (
                           <div className="mt-3">
                             <audio
-                              key={audio.id}
+                              key={audio.ready_id ?? audio.id}
                               controls
                               className="w-full"
-                              src={`/api/v1/runs/${detail.id}/audio/file?v=${audio.id}`}
+                              src={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
                             />
                             <p className="mt-1 text-xs text-[var(--muted)]">
                               {audio.duration_s ? `${Math.round(audio.duration_s)}s` : ""}

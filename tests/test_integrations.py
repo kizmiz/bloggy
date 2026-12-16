@@ -802,3 +802,28 @@ def test_ensure_wp_cli_falls_back_to_curl(home: Path, monkeypatch) -> None:
     installed = wp_setup.ensure_wp_cli()
     assert installed == str(target)
     assert target.exists()
+
+
+def test_editing_script_after_synthesis_keeps_finished_audio(db: str, home: Path) -> None:
+    run_id = _drafted_run(db)
+    service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    service.start_synthesis(run_id, provider="elevenlabs", voice="v1", script="First take.")
+    ready = _wait_audio(service, run_id, "ready")
+    edited = service.update_script(run_id, "Second take, tighter.")
+    assert edited["id"] != ready["id"]
+    assert edited["status"] == "script_ready"
+    path, _ = service.file_path(run_id)
+    assert path
+    from bloggy.services.research import ResearchService
+
+    detail_audio = ResearchService(config=_config()).get_run(run_id)["audio"]
+    assert detail_audio["has_audio"] is True
+    assert detail_audio["ready_id"] == ready["id"]
+    api_audio = service.get_audio(run_id)["audio"]
+    assert api_audio["has_audio"] is True
+    assert api_audio["ready_id"] == ready["id"]
