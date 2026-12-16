@@ -574,12 +574,40 @@ def reference_file(
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
+    inline_types = {
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "application/pdf",
+        "text/plain",
+    }
+    base_type = media_type.split(";")[0].strip().lower()
+    inline = base_type in inline_types
+    headers = {"X-Content-Type-Options": "nosniff"}
+    if base_type != "application/pdf":
+        headers["Content-Security-Policy"] = "sandbox"
     return FileResponse(
         path,
-        media_type=media_type,
+        media_type=base_type if inline else "application/octet-stream",
         filename=filename,
-        content_disposition_type="inline",
+        content_disposition_type="inline" if inline else "attachment",
+        headers=headers,
     )
+
+
+@router.get("/api/v1/runs/{run_id}/references/{ref_id}/text")
+def reference_text(
+    run_id: int,
+    ref_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.reference_text(run_id, ref_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
 
 
 @router.post("/api/v1/runs/{run_id}/research/redo")

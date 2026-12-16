@@ -237,7 +237,7 @@ export function Composer({
           />
           Draft directly
           <span className="text-[var(--muted)]">
-            {directDraft ? "research, then straight to the draft" : "skip the research review"}
+            {directDraft ? "research, then straight to the draft" : "review the brief before drafting"}
           </span>
         </label>
         <p className="px-5 text-center text-xs text-[var(--muted)]">

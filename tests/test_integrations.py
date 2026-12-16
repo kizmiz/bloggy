@@ -213,7 +213,7 @@ def test_audio_respects_cost_cap_and_failures(db: str, home: Path) -> None:
 def test_training_export_builds_pairs_and_keeps_rejected_out_of_targets(db: str) -> None:
     research = _research(db)
     approved_id = _drafted_run(db, research)
-    rejected_run = research.create_run("rejected topic", direct_draft=True)
+    rejected_run = research.create_run("prompt caching", direct_draft=True)
     research.execute(rejected_run["id"])
     research.decide_article(rejected_run["id"], "reject", reasons=["Lede is slow"])
     accepted = research.get_run(approved_id)

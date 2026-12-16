@@ -3040,6 +3040,11 @@ export default function App() {
         videoStatus={tab === "research" ? detail?.video?.status : null}
         events={tab === "research" ? wireEvents : events}
         showWire={tab === "research"}
+        failed={
+          tab === "research" &&
+          detail?.status === "research_accepted" &&
+          Boolean(detail?.error)
+        }
       />
     </div>
   );

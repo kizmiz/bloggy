@@ -125,11 +125,29 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("POST", "/api/v1/prompts/refine", json_body={"run_id": run_id})
 
-    @server.tool(description="List a run's attached reference files with their open URLs.")
+    @server.tool(
+        description=(
+            "List a run's attached reference files with extracted text (when readable) and "
+            "the CLI command to open the original file."
+        )
+    )
     def bloggy_references(run_id: int) -> dict[str, Any]:
         client.ensure_daemon()
         detail = client.request("GET", f"/api/v1/runs/{run_id}")
-        return {"references": detail.get("references") or []}
+        references = []
+        for ref in detail.get("references") or []:
+            item = dict(ref)
+            if ref.get("has_text"):
+                try:
+                    text_data = client.request(
+                        "GET", f"/api/v1/runs/{run_id}/references/{ref['id']}/text"
+                    )
+                    item["text"] = text_data.get("text", "")
+                except Exception:  # noqa: BLE001 - keep listing the other refs
+                    pass
+            item["open_command"] = f"bloggy refs {run_id} --open {ref['id']}"
+            references.append(item)
+        return {"references": references}
 
     @server.tool(description="Retry a failed research run.")
     def bloggy_retry_research(run_id: int) -> dict[str, Any]:

@@ -283,9 +283,15 @@ class ResearchService:
         topic = topic.strip()
         if not topic:
             raise ValueError("Topic cannot be empty")
+        prepared: list[tuple[str, bytes, str, str | None]] = []
         for raw_path in reference_paths or []:
-            if not Path(raw_path).expanduser().is_file():
-                raise ValueError(f"Reference not found: {Path(raw_path).expanduser()}")
+            path = Path(raw_path).expanduser()
+            if not path.is_file():
+                raise ValueError(f"Reference not found: {path}")
+            data = path.read_bytes()
+            content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
+            text = extract_reference_text(path.name, content_type, data)
+            prepared.append((path.name, data, content_type, text))
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).create(
                 topic,
@@ -296,8 +302,8 @@ class ResearchService:
                     "direct_draft": bool(direct_draft),
                 },
             )
-            for path in reference_paths or []:
-                self._store_reference(session, run.id, path)
+            for name, data, content_type, text in prepared:
+                self._store_prepared_reference(session, run.id, name, data, content_type, text)
             EventRepository(session, self.tenant_id).append(
                 "run.created",
                 entity="run",
@@ -306,19 +312,21 @@ class ResearchService:
             )
             return self.detail(session, run)
 
-    def _store_reference(self, session, run_id: int, raw_path: str) -> None:
-        path = Path(raw_path).expanduser()
-        if not path.is_file():
-            raise ValueError(f"Reference not found: {path}")
-        data = path.read_bytes()
-        safe_name = path.name.replace("/", "_")
+    def _store_prepared_reference(
+        self,
+        session,
+        run_id: int,
+        name: str,
+        data: bytes,
+        content_type: str,
+        text: str | None,
+    ) -> None:
+        safe_name = name.replace("/", "_")
         asset_key = f"references/{run_id}/{uuid.uuid4().hex[:8]}-{safe_name}"
         self.assets.put(asset_key, data)
-        content_type = mimetypes.guess_type(path.name)[0] or "application/octet-stream"
-        text = extract_reference_text(path.name, content_type, data)
         ReferenceRepository(session, self.tenant_id).create(
             run_id,
-            filename=path.name,
+            filename=name,
             asset_key=asset_key,
             content_type=content_type,
             size=len(data),
@@ -781,6 +789,27 @@ class ResearchService:
         if not self.assets.exists(key):
             raise NotFound(f"Reference file {filename} is missing")
         return self.assets.location(key), media_type, filename
+
+    def reference_text(self, run_id: int, ref_id: int) -> dict:
+        with session_scope() as session:
+            if RunRepository(session, self.tenant_id).get(run_id) is None:
+                raise NotFound(f"Run {run_id} not found")
+            ref = next(
+                (
+                    row
+                    for row in ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
+                    if row.id == ref_id
+                ),
+                None,
+            )
+            if ref is None:
+                raise NotFound(f"Reference {ref_id} not found on run {run_id}")
+            return {
+                "id": ref.id,
+                "filename": ref.filename,
+                "content_type": ref.content_type,
+                "text": ref.text or "",
+            }
 
     def redo_article(self, run_id: int) -> dict:
         """Redraft a rejected article in place, using the rejection notes and previous draft."""

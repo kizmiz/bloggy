@@ -172,17 +172,17 @@ def build_dataset(
                         (run.id, prompt, output, reasons, article.category or "")
                     )
 
-    # Preference pairs: rejected draft vs an approved article on the same topic/category.
+    # Preference pairs: rejected draft vs an approved article on the same topic.
     if approved_outputs:
-        for rejected_id, prompt, rejected, reasons, rejected_category in rejected_outputs:
-            same_category = [
+        for rejected_id, prompt, rejected, reasons, _category in rejected_outputs:
+            same_topic = [
                 item
                 for item in approved_outputs
-                if rejected_category and item[3] == rejected_category
+                if item[1].strip().casefold() == prompt.strip().casefold()
             ]
-            if not same_category:
+            if not same_topic:
                 continue
-            chosen = same_category[-1]
+            chosen = same_topic[-1]
             records.append(
                 {
                     "type": "preference",

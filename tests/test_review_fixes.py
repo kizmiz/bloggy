@@ -1107,3 +1107,41 @@ def test_redraft_failure_can_retry_and_clears_notes_on_success(db: str) -> None:
     assert calls[0]["previous"]["markdown"]
     assert detail["verdict"] == ""
     assert detail["verdict_reason"] == ""
+
+
+def test_training_preference_requires_same_topic(db: str) -> None:
+    from bloggy.services.training import build_dataset
+
+    service = _service()
+    approved = service.create_run("same topic", direct_draft=True)
+    service.execute(approved["id"])
+    service.decide_article(approved["id"], "accept")
+    other = service.create_run("different topic", direct_draft=True)
+    service.execute(other["id"])
+    service.decide_article(other["id"], "reject", reasons=["Weak"])
+    records = [
+        json.loads(line)
+        for line in build_dataset(fmt="jsonl", status="approved")["jsonl"].splitlines()
+        if line
+    ]
+    assert not [record for record in records if record["type"] == "preference"]
+
+
+def test_reference_text_endpoint_and_html_attachment(app_client, auth, db, tmp_path) -> None:
+
+    note = tmp_path / "page.html"
+    note.write_text("<html><body><script>alert(1)</script>hi</body></html>")
+    service = _service()
+    run = service.create_run("topic", [str(note)])
+    ref = service.get_run(run["id"])["references"][0]
+    text_response = app_client.get(
+        f"/api/v1/runs/{run['id']}/references/{ref['id']}/text", headers=auth
+    )
+    assert text_response.status_code == 200
+    file_response = app_client.get(
+        f"/api/v1/runs/{run['id']}/references/{ref['id']}/file", headers=auth
+    )
+    assert file_response.status_code == 200
+    assert file_response.headers["content-type"].startswith("application/octet-stream")
+    assert "attachment" in file_response.headers["content-disposition"]
+    assert file_response.headers["x-content-type-options"] == "nosniff"

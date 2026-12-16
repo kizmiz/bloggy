@@ -290,7 +290,13 @@ def new(
 def _watch_run(ctx: typer.Context, run_id: int) -> dict[str, Any]:
     import time
 
-    terminal = {"research_ready", "research_rejected", "article_ready", "failed"}
+    terminal = {
+        "research_ready",
+        "research_rejected",
+        "article_ready",
+        "article_rejected",
+        "failed",
+    }
     last = None
     while True:
         data = _guard(lambda: client.request("GET", f"/api/v1/runs/{run_id}"))

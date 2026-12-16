@@ -32,7 +32,11 @@ const DRAFT_DONE = new Set([
 ]);
 const ARTICLE_DONE = new Set(["article_ready", "article_accepted", "article_rejected"]);
 
-function stagesFor(status: string | null | undefined, videoStatus: string | null | undefined) {
+function stagesFor(
+  status: string | null | undefined,
+  videoStatus: string | null | undefined,
+  failed = false,
+) {
   const s = status ?? "";
   const v = videoStatus ?? "";
   const videoWorking = ["queued", "rendering", "preview_ready"].includes(v);
@@ -53,11 +57,13 @@ function stagesFor(status: string | null | undefined, videoStatus: string | null
       key: "draft",
       label: "Draft",
       state:
-        s === "research_accepted" || s === "drafting"
-          ? "working"
-          : DRAFT_DONE.has(s)
-            ? "done"
-            : "todo",
+        failed && s === "research_accepted"
+          ? "failed"
+          : s === "research_accepted" || s === "drafting"
+            ? "working"
+            : DRAFT_DONE.has(s)
+              ? "done"
+              : "todo",
     },
     {
       key: "seo",
@@ -81,9 +87,11 @@ function stagesFor(status: string | null | undefined, videoStatus: string | null
 function currentLine(
   status: string | null | undefined,
   videoStatus: string | null | undefined,
+  failed = false,
 ): string {
   const s = status ?? "";
   const v = videoStatus ?? "";
+  if (failed && s === "research_accepted") return "Drafting stopped, check the error";
   if (["queued", "rendering", "preview_ready"].includes(v)) {
     return v === "preview_ready" ? "Preview ready, finishing the video" : "Rendering the explainer video";
   }
@@ -104,8 +112,9 @@ function pandaStateFor(
   status: string | null | undefined,
   videoStatus: string | null | undefined,
   stages: Stage[],
+  failed = false,
 ): MascotState {
-  if (status === "failed" || videoStatus === "failed") return "error";
+  if (failed || status === "failed" || videoStatus === "failed") return "error";
   if (stages.some((stage) => stage.state === "working")) return "working";
   if (status === "article_accepted" || videoStatus === "ready") return "done";
   return "idle";
@@ -123,6 +132,7 @@ function wireLine(event: WireEvent | undefined): [string, string] {
   if (event.type === "run.created") return [event.type, "The desk takes the assignment"];
   if (event.type === "research.accepted") return [event.type, "Pen picked up"];
   if (event.type === "research.rejected") return [event.type, "Back to the sources"];
+  if (event.type === "article.redraft") return [event.type, "Redrafting with notes"];
   if (event.type === "source.updated") return [event.type, "Source marked"];
   if (event.type === "draft.started") return [event.type, "Pen to paper"];
   if (event.type === "seo.started") return [event.type, "Checking reach"];
@@ -170,17 +180,19 @@ export function Newsroom({
   videoStatus = null,
   events,
   showWire = true,
+  failed = false,
 }: {
   status: string | null | undefined;
   videoStatus?: string | null;
   events: WireEvent[];
   showWire?: boolean;
+  failed?: boolean;
 }) {
-  const stages = stagesFor(status, videoStatus);
-  const current = currentLine(status, videoStatus);
+  const stages = stagesFor(status, videoStatus, failed);
+  const current = currentLine(status, videoStatus, failed);
   const latest = events[events.length - 1];
   const [type, text] = wireLine(latest);
-  const pandaState = pandaStateFor(status, videoStatus, stages);
+  const pandaState = pandaStateFor(status, videoStatus, stages, failed);
 
   return (
     <footer
