@@ -176,7 +176,7 @@ def test_seo_revision_creates_versions(db: str) -> None:
         ]
     )
     service = make_service(db, seo=seo)
-    service.config.defaults.seo_rounds = 1
+    service.config.defaults.seo_rounds = 2
     run = service.create_run("topic", direct_draft=True)
     service.execute(run["id"])
 

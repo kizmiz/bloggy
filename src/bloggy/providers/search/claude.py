@@ -89,7 +89,6 @@ class ClaudeSearchProvider:
         }
         response: httpx.Response | None = None
         attempt = 0
-        read_timeout_retried = False
         while True:
             try:
                 response = httpx.post(
@@ -103,10 +102,6 @@ class ClaudeSearchProvider:
                     timeout=self.timeout,
                 )
             except httpx.ReadTimeout as exc:
-                if not read_timeout_retried:
-                    read_timeout_retried = True
-                    time.sleep(1)
-                    continue
                 raise SearchError("Web search timed out. Try again in a moment.") from exc
             except (httpx.ConnectError, httpx.ConnectTimeout, httpx.RemoteProtocolError) as exc:
                 if attempt < 2:
@@ -134,7 +129,10 @@ class ClaudeSearchProvider:
         if response.status_code != 200:
             raise SearchError(_search_error(response))
 
-        body = response.json()
+        try:
+            body = response.json()
+        except ValueError as exc:
+            raise SearchError("Web search returned a non-JSON response.") from exc
         results = self._parse(body)
         if not results:
             tool_errors = self._tool_errors(body)
@@ -192,12 +190,18 @@ class ClaudeSearchProvider:
         return list(found.values())
 
     def _enrich(self, results: list[SearchResult]) -> list[SearchResult]:
+        limit = max(0, self.fetch_pages)
+        to_fetch = results[:limit]
+        rest = results[limit:]
+
         def fetch(result: SearchResult) -> SearchResult:
             try:
                 result.content = fetch_text(result.url)
-            except RuntimeError:
+            except Exception:  # noqa: BLE001 - a bad page must not fail research
                 result.content = None
             return result
 
+        if not to_fetch:
+            return rest
         with ThreadPoolExecutor(max_workers=4) as pool:
-            return list(pool.map(fetch, results))
+            return list(pool.map(fetch, to_fetch)) + rest

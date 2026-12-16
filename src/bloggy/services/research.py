@@ -774,7 +774,8 @@ class ResearchService:
 
         reviews: list[dict[str, Any]] = []
         cap_hit = False
-        for round_index in range(max(1, self.config.defaults.seo_rounds)):
+        rounds = max(1, self.config.defaults.seo_rounds)
+        for round_index in range(rounds):
             with session_scope() as session:
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None:
@@ -840,7 +841,7 @@ class ResearchService:
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None:
                     RunRepository(session, self.tenant_id).update(run, status="drafting")
-            if not blocking:
+            if not blocking or round_index == rounds - 1:
                 break
             if _total_cost(self._agent_usage(run_id), exclude=("refiner",)) >= cap:
                 cap_hit = True

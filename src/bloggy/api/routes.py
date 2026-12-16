@@ -864,15 +864,19 @@ def publish_run(
     run_id: int,
     body: PublishRequest,
     service: PerformanceService = Depends(get_performance_service),
+    research: ResearchService = Depends(get_research_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     try:
-        return service.publish(
+        result = service.publish(
             run_id, target=body.target, mode=body.mode, url=body.url
         )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
+    if result.get("status") == "published":
+        research.refine_async(run_id, "published")
+    return result
 
 
 @router.get("/api/v1/runs/{run_id}/metrics")

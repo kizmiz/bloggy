@@ -469,6 +469,7 @@ export default function App() {
   selectedRef.current = selectedId;
   const lastEventIdRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
+  const detailDirtyRef = useRef(false);
   const sourceRef = useRef<EventSource | null>(null);
   const runFilterRef = useRef(runFilter);
   runFilterRef.current = runFilter;
@@ -530,8 +531,11 @@ export default function App() {
     refreshTimerRef.current = window.setTimeout(() => {
       refreshTimerRef.current = null;
       loadRuns().catch(() => undefined);
-      const current = selectedRef.current;
-      if (current !== null) loadDetail(current).catch(() => undefined);
+      if (detailDirtyRef.current) {
+        detailDirtyRef.current = false;
+        const current = selectedRef.current;
+        if (current !== null) loadDetail(current).catch(() => undefined);
+      }
     }, 150);
   }, [loadRuns, loadDetail]);
 
@@ -588,6 +592,17 @@ export default function App() {
           const hadGap =
             lastEventIdRef.current > 0 && event.id > lastEventIdRef.current + 1;
           if (appendEvents([event])) {
+            const current = selectedRef.current;
+            const payloadRun =
+              event.payload && typeof event.payload === "object"
+                ? (event.payload as Record<string, unknown>).run_id
+                : undefined;
+            if (
+              current !== null &&
+              (event.entity_id === String(current) || String(payloadRun) === String(current))
+            ) {
+              detailDirtyRef.current = true;
+            }
             refreshSoon();
             if (
               [

@@ -582,3 +582,38 @@ def test_empty_exception_gets_class_name() -> None:
     from bloggy.services.research import _error_text
 
     assert _error_text(TimeoutError()) == "TimeoutError"
+
+
+def test_seo_last_round_does_not_make_unreviewed_revision(db: str) -> None:
+    from bloggy.agents.schemas import SeoIssue
+
+    service = _service(
+        seo=fake_seo_factory(
+            [SeoIssue(issue="weak lede", suggestion="answer first", severity="high")]
+        )
+    )
+    service.config.defaults.seo_rounds = 1
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    detail = service.get_run(run["id"])
+    assert len(detail["versions"]) == 1
+    assert detail["article"]["seo_review"]["reviews"][-1]["score"] == 8
+
+
+def test_search_enrich_limits_pages_and_ignores_fetch_errors(monkeypatch) -> None:
+    from bloggy.providers.search.base import SearchResult
+    from bloggy.providers.search.claude import ClaudeSearchProvider
+
+    seen: list[str] = []
+
+    def fake_fetch(url: str) -> str:
+        seen.append(url)
+        raise ValueError("bad html")
+
+    monkeypatch.setattr("bloggy.providers.search.claude.fetch_text", fake_fetch)
+    provider = ClaudeSearchProvider(model="m", api_key="k", fetch_pages=1)
+    results = [SearchResult(url="https://a"), SearchResult(url="https://b")]
+    enriched = provider._enrich(results)
+    assert seen == ["https://a"]
+    assert enriched[0].content is None
+    assert enriched[1].content is None
