@@ -549,6 +549,19 @@ def retry_research(
         raise
 
 
+@router.post("/api/v1/runs/{run_id}/research/redo")
+def redo_research(
+    run_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.redo_research(run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
 @router.post("/api/v1/runs/{run_id}/research/accept")
 def accept_research(
     run_id: int,

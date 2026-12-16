@@ -235,7 +235,10 @@ class RunRepository:
         verdict_comment: str | None = None,
         error: str | None = None,
         clear_error: bool = False,
+        config: dict | None = None,
     ) -> Run:
+        if config is not None:
+            run.config = config
         if status is not None:
             run.status = status
         if usage is not None:
@@ -782,6 +785,23 @@ class FeedbackRepository:
             .order_by(Feedback.id)
         )
         return list(self.session.scalars(stmt))
+
+    def delete_for_target(self, run_id: int, target_type: str, target_id: str) -> int:
+        rows = list(
+            self.session.scalars(
+                select(Feedback).where(
+                    Feedback.tenant_id == self.tenant_id,
+                    Feedback.run_id == run_id,
+                    Feedback.target_type == target_type,
+                    Feedback.target_id == target_id,
+                )
+            )
+        )
+        for row in rows:
+            self.session.delete(row)
+        if rows:
+            self.session.commit()
+        return len(rows)
 
     def recent(self, limit: int = 20) -> list[Feedback]:
         stmt = (
@@ -1426,6 +1446,8 @@ def run_to_dict(run: Run) -> dict:
         "verdict_reason": run.verdict_reason,
         "verdict_comment": run.verdict_comment,
         "error": run.error,
+        "redone_as": (run.config or {}).get("redone_as"),
+        "redo_of": ((run.config or {}).get("prior_feedback") or {}).get("run_id"),
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "updated_at": run.updated_at.isoformat() if run.updated_at else None,
     }

@@ -24,6 +24,7 @@ Rules:
 - Markdown only. Open with a short lede, then sections with clear headings.
 - Defend the thesis. Do not turn it into a survey.
 - Use only facts from the brief and its sources. Never invent a statistic, quote or URL.
+- `editor_references` in the brief are the editor's own documents; facts there are usable.
 - If the brief includes `editor_notes`, follow them; they override the outline and angle where
   they conflict.
 - Cite sources inline as Markdown links: [short label](url).
@@ -70,10 +71,13 @@ def drafter_system_prompt(profile: dict[str, Any] | None) -> str:
 
 
 def _stable_prompt(topic: str, brief: dict[str, Any], sources: list[dict[str, Any]]) -> str:
-    source_lines = [
-        f"[{index}] {source.get('title') or '(untitled)'} — {source.get('url')}"
-        for index, source in enumerate(sources, start=1)
-    ]
+    source_lines = []
+    for index, source in enumerate(sources, start=1):
+        line = f"[{index}] {source.get('title') or '(untitled)'} — {source.get('url')}"
+        snippet = (source.get("snippet") or "").strip()
+        if snippet:
+            line += f"\n    Excerpt: {snippet[:400]}"
+        source_lines.append(line)
     return "\n\n".join(
         [
             f"Topic: {topic}",

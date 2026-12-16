@@ -99,6 +99,13 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("DELETE", f"/api/v1/runs/{run_id}")
 
+    @server.tool(
+        description="Research a rejected brief again as a new run, carrying the rejection notes."
+    )
+    def bloggy_redo_research(run_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", f"/api/v1/runs/{run_id}/research/redo")
+
     @server.tool(description="Retry a failed research run.")
     def bloggy_retry_research(run_id: int) -> dict[str, Any]:
         client.ensure_daemon()

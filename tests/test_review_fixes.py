@@ -706,3 +706,100 @@ def test_rejected_source_is_not_passed_to_drafter(db: str) -> None:
     urls = [source["url"] for source in captured["sources"]]
     assert rejected_url not in urls
     assert len(urls) == 1
+
+
+def test_source_decision_undo_removes_feedback_and_skips_refine(db: str) -> None:
+    from bloggy.core.repositories import FeedbackRepository
+
+    service = _service()
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    source_id = service.get_run(run["id"])["sources"][0]["id"]
+    refines: list[str] = []
+    service.refine_async = lambda run_id, reason: refines.append(reason)  # type: ignore[method-assign]
+    service.update_source(run["id"], source_id, status="rejected")
+    service.update_source(run["id"], source_id, status="accepted")
+    with session_scope() as session:
+        rows = [
+            row
+            for row in FeedbackRepository(session).for_run(run["id"])
+            if row.target_type == "source"
+        ]
+        assert [row.verdict for row in rows] == ["accepted"]
+    service.update_source(run["id"], source_id, status="proposed")
+    with session_scope() as session:
+        assert not [
+            row
+            for row in FeedbackRepository(session).for_run(run["id"])
+            if row.target_type == "source"
+        ]
+    assert refines == []
+
+
+def test_redo_research_carries_notes_and_skips_rejected_sources(db: str) -> None:
+    captured: dict = {}
+    service = _service(researcher=fake_researcher_factory(captured))
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    detail = service.get_run(run["id"])
+    rejected = detail["sources"][0]
+    service.update_source(run["id"], rejected["id"], status="rejected")
+    service.decide_research(run["id"], "reject", reasons=["Too generic"], comment="Go deeper")
+    with pytest.raises(InvalidState):
+        service.redo_research(service.create_run("other")["id"])
+    fresh = service.redo_research(run["id"])
+    assert fresh["id"] != run["id"]
+    assert fresh["topic"] == "topic"
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(fresh["id"])["status"] != "research_ready":
+        time.sleep(0.05)
+    assert service.get_run(fresh["id"])["status"] == "research_ready"
+    assert "Too generic" in captured["references"][0]
+    assert "Go deeper" in captured["references"][0]
+    assert rejected["url"] not in [source.url for source in captured["sources"]]
+
+
+def test_drafter_gets_source_excerpts_and_reference_text(db: str, tmp_path) -> None:
+    from bloggy.agents.drafter import _stable_prompt
+
+    captured: dict = {}
+    service = _service(drafter=fake_drafter_factory(captured))
+    note = tmp_path / "notes.txt"
+    note.write_text("Our benchmark: 41% cheaper with stable prefixes.")
+    run = service.create_run("topic", [str(note)])
+    service.execute(run["id"])
+    service.draft(run["id"])
+    assert "41% cheaper" in captured["brief"]["editor_references"][0]
+    prompt = _stable_prompt("topic", captured["brief"], captured["sources"])
+    assert "Excerpt: Caching reduces cost." in prompt
+
+
+def test_redo_research_once_and_accumulates_rejected_sources(db: str) -> None:
+    captured: dict = {}
+    service = _service(researcher=fake_researcher_factory(captured))
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    first_sources = service.get_run(run["id"])["sources"]
+    service.update_source(run["id"], first_sources[0]["id"], status="rejected")
+    service.decide_research(run["id"], "reject", reasons=["Too generic"])
+    second = service.redo_research(run["id"])
+    assert service.get_run(run["id"])["redone_as"] == second["id"]
+    assert second["redo_of"] == run["id"]
+    with pytest.raises(InvalidState):
+        service.redo_research(run["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(second["id"])["status"] != "research_ready":
+        time.sleep(0.05)
+    second_sources = service.get_run(second["id"])["sources"]
+    service.update_source(second["id"], second_sources[0]["id"], status="rejected")
+    service.decide_research(second["id"], "reject", reasons=["Still generic"])
+    third = service.redo_research(second["id"])
+    deadline = time.time() + 5
+    while time.time() < deadline and service.get_run(third["id"])["status"] != "failed":
+        if service.get_run(third["id"])["status"] == "research_ready":
+            break
+        time.sleep(0.05)
+    with session_scope() as session:
+        config = RunRepository(session).get(third["id"]).config
+    assert first_sources[0]["url"] in config["prior_feedback"]["rejected_urls"]
+    assert second_sources[0]["url"] in config["prior_feedback"]["rejected_urls"]

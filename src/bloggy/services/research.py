@@ -148,6 +148,25 @@ def _cost(usage: dict[str, Any] | None) -> float:
     return float((usage or {}).get("cost_usd") or 0)
 
 
+PRIOR_FEEDBACK_HEADER = "Previous brief on this topic was rejected by the editor."
+
+
+def _prior_feedback_text(prior: dict[str, Any]) -> str:
+    lines = [PRIOR_FEEDBACK_HEADER]
+    if prior.get("angle"):
+        lines.append(f"Rejected angle: {prior['angle']}")
+    if prior.get("thesis"):
+        lines.append(f"Rejected thesis: {prior['thesis']}")
+    if prior.get("reasons"):
+        lines.append(f"Why: {prior['reasons']}")
+    if prior.get("comment"):
+        lines.append(f"Editor note: {prior['comment']}")
+    if prior.get("rejected_urls"):
+        lines.append("Do not use these rejected sources: " + ", ".join(prior["rejected_urls"]))
+    lines.append("Take a different angle that addresses this feedback.")
+    return "\n".join(lines)
+
+
 def _error_text(exc: Exception) -> str:
     return clean_error_text(str(exc)) or exc.__class__.__name__
 
@@ -419,8 +438,12 @@ class ResearchService:
                 "research.started", entity="run", entity_id=str(run_id)
             )
             topic = run.topic
+            prior = (run.config or {}).get("prior_feedback") or {}
             ref_rows = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
             references = [ref.text for ref in ref_rows if ref.text]
+            if prior:
+                references.insert(0, _prior_feedback_text(prior))
+            excluded_urls = set(prior.get("rejected_urls") or [])
             reference_files: list[dict[str, Any]] = []
             for ref in ref_rows:
                 if ref.text or len(reference_files) >= 4:
@@ -452,6 +475,8 @@ class ResearchService:
             )
             search = self.search_factory(self.config)
             sources = search.search(topic)
+            if excluded_urls:
+                sources = [source for source in sources if source.url not in excluded_urls]
             if not sources:
                 raise SearchError("No sources found for this topic")
             brief, usage = self.researcher(
@@ -629,6 +654,68 @@ class ResearchService:
             raise InvalidState(f"Run {run_id} is already researching")
         return self.get_run(run_id)
 
+    def redo_research(self, run_id: int) -> dict:
+        """Start a fresh research run for a rejected brief, carrying the editor's notes."""
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status != "research_rejected":
+                raise InvalidState(f"Run {run_id} is {run.status}, not research_rejected")
+            old_config = dict(run.config or {})
+            if old_config.get("redone_as"):
+                raise InvalidState(
+                    f"Run {run_id} was already researched again as #{old_config['redone_as']}"
+                )
+            brief = BriefRepository(session, self.tenant_id).get_for_run(run_id)
+            earlier = (old_config.get("prior_feedback") or {}).get("rejected_urls") or []
+            rejected_urls = sorted(
+                {
+                    *earlier,
+                    *(
+                        source.url
+                        for source in SourceRepository(session, self.tenant_id).list_for_run(
+                            run_id
+                        )
+                        if source.status == "rejected"
+                    ),
+                }
+            )
+            prior = {
+                "run_id": run_id,
+                "angle": brief.angle if brief else "",
+                "thesis": brief.thesis if brief else "",
+                "reasons": run.verdict_reason or "",
+                "comment": run.verdict_comment or "",
+                "rejected_urls": rejected_urls,
+            }
+            config = {k: v for k, v in old_config.items() if k != "redone_as"}
+            config["prior_feedback"] = prior
+            config["direct_draft"] = False
+            new_run = RunRepository(session, self.tenant_id).create(run.topic, config=config)
+            RunRepository(session, self.tenant_id).update(
+                run, config={**old_config, "redone_as": new_run.id}
+            )
+            ref_repo = ReferenceRepository(session, self.tenant_id)
+            for ref in ref_repo.list_for_run(run_id):
+                ref_repo.create(
+                    new_run.id,
+                    filename=ref.filename,
+                    asset_key=ref.asset_key,
+                    content_type=ref.content_type,
+                    size=ref.size,
+                    text=ref.text,
+                )
+            EventRepository(session, self.tenant_id).append(
+                "run.created",
+                entity="run",
+                entity_id=str(new_run.id),
+                payload={"topic": run.topic, "redo_of": run_id},
+            )
+            new_id = new_run.id
+        self.start_async(new_id)
+        return self.get_run(new_id)
+
     def resume_incomplete(self) -> int:
         queued_ids: list[int] = []
         interrupted_ids: list[int] = []
@@ -735,6 +822,13 @@ class ResearchService:
                     "reasons": run.verdict_reason or "",
                     "comment": run.verdict_comment or "",
                 }
+            reference_texts = [
+                ref.text[:2000]
+                for ref in ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
+                if ref.text
+            ]
+            if reference_texts:
+                brief_dict["editor_references"] = reference_texts
             scopes_locked = bool(brief.scopes_locked)
             source_rows = SourceRepository(session, self.tenant_id).list_for_run(run_id)
             rejected_urls = {
@@ -1326,8 +1420,11 @@ class ResearchService:
             if source is None or source.run_id != run_id:
                 raise NotFound(f"Source {source_id} not found on run {run_id}")
             SourceRepository(session, self.tenant_id).update(source, status=status, note=note)
+            feedback_repo = FeedbackRepository(session, self.tenant_id)
+            feedback_repo.delete_for_target(run_id, "source", str(source_id))
+            run_awaiting_verdict = run.status == "research_ready"
             if status in ("accepted", "rejected"):
-                FeedbackRepository(session, self.tenant_id).create(
+                feedback_repo.create(
                     run_id,
                     target_type="source",
                     target_id=str(source_id),
@@ -1341,7 +1438,8 @@ class ResearchService:
                 payload={"status": status, "run_id": run_id},
             )
             result = source_to_dict(source)
-        if status in ("accepted", "rejected"):
+        # Before the research verdict, that verdict's refine picks up source rows.
+        if status in ("accepted", "rejected") and not run_awaiting_verdict:
             self.refine_async(run_id, "source decision")
         return result
 

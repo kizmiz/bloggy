@@ -15,6 +15,8 @@ type RunSummary = {
   tags?: string[];
   verdict?: string | null;
   published?: boolean;
+  redone_as?: number | null;
+  redo_of?: number | null;
 };
 type Feedback = { label: string; target: string; rationale: string };
 type Claim = { claim: string; source_urls: string[] };
@@ -939,6 +941,23 @@ export default function App() {
     }
   }
 
+  async function redoResearch() {
+    if (selectedId === null) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const fresh = await api<{ id: number }>(`/api/v1/runs/${selectedId}/research/redo`, {
+        method: "POST",
+      });
+      await loadRuns();
+      setSelectedId(fresh.id);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function retryDraft() {
     if (selectedId === null) return;
     setBusy(true);
@@ -1637,6 +1656,31 @@ export default function App() {
                     >
                       {detail.error ? "Retry draft" : "Start draft"}
                     </button>
+                  </div>
+                ) : null}
+
+                {detail.status === "research_rejected" ? (
+                  <div className="mt-8 border-l-2 border-[var(--rule)] pl-3">
+                    <p className="text-sm text-[var(--body)]">
+                      Brief rejected. Research it again and the researcher will see your notes
+                      and skip the sources you rejected.
+                    </p>
+                    {detail.redone_as ? (
+                      <button
+                        onClick={() => setSelectedId(detail.redone_as ?? null)}
+                        className="mt-2 text-sm text-[var(--blue)] underline underline-offset-4"
+                      >
+                        Researched again as #{detail.redone_as}
+                      </button>
+                    ) : (
+                      <button
+                        onClick={redoResearch}
+                        disabled={busy}
+                        className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                      >
+                        Research again with these notes
+                      </button>
+                    )}
                   </div>
                 ) : null}
 
