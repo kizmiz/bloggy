@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import io
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -176,3 +177,68 @@ def test_rollback_refuses_when_local_database_removed(
     database_path().unlink()
     with pytest.raises(migration.MigrationError, match="removed"):
         migration.rollback_migration()
+
+
+def test_migration_refuses_nonempty_target_and_detects_content_mismatch(
+    db: str, home: Path, tmp_path, monkeypatch
+) -> None:
+    from bloggy.core import migration
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import RunRepository
+
+    with session_scope() as session:
+        RunRepository(session).create("source topic")
+    target_url = f"sqlite+pysqlite:///{tmp_path / 'target.db'}"
+    monkeypatch.setattr(migration, "normalize_postgres_url", lambda url: target_url)
+    monkeypatch.setattr(
+        migration,
+        "_require_engine",
+        lambda url, *, target=False: create_engine(url, future=True),
+    )
+    # Pre-populate target with unrelated data.
+    from bloggy.core.migrate import upgrade
+
+    upgrade(target_url)
+    target = create_engine(target_url, future=True)
+    runs_table = next(table for table in migration._tables() if table.name == "runs")
+    with target.begin() as conn:
+        conn.execute(
+            runs_table.insert(),
+            [
+                {
+                    "tenant_id": "local",
+                    "topic": "unrelated",
+                    "status": "queued",
+                    "config": {},
+                    "usage": {},
+                    "agent_usage": {},
+                    "created_at": datetime.now(UTC),
+                    "updated_at": datetime.now(UTC),
+                }
+            ],
+        )
+    with pytest.raises(migration.MigrationError, match="not empty"):
+        migration.run_migration(
+            "postgresql://host/db",
+            "s3://bucket",
+            s3_client=FakeS3(),
+            stop_running_daemon=False,
+        )
+    # With --resume, verification must catch the content mismatch.
+    report = migration.verify_migration(
+        "postgresql://host/db", "s3://bucket", s3_client=FakeS3()
+    )
+    assert report["ok"] is False
+    assert "runs" in report["mismatched_tables"]
+
+
+def test_row_signature_treats_naive_and_aware_datetimes_as_equal() -> None:
+    from datetime import datetime
+
+    from bloggy.core.migration import _row_signature
+
+    naive = datetime(2026, 1, 1, 10, 0, 0)
+    aware = datetime(2026, 1, 1, 10, 0, 0, tzinfo=UTC)
+    assert _row_signature(naive) == _row_signature(aware)
+    shifted = datetime(2026, 1, 1, 15, 30, 0, tzinfo=UTC)
+    assert _row_signature(naive) != _row_signature(shifted)

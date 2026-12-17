@@ -41,7 +41,9 @@ def _config(**overrides) -> Config:
     defaults = Defaults(auto_refine=False, video_timeout_s=30)
     for key, value in overrides.items():
         setattr(defaults, key, value)
-    return Config(provider="anthropic", model="test-model", defaults=defaults)
+    return Config(
+        provider="anthropic", model="test-model", defaults=defaults, voice_consent=True
+    )
 
 
 def _research(db: str, **kwargs) -> ResearchService:
@@ -827,3 +829,36 @@ def test_editing_script_after_synthesis_keeps_finished_audio(db: str, home: Path
     api_audio = service.get_audio(run_id)["audio"]
     assert api_audio["has_audio"] is True
     assert api_audio["ready_id"] == ready["id"]
+
+
+def test_audio_requires_consent_and_rechecks_generated_cost(db: str, home: Path) -> None:
+    run_id = _drafted_run(db)
+
+    no_consent = AudioService(
+        config=Config(
+            provider="anthropic",
+            model="test-model",
+            defaults=Defaults(auto_refine=False),
+            voice_consent=False,
+        ),
+    )
+    with pytest.raises(InvalidState, match="consent"):
+        no_consent.start_synthesis(run_id, provider="elevenlabs", voice="v1", script="hi")
+
+    class FailingProvider:
+        def synthesize(self, script, voice, fmt):
+            raise AssertionError("should not synthesize")
+
+    consenting = AudioService(
+        config=Config(
+            provider="anthropic",
+            model="test-model",
+            defaults=Defaults(auto_refine=False, cost_cap_usd=0.2),
+            voice_consent=True,
+        ),
+        narrator=lambda **kwargs: ("long narration " * 100, {"cost_usd": 0.0}),
+        provider_factory=lambda name, config: FailingProvider(),
+    )
+    consenting.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    failed = _wait_audio(consenting, run_id, "failed")
+    assert "cost cap" in (failed["error"] or "")

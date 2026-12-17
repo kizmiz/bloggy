@@ -285,10 +285,13 @@ def _sync_postgres_sequences(target: Engine) -> None:
             if not sequence:
                 continue
             if max_id is None:
-                conn.execute(text("SELECT setval(:seq, 1, false)"), {"seq": sequence})
+                conn.execute(
+                    text("SELECT setval(CAST(:seq AS regclass), 1, false)"),
+                    {"seq": sequence},
+                )
             else:
                 conn.execute(
-                    text("SELECT setval(:seq, :value, true)"),
+                    text("SELECT setval(CAST(:seq AS regclass), :value, true)"),
                     {"seq": sequence, "value": int(max_id)},
                 )
 
@@ -315,6 +318,44 @@ def _copy_assets(
     return {"uploaded": uploaded, "skipped": skipped}
 
 
+def _row_signature(value: Any) -> str:
+    import datetime as dt
+    from decimal import Decimal
+
+    if isinstance(value, (dict, list)):
+        return json.dumps(value, sort_keys=True, default=str)
+    if isinstance(value, dt.datetime):
+        if value.tzinfo is None:
+            value = value.replace(tzinfo=dt.UTC)
+        return value.astimezone(dt.UTC).isoformat()
+    if isinstance(value, dt.date):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    return repr(value)
+
+
+def _table_digest(engine: Engine, table: Any) -> str:
+    pk_cols = list(table.primary_key.columns)
+    order = pk_cols[0] if len(pk_cols) == 1 else table.c.id
+    digest = hashlib.sha256()
+    with engine.connect() as conn:
+        for row in conn.execute(select(table).order_by(order)):
+            for value in row:
+                digest.update(_row_signature(value).encode("utf-8", errors="replace"))
+                digest.update(b"\x1f")
+            digest.update(b"\x1e")
+    return digest.hexdigest()
+
+
+def _target_is_empty(target: Engine) -> bool:
+    with target.connect() as conn:
+        for table in _tables():
+            if conn.execute(select(func.count()).select_from(table)).scalar_one():
+                return False
+    return True
+
+
 def verify_migration(
     target_url: str,
     bucket: str,
@@ -330,6 +371,7 @@ def verify_migration(
     s3 = _s3_client(region, s3_client)
     _check_bucket(s3, name)
     table_report: dict[str, Any] = {}
+    mismatched_tables: list[str] = []
     ok = True
     with source.connect() as src, target.connect() as dst:
         for table in _tables():
@@ -339,9 +381,18 @@ def verify_migration(
             target_count = int(
                 dst.execute(select(func.count()).select_from(table)).scalar_one()
             )
+            digest_match = None
+            if source_count or target_count:
+                digest_match = (
+                    _table_digest(source, table) == _table_digest(target, table)
+                )
+                if not digest_match:
+                    mismatched_tables.append(table.name)
+                    ok = False
             table_report[table.name] = {
                 "source": source_count,
                 "target": target_count,
+                "content_match": digest_match,
             }
             if source_count != target_count:
                 ok = False
@@ -371,6 +422,7 @@ def verify_migration(
     report = {
         "ok": ok,
         "tables": table_report,
+        "mismatched_tables": mismatched_tables,
         "assets": {
             "expected": len(expected_keys),
             "checked": len(expected_keys) - len(missing),
@@ -462,6 +514,12 @@ def run_migration(
         upgrade(normalized)
     except Exception as exc:  # noqa: BLE001
         raise MigrationError(f"Could not prepare the Postgres schema: {exc}") from exc
+    target_precheck = _require_engine(normalized, target=True)
+    if not resume and not _target_is_empty(target_precheck):
+        raise MigrationError(
+            "The target database is not empty. Use an empty Postgres database, or pass "
+            "--resume to continue an interrupted migration."
+        )
     source = create_engine(_source_url(), future=True)
     target = _require_engine(normalized, target=True)
     _write_state(state)

@@ -111,6 +111,7 @@ def main() -> int:
         provider="anthropic",
         model="test-model",
         defaults=Defaults(auto_refine=False, video_timeout_s=30),
+        voice_consent=True,
     )
     app.state.research_service = ResearchService(
         config=fake_config,

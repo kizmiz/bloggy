@@ -25,7 +25,7 @@ from bloggy.api.deps import (
     require_auth,
 )
 from bloggy.core.assets import get_asset_store
-from bloggy.core.config import ensure_home, load_config
+from bloggy.core.config import ensure_home, load_config, save_config
 from bloggy.core.db import get_engine, session_scope
 from bloggy.core.repositories import (
     EventRepository,
@@ -197,9 +197,24 @@ def read_config(tenant: str = Depends(require_auth)) -> dict[str, Any]:
         "model": config.model,
         "search_provider": config.search_provider,
         "defaults": config.defaults.model_dump(),
+        "voice_consent": config.voice_consent,
         "database": get_engine().dialect.name,
         "tenant": tenant,
     }
+
+
+class VoiceConsentUpdate(BaseModel):
+    consent: bool
+
+
+@router.post("/api/v1/config/voice-consent")
+def set_voice_consent(
+    body: VoiceConsentUpdate, tenant: str = Depends(require_auth)
+) -> dict[str, Any]:
+    config = load_config()
+    config.voice_consent = body.consent
+    save_config(config)
+    return {"voice_consent": config.voice_consent}
 
 
 @router.get("/api/v1/profile")
@@ -1207,6 +1222,7 @@ def connectors_status(
     return {
         "elevenlabs": elevenlabs_status(),
         "wordpress": performance.wordpress_status(),
+        "voice_consent": load_config().voice_consent,
     }
 
 

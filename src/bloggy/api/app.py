@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, Request
@@ -22,7 +23,13 @@ from bloggy.services.research import ResearchService
 from bloggy.services.telegram import TelegramService
 from bloggy.services.video import VideoService
 
-WEB_DIST = PROJECT_ROOT / "web" / "dist"
+
+def _web_dist() -> Path:
+    packaged = Path(__file__).resolve().parents[1] / "_web_dist"
+    return packaged if packaged.exists() else PROJECT_ROOT / "web" / "dist"
+
+
+WEB_DIST = _web_dist()
 
 PLACEHOLDER = """<!doctype html>
 <html lang="en">

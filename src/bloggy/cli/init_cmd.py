@@ -374,7 +374,7 @@ def run_init(
     config.tts_provider = tts_provider or config.tts_provider
     if tts_voice is not None:
         config.tts_voice = tts_voice or None
-    config.voice_consent = bool(voice_consent or config.voice_consent or yes)
+    config.voice_consent = bool(voice_consent or config.voice_consent)
     if telegram_bot is not None:
         config.telegram_bot_username = telegram_bot.lstrip("@").strip() or None
     if wordpress_mode:

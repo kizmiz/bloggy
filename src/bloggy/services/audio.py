@@ -236,6 +236,11 @@ class AudioService:
                     "No voice id configured. Pass --voice or set tts_voice in `bloggy init`."
                 )
             capability = capabilities_for(resolved_provider)
+            if capability.cloning and not self.config.voice_consent:
+                raise InvalidState(
+                    "Voice synthesis needs explicit consent. Run "
+                    "`bloggy init --voice-consent` to confirm the voice is yours or licensed."
+                )
             script_text = (
                 script.strip()
                 if script is not None
@@ -429,6 +434,16 @@ class AudioService:
                 if audio is None:
                     return
                 provider_name, voice, fmt = audio.provider, audio.voice, audio.format
+            actual_cost = len(script_text) * capabilities_for(provider_name).per_char_cost
+            with session_scope() as session:
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                spent = _total_cost(run.agent_usage, exclude=("refiner",)) if run else 0.0
+            if spent + actual_cost > self.config.defaults.cost_cap_usd:
+                raise TTSError(
+                    f"Generated narration ${actual_cost:.2f} would exceed the "
+                    f"${self.config.defaults.cost_cap_usd:.2f} cost cap "
+                    f"(spent ${spent:.2f})."
+                )
             provider = self.provider_factory(provider_name, self.config)
             result = provider.synthesize(script_text, voice, fmt)
             key = f"audio/{run_id}/{audio_id}/narration.{fmt}"

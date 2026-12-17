@@ -56,6 +56,7 @@ class LiveCli:
         self.cli(
             "init",
             "--yes",
+            "--voice-consent",
             "--no-start",
             "--skip-validation",
             "--provider",

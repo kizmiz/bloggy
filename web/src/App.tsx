@@ -124,6 +124,7 @@ type ElevenLabsStatus = {
   provider: string;
   voice: string;
   env_var: string;
+  voice_consent?: boolean;
 };
 type WordPressStatus = {
   connected: boolean;
@@ -723,9 +724,13 @@ export default function App() {
         .catch((exc) => setError(String(exc)));
     }
     if (tab === "connectors") {
-      api<{ elevenlabs: ElevenLabsStatus; wordpress: WordPressStatus }>("/api/v1/connectors")
+      api<{
+        elevenlabs: ElevenLabsStatus;
+        wordpress: WordPressStatus;
+        voice_consent: boolean;
+      }>("/api/v1/connectors")
         .then((data) => {
-          setElevenlabsStatus(data.elevenlabs);
+          setElevenlabsStatus({ ...data.elevenlabs, voice_consent: data.voice_consent });
           setWpStatus(data.wordpress);
         })
         .catch((exc) => setError(String(exc)));
@@ -1197,6 +1202,25 @@ export default function App() {
       });
       setWpStatus(status);
       setWpForm((form) => ({ ...form, app_password: "" }));
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleVoiceConsent() {
+    setBusy(true);
+    setError(null);
+    try {
+      const next = !(elevenlabsStatus?.voice_consent ?? false);
+      await api("/api/v1/config/voice-consent", {
+        method: "POST",
+        body: JSON.stringify({ consent: next }),
+      });
+      setElevenlabsStatus((status) =>
+        status ? { ...status, voice_consent: next } : status,
+      );
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -2912,7 +2936,18 @@ export default function App() {
                     </button>
                   </div>
                 </>
-              ) : (
+              ) : null}
+              <label className="mt-4 flex items-start gap-2 text-xs text-[var(--body)]">
+                <input
+                  type="checkbox"
+                  checked={elevenlabsStatus?.voice_consent ?? false}
+                  onChange={toggleVoiceConsent}
+                  className="mt-0.5 h-3.5 w-3.5 accent-[var(--ink)]"
+                />
+                I confirm the voice used for narration is mine or licensed. Synthesis is
+                blocked until this is ticked.
+              </label>
+              {elevenlabsStatus?.configured ? null : (
                 <>
                   <p className="mt-2 text-sm leading-6 text-[var(--body)]">
                     Paste your <code>ELEVENLABS_API_KEY</code> (the name ElevenLabs uses in its

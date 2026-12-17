@@ -44,6 +44,11 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/bloggy"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"migrations" = "bloggy/_migrations"
+"alembic.ini" = "bloggy/_alembic.ini"
+"web/dist" = "bloggy/_web_dist"
+
 [tool.ruff]
 line-length = 100
 target-version = "py312"

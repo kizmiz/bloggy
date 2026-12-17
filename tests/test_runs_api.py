@@ -330,3 +330,21 @@ def test_host_and_origin_headers_are_validated(app_client: TestClient) -> None:
     assert bad_origin.status_code == 403
     ok = app_client.get("/health", headers={"Host": "127.0.0.1:7373"})
     assert ok.status_code == 200
+
+
+def test_voice_consent_can_be_set_from_the_api(
+    app_client: TestClient, auth: dict[str, str]
+) -> None:
+    before = app_client.get("/api/v1/config", headers=auth).json()
+    assert "voice_consent" in before
+    updated = app_client.post(
+        "/api/v1/config/voice-consent", headers=auth, json={"consent": not before["voice_consent"]}
+    )
+    assert updated.status_code == 200
+    assert updated.json()["voice_consent"] is (not before["voice_consent"])
+    connectors = app_client.get("/api/v1/connectors", headers=auth).json()
+    assert connectors["voice_consent"] is (not before["voice_consent"])
+    # restore
+    app_client.post(
+        "/api/v1/config/voice-consent", headers=auth, json={"consent": before["voice_consent"]}
+    )

@@ -8,11 +8,20 @@ from alembic import command
 from alembic.config import Config as AlembicConfig
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
+PACKAGE_ROOT = Path(__file__).resolve().parents[1]
+
+
+def _resource(*names: str) -> Path:
+    """Prefer the packaged resource (installed wheel), fall back to the source checkout."""
+    packaged = PACKAGE_ROOT.joinpath(*("_" + name for name in names))
+    if packaged.exists():
+        return packaged
+    return PROJECT_ROOT.joinpath(*names)
 
 
 def alembic_config(database_url: str) -> AlembicConfig:
-    cfg = AlembicConfig(str(PROJECT_ROOT / "alembic.ini"))
-    cfg.set_main_option("script_location", str(PROJECT_ROOT / "migrations"))
+    cfg = AlembicConfig(str(_resource("alembic.ini")))
+    cfg.set_main_option("script_location", str(_resource("migrations")))
     cfg.attributes["sqlalchemy_url"] = database_url
     return cfg
 
