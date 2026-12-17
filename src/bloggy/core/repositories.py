@@ -109,6 +109,15 @@ class EventRepository:
         )
         return list(self.session.scalars(stmt))
 
+    def latest(self, limit: int = 200) -> list[Event]:
+        stmt = (
+            select(Event)
+            .where(Event.tenant_id == self.tenant_id)
+            .order_by(Event.id.desc())
+            .limit(limit)
+        )
+        return list(reversed(list(self.session.scalars(stmt))))
+
     def latest_id(self) -> int:
         value = self.session.scalar(
             select(Event.id)
@@ -208,14 +217,20 @@ class RunRepository:
         return self.session.scalar(stmt)
 
     def list(
-        self, status: str | None = None, limit: int = 50, *, include_deleted: bool = False
+        self,
+        status: str | None = None,
+        limit: int = 50,
+        *,
+        include_deleted: bool = False,
+        offset: int = 0,
     ) -> list[Run]:
         stmt = select(Run).where(Run.tenant_id == self.tenant_id)
         if not include_deleted:
             stmt = stmt.where(Run.deleted_at.is_(None))
         if status:
             stmt = stmt.where(Run.status == status)
-        return list(self.session.scalars(stmt.order_by(Run.id.desc()).limit(limit)))
+        stmt = stmt.order_by(Run.id.desc()).limit(limit).offset(offset)
+        return list(self.session.scalars(stmt))
 
     def soft_delete(self, run: Run) -> Run:
         run.deleted_at = utcnow()

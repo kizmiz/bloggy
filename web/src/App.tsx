@@ -520,7 +520,9 @@ export default function App() {
   const resync = useCallback(async () => {
     try {
       const data = await api<{ events: EventItem[] }>(
-        `/api/v1/events/recent?after=${lastEventIdRef.current}&limit=500`,
+        lastEventIdRef.current === 0
+          ? "/api/v1/events/recent?latest=1&limit=200"
+          : `/api/v1/events/recent?after=${lastEventIdRef.current}&limit=500`,
       );
       appendEvents(data.events);
     } catch {
@@ -584,8 +586,20 @@ export default function App() {
 
     const connect = () => {
       if (cancelled) return;
-      const source = new EventSource(`/api/v1/events?after=${lastEventIdRef.current}`);
-      sourceRef.current = source;
+      const start = async () => {
+        if (lastEventIdRef.current === 0) {
+          try {
+            const data = await api<{ events: EventItem[] }>(
+              "/api/v1/events/recent?latest=1&limit=200",
+            );
+            appendEvents(data.events);
+          } catch {
+            /* offline; SSE will retry */
+          }
+        }
+        if (cancelled) return;
+        const source = new EventSource(`/api/v1/events?after=${lastEventIdRef.current}`);
+        sourceRef.current = source;
       source.onopen = () => {
         if (cancelled) return;
         setLive(true);
@@ -638,6 +652,8 @@ export default function App() {
         attempt += 1;
         reconnectTimer = window.setTimeout(connect, base + Math.random() * 400);
       };
+      };
+      void start();
     };
 
     connect();
@@ -1057,7 +1073,7 @@ export default function App() {
     try {
       await api(`/api/v1/runs/${selectedId}/audio/script`, {
         method: "POST",
-        body: JSON.stringify({ provider: "elevenlabs", voice: audioVoice }),
+        body: JSON.stringify({ voice: audioVoice }),
       });
       await loadDetail(selectedId);
     } catch (exc) {
@@ -1092,7 +1108,6 @@ export default function App() {
       await api(`/api/v1/runs/${selectedId}/audio`, {
         method: "POST",
         body: JSON.stringify({
-          provider: "elevenlabs",
           voice: audioVoice,
           script: audioScript || null,
         }),

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import os
 from pathlib import Path
 from urllib.parse import urlparse
@@ -82,14 +83,31 @@ PLACEHOLDER = """<!doctype html>
 """
 
 
-def _with_token_cookie(response: Response) -> Response:
-    response.set_cookie(
-        "bloggy_token",
-        ensure_token(),
-        httponly=True,
-        samesite="lax",
-        path="/",
-    )
+_LOOPBACK_HOSTS = {"127.0.0.1", "localhost", "::1"}
+
+
+def _host_name(value: str) -> str:
+    host = (value or "").strip().lower()
+    if host.startswith("["):
+        end = host.find("]")
+        return host[1:end] if end != -1 else host
+    return host.split(":", 1)[0]
+
+
+def _with_token_cookie(request: Request, response: Response) -> Response:
+    """Hand the browser session cookie only to loopback clients (or in-process tests)."""
+    client_host = request.client.host if request.client else ""
+    host_header = _host_name(request.headers.get("host", ""))
+    local_client = client_host in (_LOOPBACK_HOSTS | {"testclient"})
+    local_host = host_header in (_LOOPBACK_HOSTS | {"testserver"})
+    if local_client and local_host:
+        response.set_cookie(
+            "bloggy_token",
+            ensure_token(),
+            httponly=True,
+            samesite="lax",
+            path="/",
+        )
     return response
 
 
@@ -101,18 +119,18 @@ def register_web(app: FastAPI) -> None:
             app.mount("/assets", StaticFiles(directory=assets), name="assets")
 
         @app.get("/{path:path}", include_in_schema=False)
-        def spa(path: str) -> Response:
+        def spa(path: str, request: Request) -> Response:
             candidate = (WEB_DIST / path).resolve()
             if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
-                return _with_token_cookie(FileResponse(candidate))
-            return _with_token_cookie(FileResponse(index))
+                return _with_token_cookie(request, FileResponse(candidate))
+            return _with_token_cookie(request, FileResponse(index))
 
     else:
 
         @app.get("/", include_in_schema=False)
-        def placeholder() -> Response:
+        def placeholder(request: Request) -> Response:
             html = PLACEHOLDER.replace("__VERSION__", API_VERSION)
-            return _with_token_cookie(HTMLResponse(html))
+            return _with_token_cookie(request, HTMLResponse(html))
 
 
 def create_app() -> FastAPI:
@@ -138,28 +156,40 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(GZipMiddleware, minimum_size=1024)
 
-    allowed_hosts = {"127.0.0.1", "localhost", "::1", "testserver"}
-    for host_value in (config.host, os.environ.get("BLOGGY_BOUND_HOST")):
-        if host_value and host_value not in ("0.0.0.0", "::"):
+    allowed_hosts = {"127.0.0.1", "localhost", "::1"}
+    bound_values = [config.host, os.environ.get("BLOGGY_BOUND_HOST")]
+    wildcard_bind = False
+    for host_value in bound_values:
+        if host_value in ("0.0.0.0", "::"):
+            wildcard_bind = True
+        elif host_value:
             allowed_hosts.add(host_value.lower())
 
-    def _host_name(value: str) -> str:
-        host = (value or "").strip().lower()
-        if host.startswith("["):
-            end = host.find("]")
-            return host[1:end] if end != -1 else host
-        return host.split(":", 1)[0]
+    def _host_allowed(host: str, request: Request) -> bool:
+        if host in allowed_hosts:
+            return True
+        client_host = request.client.host if request.client else ""
+        if host == "testserver" and client_host == "testclient":
+            return True
+        if wildcard_bind:
+            try:
+                ipaddress.ip_address(host)
+                return True
+            except ValueError:
+                return False
+        return False
 
     @app.middleware("http")
     async def _check_host_origin(request: Request, call_next):  # type: ignore[no-untyped-def]
-        if _host_name(request.headers.get("host", "")) not in allowed_hosts:
+        host = _host_name(request.headers.get("host", ""))
+        if not _host_allowed(host, request):
             return JSONResponse(
                 status_code=400, content={"detail": "Invalid Host header"}
             )
         origin = request.headers.get("origin")
         if origin and origin != "null":
             origin_host = (urlparse(origin).hostname or "").lower()
-            if origin_host not in allowed_hosts:
+            if not _host_allowed(origin_host, request):
                 return JSONResponse(
                     status_code=403, content={"detail": "Invalid Origin header"}
                 )

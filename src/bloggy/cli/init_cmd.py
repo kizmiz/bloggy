@@ -296,15 +296,32 @@ def run_init(
     # Optional voice narration: only ElevenLabs is supported for now.
     if tts_provider is None and interactive:
         choice = typer.prompt(
-            "Voice TTS platform (none, elevenlabs)",
+            "Voice TTS platform (none, elevenlabs, fish)",
             default=config.tts_provider or "none",
         )
         tts_provider = choice.strip().lower()
     if tts_provider in ("", "none", None):
         tts_provider = None
-    if tts_provider and tts_provider != "elevenlabs":
-        typer.echo("Only ElevenLabs is supported for voice narration right now.")
+    if tts_provider and tts_provider not in ("elevenlabs", "fish"):
+        typer.echo("Voice TTS platform must be elevenlabs or fish.")
         tts_provider = None
+    if tts_provider == "fish":
+        if get_key("fish") is None and interactive:
+            entered = typer.prompt(
+                "FISH_AUDIO_API_KEY (leave blank to skip)", hide_input=True, default=""
+            )
+            if entered.strip():
+                store_key("fish", entered.strip())
+        if tts_voice is None and interactive:
+            tts_voice = typer.prompt(
+                "Fish Audio voice / reference id (leave blank to choose later)",
+                default=config.tts_voice or "",
+            )
+        if not voice_consent and interactive:
+            voice_consent = typer.confirm(
+                "I confirm any cloned voice is my own or properly licensed",
+                default=config.voice_consent,
+            )
     if tts_provider == "elevenlabs":
         from bloggy.cli.voice_setup import setup_elevenlabs
         from bloggy.core.secrets import write_dotenv_key

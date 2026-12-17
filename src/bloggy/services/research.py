@@ -1664,53 +1664,66 @@ class ResearchService:
             if verdict_key and verdict_key not in ("accept", "reject", "published"):
                 raise ValueError("verdict must be accept, reject or published")
             has_filter = bool(category or tag or verdict_key)
-            runs = run_repo.list(status=status, limit=500 if has_filter else limit)
-            run_ids = [run.id for run in runs]
-            articles = {
-                run_id: (category, tags, status)
-                for run_id, category, tags, status in article_repo.summaries_for_runs(
-                    run_ids
-                )
-            }
-            briefs = {
-                run_id: (brief_category, brief_tags)
-                for run_id, brief_category, brief_tags in brief_repo.summaries_for_runs(
-                    run_ids
-                )
-            }
             rows: list[dict] = []
             cat_key = (category or "").strip().casefold()
             tag_key = (tag or "").strip().casefold()
-            for run in runs:
-                article = articles.get(run.id)
-                brief = briefs.get(run.id)
-                row_category = (
-                    (article[0] if article and article[0] else "")
-                    or (brief[0] if brief else "")
-                )
-                row_tags = list(article[1]) if article and article[1] else (
-                    list(brief[1]) if brief else []
-                )
-                published = bool(article and article[2] == "published")
-                if cat_key and row_category.strip().casefold() != cat_key:
-                    continue
-                if tag_key and tag_key not in {str(t).strip().casefold() for t in row_tags}:
-                    continue
-                if verdict_key:
-                    if verdict_key == "published" and not published:
-                        continue
-                    if verdict_key in ("accept", "reject") and (run.verdict or "") != verdict_key:
-                        continue
-                rows.append(
-                    {
-                        **run_to_dict(run),
-                        "category": row_category,
-                        "tags": row_tags,
-                        "published": published,
-                    }
-                )
-                if len(rows) >= limit:
+            offset = 0
+            page_size = limit if not has_filter else 500
+            while len(rows) < limit:
+                runs = run_repo.list(status=status, limit=page_size, offset=offset)
+                if not runs:
                     break
+                run_ids = [run.id for run in runs]
+                articles = {
+                    run_id: (category, tags, status)
+                    for run_id, category, tags, status in article_repo.summaries_for_runs(
+                        run_ids
+                    )
+                }
+                briefs = {
+                    run_id: (brief_category, brief_tags)
+                    for run_id, brief_category, brief_tags in brief_repo.summaries_for_runs(
+                        run_ids
+                    )
+                }
+                for run in runs:
+                    article = articles.get(run.id)
+                    brief = briefs.get(run.id)
+                    row_category = (
+                        (article[0] if article and article[0] else "")
+                        or (brief[0] if brief else "")
+                    )
+                    row_tags = list(article[1]) if article and article[1] else (
+                        list(brief[1]) if brief else []
+                    )
+                    published = bool(article and article[2] == "published")
+                    if cat_key and row_category.strip().casefold() != cat_key:
+                        continue
+                    if tag_key and tag_key not in {
+                        str(t).strip().casefold() for t in row_tags
+                    }:
+                        continue
+                    if verdict_key:
+                        if verdict_key == "published" and not published:
+                            continue
+                        if (
+                            verdict_key in ("accept", "reject")
+                            and (run.verdict or "") != verdict_key
+                        ):
+                            continue
+                    rows.append(
+                        {
+                            **run_to_dict(run),
+                            "category": row_category,
+                            "tags": row_tags,
+                            "published": published,
+                        }
+                    )
+                    if len(rows) >= limit:
+                        break
+                if len(runs) < page_size:
+                    break
+                offset += len(runs)
             return rows
 
     def taxonomy(self) -> dict:

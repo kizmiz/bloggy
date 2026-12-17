@@ -244,10 +244,16 @@ def update_profile(
 def recent_events(
     after: int = 0,
     limit: int = 100,
+    latest: bool = False,
     session: Session = Depends(get_session),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
-    events = EventRepository(session, tenant).since(after, limit=min(limit, 500))
+    repo = EventRepository(session, tenant)
+    events = (
+        repo.latest(limit=min(limit, 500))
+        if latest
+        else repo.since(after, limit=min(limit, 500))
+    )
     return {"events": [event_to_dict(e) for e in events]}
 
 

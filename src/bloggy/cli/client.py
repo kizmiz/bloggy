@@ -52,6 +52,8 @@ def base_url() -> str:
         config = load_config()
         host = host or config.host or DEFAULT_HOST
         port = port or config.port or DEFAULT_PORT
+    if host in ("0.0.0.0", "::", ""):
+        host = "127.0.0.1"
     return f"http://{host}:{port}"
 
 

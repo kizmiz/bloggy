@@ -242,3 +242,46 @@ def test_row_signature_treats_naive_and_aware_datetimes_as_equal() -> None:
     assert _row_signature(naive) == _row_signature(aware)
     shifted = datetime(2026, 1, 1, 15, 30, 0, tzinfo=UTC)
     assert _row_signature(naive) != _row_signature(shifted)
+
+
+def test_resume_repairs_tampered_rows_and_assets(
+    db: str, home: Path, tmp_path, monkeypatch
+) -> None:
+    from bloggy.core import migration
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import RunRepository
+
+    with session_scope() as session:
+        RunRepository(session).create("original topic")
+    assets_path().mkdir(parents=True, exist_ok=True)
+    (assets_path() / "note.bin").write_bytes(b"good-bytes")
+    target_url = f"sqlite+pysqlite:///{tmp_path / 'target.db'}"
+    monkeypatch.setattr(migration, "normalize_postgres_url", lambda url: target_url)
+    monkeypatch.setattr(
+        migration,
+        "_require_engine",
+        lambda url, *, target=False: create_engine(url, future=True),
+    )
+    fake = FakeS3()
+    first = migration.run_migration(
+        "postgresql://host/db", "s3://bucket", s3_client=fake, stop_running_daemon=False
+    )
+    assert first["verification"]["ok"] is True
+    # Tamper target row and remote asset.
+    target = create_engine(target_url, future=True)
+    runs_table = next(table for table in migration._tables() if table.name == "runs")
+    with target.begin() as conn:
+        conn.execute(runs_table.update().values(topic="tampered"))
+    fake.objects[("bucket", "note.bin")] = b"bad"
+    resumed = migration.run_migration(
+        "postgresql://host/db",
+        "s3://bucket",
+        resume=True,
+        s3_client=fake,
+        stop_running_daemon=False,
+    )
+    assert resumed["verification"]["ok"] is True
+    assert fake.objects[("bucket", "note.bin")] == b"good-bytes"
+    with target.connect() as conn:
+        topic = conn.execute(select(runs_table.c.topic)).scalar_one()
+    assert topic == "original topic"

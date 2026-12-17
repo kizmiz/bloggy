@@ -251,13 +251,33 @@ def _copy_tables(
                     break
                 ids = [row[pk.name] for row in rows]
                 with target.begin() as conn:
-                    existing = set(
-                        conn.execute(select(pk).where(pk.in_(ids))).scalars().all()
-                    )
-                    missing = [row for row in rows if row[pk.name] not in existing]
+                    existing = {
+                        row._mapping[pk.name]: dict(row._mapping)
+                        for row in conn.execute(select(table).where(pk.in_(ids)))
+                    }
+                    missing = []
+                    changed = []
+                    for row in rows:
+                        current = existing.get(row[pk.name])
+                        if current is None:
+                            missing.append(row)
+                        elif any(
+                            _row_signature(current.get(column.name))
+                            != _row_signature(row[column.name])
+                            for column in table.columns
+                        ):
+                            changed.append(row)
                     if missing:
                         conn.execute(table.insert(), missing)
-                count += len(missing)
+                    for row in changed:
+                        conn.execute(
+                            table.update()
+                            .where(pk == row[pk.name])
+                            .values(
+                                {k: v for k, v in row.items() if k != pk.name}
+                            )
+                        )
+                count += len(missing) + len(changed)
                 last_pk = ids[-1]
                 state_tables[table.name] = last_pk
                 _write_state(state)
@@ -306,13 +326,21 @@ def _copy_assets(
     uploaded = 0
     skipped = 0
     for key, path in _asset_files():
-        if key in assets_state:
-            skipped += 1
-            continue
-        data = path.read_bytes()
         object_key = f"{prefix}/{key}" if prefix else key
+        data = path.read_bytes()
+        local_hash = _sha256(data)
+        if key in assets_state:
+            try:
+                body = s3.get_object(Bucket=bucket, Key=object_key)["Body"]
+                remote = body.read() if hasattr(body, "read") else body
+                if _sha256(remote) == local_hash:
+                    assets_state[key] = {"sha256": local_hash, "size": len(data)}
+                    skipped += 1
+                    continue
+            except Exception:  # noqa: BLE001 - missing/corrupt remote is re-uploaded
+                pass
         s3.put_object(Bucket=bucket, Key=object_key, Body=data)
-        assets_state[key] = {"sha256": _sha256(data), "size": len(data)}
+        assets_state[key] = {"sha256": local_hash, "size": len(data)}
         uploaded += 1
         _write_state(state)
     return {"uploaded": uploaded, "skipped": skipped}
@@ -494,6 +522,8 @@ def run_migration(
                 "run without --resume to start over."
             )
         state = existing
+        # Re-scan tables on resume so existing rows are verified and repaired.
+        state["tables"] = {}
     else:
         state = {
             "provider": "aws",
@@ -505,11 +535,6 @@ def run_migration(
         }
     state["region"] = region
 
-    if stop_running_daemon and not stop_daemon():
-        raise MigrationError(
-            "Could not stop the running daemon; close the web UI and retry the migration."
-        )
-
     try:
         upgrade(normalized)
     except Exception as exc:  # noqa: BLE001
@@ -519,6 +544,10 @@ def run_migration(
         raise MigrationError(
             "The target database is not empty. Use an empty Postgres database, or pass "
             "--resume to continue an interrupted migration."
+        )
+    if stop_running_daemon and not stop_daemon():
+        raise MigrationError(
+            "Could not stop the running daemon; close the web UI and retry the migration."
         )
     source = create_engine(_source_url(), future=True)
     target = _require_engine(normalized, target=True)

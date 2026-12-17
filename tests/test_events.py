@@ -101,3 +101,11 @@ async def test_event_hub_subscribe_does_not_advance_shared_cursor() -> None:
     assert (await queue.get())["id"] == 5
     assert hub._last_ids["local"] == 0
     hub.unsubscribe("local", queue)
+
+
+def test_recent_events_latest_returns_newest(app_client: TestClient, auth: dict[str, str]) -> None:
+    for index in range(3):
+        app_client.post("/api/v1/ping", headers=auth, json={"message": f"m{index}"})
+    latest = app_client.get("/api/v1/events/recent?latest=1&limit=2", headers=auth).json()
+    messages = [event["payload"]["message"] for event in latest["events"]]
+    assert messages == ["m1", "m2"]

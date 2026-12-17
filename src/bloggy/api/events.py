@@ -36,9 +36,19 @@ class EventHub:
         if tenant not in self._tasks:
             self._last_ids.setdefault(tenant, after)
             self._tasks[tenant] = asyncio.create_task(self._poll(tenant))
-        events = await run_in_threadpool(self._fetch, after, tenant)
-        for event in events:
-            self._offer(queue, event)
+        cursor = after
+        for _ in range(1000):
+            events = await run_in_threadpool(self._fetch, cursor, tenant)
+            if not events:
+                break
+            for event in events:
+                self._offer(queue, event)
+            newest = int(events[-1]["id"])
+            if newest <= cursor:
+                break
+            cursor = newest
+            if len(events) < 200:
+                break
         return queue
 
     def unsubscribe(self, tenant: str, queue: asyncio.Queue) -> None:
