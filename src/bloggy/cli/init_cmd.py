@@ -50,6 +50,20 @@ def _existing_profile() -> dict[str, Any] | None:
 
 def validate_provider_key(provider: str, key: str) -> bool | None:
     """True valid, False rejected, None could not tell (network)."""
+    if provider == "openrouter":
+        try:
+            response = httpx.get(
+                "https://openrouter.ai/api/v1/key",
+                headers={"Authorization": f"Bearer {key}"},
+                timeout=10.0,
+            )
+        except httpx.HTTPError:
+            return None
+        if response.status_code == 200:
+            return True
+        if response.status_code in (401, 403):
+            return False
+        return None
     if provider != "anthropic":
         return None
     try:
@@ -93,6 +107,8 @@ def run_init(
     provider: str | None = None,
     model: str | None = None,
     api_key: str | None = None,
+    decision_model: str | None = None,
+    openrouter_api_key: str | None = None,
     logfire_token: str | None = None,
     tts_provider: str | None = None,
     tts_voice: str | None = None,
@@ -249,6 +265,58 @@ def run_init(
         elif stored_key is None and interactive:
             _prompt_new_key(f"{provider} API key (leave blank to skip)")
 
+    # OpenRouter key is optional: it powers decision-model weighting of editorial decisions.
+    openrouter_to_store = (
+        openrouter_api_key.strip()
+        if openrouter_api_key and openrouter_api_key.strip()
+        else None
+    )
+    if openrouter_to_store:
+        if (
+            not skip_validation
+            and validate_provider_key("openrouter", openrouter_to_store) is False
+        ):
+            typer.echo("OpenRouter rejected that API key. Fix it and run `bloggy init` again.")
+            raise typer.Exit(code=2)
+        where = store_key("openrouter", openrouter_to_store)
+        if where == "file":
+            typer.echo(
+                "Warning: keychain unavailable; stored OPENROUTER_API_KEY in "
+                "~/.bloggy/secrets.json (0600)."
+            )
+    elif get_stored_key("openrouter") is None:
+        found_openrouter = get_dotenv_key("openrouter")
+        if found_openrouter:
+            typer.echo(f"Using OPENROUTER_API_KEY from {found_openrouter[1]}")
+        elif interactive:
+            entered = typer.prompt(
+                "OpenRouter API key for decision-model weighting (optional, leave blank to skip)",
+                hide_input=True,
+                default="",
+            ).strip()
+            if entered:
+                status = (
+                    True
+                    if skip_validation
+                    else validate_provider_key("openrouter", entered)
+                )
+                if status is False:
+                    typer.echo(
+                        "OpenRouter rejected that API key; skipping decision-model weighting."
+                    )
+                else:
+                    if status is None:
+                        typer.echo(
+                            "Could not validate the OpenRouter key (network unavailable). "
+                            "Continuing."
+                        )
+                    where = store_key("openrouter", entered)
+                    if where == "file":
+                        typer.echo(
+                            "Warning: keychain unavailable; stored OPENROUTER_API_KEY in "
+                            "~/.bloggy/secrets.json (0600)."
+                        )
+
     # Logfire tracing is optional: explicit flag, existing storage, .env, then prompt.
     logfire_to_store = logfire_token.strip() if logfire_token and logfire_token.strip() else None
     if logfire_to_store is None and get_stored_key("logfire") is None:
@@ -388,6 +456,8 @@ def run_init(
     config.provider = provider
     config.model = model
     config.search_provider = search_provider
+    if decision_model is not None:
+        config.decision_model = decision_model.strip()
     config.tts_provider = tts_provider or config.tts_provider
     if tts_voice is not None:
         config.tts_voice = tts_voice or None
@@ -449,6 +519,13 @@ def run_init(
     typer.echo("Bloggy is set up.")
     typer.echo(f"  provider   {config.provider} / {config.model}")
     typer.echo(f"  search     {config.search_provider}")
+    if not config.decision_model:
+        learning = "heuristic weights (decision model disabled)"
+    elif get_key("openrouter"):
+        learning = f"{config.decision_model} via OpenRouter"
+    else:
+        learning = "heuristic weights (set OPENROUTER_API_KEY for decision model)"
+    typer.echo(f"  learning   {learning}")
     typer.echo(
         "  tracing    logfire" if get_key("logfire") else "  tracing    off (no Logfire token)"
     )

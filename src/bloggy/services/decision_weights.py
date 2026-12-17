@@ -1,0 +1,412 @@
+"""Weight editorial decisions with a decision model, falling back to a fixed rubric."""
+
+from __future__ import annotations
+
+import asyncio
+import inspect
+import json
+import logging
+import math
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Any
+
+from bloggy.core.config import Config, load_config
+from bloggy.core.secrets import get_key
+
+log = logging.getLogger("bloggy.decisions")
+
+WEIGHT_MIN = 0.1
+WEIGHT_MAX = 4.0
+DECISION_TIMEOUT_S = 8.0
+ALLOWED_SCOPES = {"global", "category", "tag", "run_only"}
+
+# Expected significance 0..4 maps onto a steep base scale, so a final article rejection
+# counts for roughly an order of magnitude more than a source toggle.
+SIGNIFICANCE_BASE = (0.25, 0.5, 1.0, 2.0, 4.0)
+
+SIGNIFICANCE_CRITERIA = [
+    "0 — Noise: a mechanical or effectively empty action with no editorial reasoning "
+    "(for example an unannotated toggle later undone, or a blank note).",
+    "1 — Minor: accepting or rejecting one individual source, or a small isolated note on a "
+    "block/scene/visual/audio that lacks broader reasoning.",
+    "2 — Moderate: accepting a research brief, approving an article, a concrete "
+    "section/scene/visual/audio note that says what to change, or an approval with some rationale.",
+    "3 — Important: rejecting a research brief, rejecting an article, publishing an article, "
+    "or a substantive note with clear editorial reasoning.",
+    "4 — Critical: final article rejection (or a strongly reasoned research rejection) with "
+    "explicit reasons and/or an editor note that should steer future runs.",
+]
+
+
+@dataclass(frozen=True)
+class DecisionWeight:
+    weight: float
+    source: str
+    model: str | None = None
+    significance: float | None = None
+    confidence: float | None = None
+    persistence: float | None = None
+    scope: str = "global"
+    scope_confidence: float | None = None
+    rationale: str = ""
+    error: str | None = None
+    attempted_model: str | None = None
+
+    def to_meta(self) -> dict[str, Any]:
+        meta: dict[str, Any] = {
+            "weight": round(float(self.weight), 3),
+            "source": self.source,
+            "scope": self.scope,
+            "rationale": self.rationale,
+        }
+        if self.significance is not None:
+            meta["significance"] = round(float(self.significance), 2)
+        if self.confidence is not None:
+            meta["confidence"] = round(float(self.confidence), 3)
+        if self.persistence is not None:
+            meta["persistence"] = round(float(self.persistence), 3)
+        if self.scope_confidence is not None:
+            meta["scope_confidence"] = round(float(self.scope_confidence), 3)
+        if self.error:
+            meta["error"] = self.error
+        if self.attempted_model:
+            meta["attempted_model"] = self.attempted_model
+        return meta
+
+
+def _clamp(value: float, low: float, high: float) -> float:
+    return min(max(value, low), high)
+
+
+def weight_from_signals(significance: float, confidence: float, persistence: float) -> float:
+    """Turn decision-model answers into a bounded, human-readable learning weight."""
+    score = _clamp(float(significance), 0.0, 4.0)
+    low = int(math.floor(score))
+    high = min(low + 1, 4)
+    fraction = score - low
+    base = SIGNIFICANCE_BASE[low] + (SIGNIFICANCE_BASE[high] - SIGNIFICANCE_BASE[low]) * fraction
+    confidence = _clamp(float(confidence), 0.0, 1.0)
+    persistence = _clamp(float(persistence), 0.0, 1.0)
+    weight = base * (0.5 + 0.5 * confidence) * (0.4 + 0.6 * persistence)
+    return round(_clamp(weight, WEIGHT_MIN, WEIGHT_MAX), 3)
+
+
+def _heuristic_profile(
+    target_type: str,
+    verdict: str,
+    reasons: list[str] | None,
+    comment: str,
+) -> tuple[float, float, str]:
+    target = (target_type or "").strip().lower()
+    decision = (verdict or "").strip().lower()
+    has_detail = bool(reasons) or bool((comment or "").strip())
+
+    if target == "article":
+        if decision == "reject":
+            return (4.0 if has_detail else 3.0), 0.85, "final article rejection"
+        if decision == "published":
+            return 3.0, 0.8, "article published"
+        if decision == "accept":
+            return 2.0, 0.75, "article acceptance"
+        return (2.0 if has_detail else 0.0), 0.65, "article note"
+    if target == "research":
+        if decision == "reject":
+            return (3.0 if has_detail else 2.0), 0.8, "research rejection"
+        if decision == "accept":
+            return 2.0, 0.75, "research acceptance"
+        return (2.0 if has_detail else 0.0), 0.65, "research note"
+    if target == "source":
+        persistence = 0.55 if (comment or "").strip() else 0.45
+        return 1.0, persistence, "individual source decision"
+    if target == "section":
+        return (2.0 if has_detail else 0.0), 0.7, "section note"
+    if target in ("scene", "visual", "audio"):
+        return (2.0 if has_detail else 0.0), 0.65, f"{target} note"
+    return (2.0 if has_detail else 0.0), 0.6, "editorial note"
+
+
+def heuristic_weight(
+    *,
+    target_type: str,
+    verdict: str,
+    reasons: list[str] | None = None,
+    comment: str = "",
+    note: str | None = None,
+    error: str | None = None,
+    attempted_model: str | None = None,
+) -> DecisionWeight:
+    significance, persistence, label = _heuristic_profile(
+        target_type, verdict, reasons, comment
+    )
+    weight = weight_from_signals(significance, 1.0, persistence)
+    rationale = (
+        f"Heuristic: {target_type} {verdict} — {label} "
+        f"(significance {significance:.0f}/4, persistence {persistence:.2f})."
+    )
+    if note:
+        rationale = f"{rationale} {note}"
+    if error:
+        rationale = f"{rationale} Decision model failed; used fallback."
+    return DecisionWeight(
+        weight=weight,
+        source="heuristic",
+        model=None,
+        significance=significance,
+        confidence=1.0,
+        persistence=persistence,
+        scope="global",
+        rationale=rationale,
+        error=error,
+        attempted_model=attempted_model,
+    )
+
+
+def coerce_decision_weight(
+    value: Any, usage: dict[str, Any] | None = None
+) -> tuple[DecisionWeight, dict[str, Any]]:
+    """Accept either a DecisionWeight or a dict from an injected weigher."""
+    if isinstance(value, DecisionWeight):
+        return value, dict(usage or {})
+    data = dict(value or {})
+    try:
+        weight_value = float(data.get("weight", 1.0))
+    except (TypeError, ValueError):
+        weight_value = 1.0
+    weight_value = _clamp(weight_value, WEIGHT_MIN, WEIGHT_MAX)
+    result = DecisionWeight(
+        weight=weight_value,
+        source=str(data.get("source") or data.get("weight_source") or "heuristic"),
+        model=data.get("model") or data.get("weight_model"),
+        significance=data.get("significance"),
+        confidence=data.get("confidence"),
+        persistence=data.get("persistence"),
+        scope=str(data.get("scope") or "global"),
+        scope_confidence=data.get("scope_confidence"),
+        rationale=str(data.get("rationale") or data.get("weight_basis") or ""),
+        error=data.get("error"),
+        attempted_model=data.get("attempted_model"),
+    )
+    return result, dict(usage or {})
+
+
+def _build_request(
+    *,
+    target_type: str,
+    verdict: str,
+    reasons: list[str] | None,
+    comment: str,
+    context: dict[str, Any] | None,
+) -> Any:
+    from pydantic_ai.models.decision import (
+        ChoiceQuestion,
+        DecisionRequest,
+        NoulCriteria,
+        NoulQuestion,
+        ScoreQuestion,
+    )
+
+    state = {
+        "decision": {
+            "target_type": target_type,
+            "verdict": verdict,
+            "reasons": list(reasons or []),
+            "comment": comment or "",
+        },
+        "context": context or {},
+    }
+    questions = {
+        "significance": ScoreQuestion(
+            instructions=(
+                "Score how important this editor decision is as a learning signal for how the "
+                "researcher, drafter and SEO agents should work on future runs. Base the score "
+                "on finality, blast radius and how clearly the reasons/comment express a "
+                "reusable editorial preference. Final article rejection belongs near the top; "
+                "accepting or rejecting a single source or an isolated small note belongs near "
+                "the bottom. Ignore whether you personally agree with the editor."
+            ),
+            criteria=list(SIGNIFICANCE_CRITERIA),
+        ),
+        "persistence": NoulQuestion(
+            instructions=(
+                "Will a lesson from this decision still be right for future unrelated runs, "
+                "rather than only for this specific article or source?"
+            ),
+            criteria=NoulCriteria(
+                true="Durable editorial preference likely to apply to future decisions.",
+                false="One-off or run-specific reaction that should not generalise.",
+            ),
+        ),
+        "scope": ChoiceQuestion(
+            instructions=(
+                "What is the broadest prompt scope where a lesson from this decision "
+                "should apply?"
+            ),
+            criteria={
+                "global": "Across all topics and categories.",
+                "category": "Mainly within this article's category.",
+                "tag": "Mainly for this topic or tag.",
+                "run_only": "Only this run; do not turn it into a learned instruction.",
+            },
+        ),
+    }
+    return DecisionRequest(
+        state=json.dumps(state, ensure_ascii=False, indent=2),
+        questions=questions,
+    )
+
+
+def _decide_with_openrouter(
+    model_name: str,
+    api_key: str,
+    request: Any,
+    *,
+    timeout: float = DECISION_TIMEOUT_S,
+) -> Any:
+    from pydantic_ai.models.openrouter_decisions import OpenRouterDecisionsModel
+    from pydantic_ai.providers.openrouter import OpenRouterProvider
+
+    model = OpenRouterDecisionsModel(
+        model_name,
+        provider=OpenRouterProvider(api_key=api_key, app_title="Bloggy"),
+    )
+
+    async def call() -> Any:
+        try:
+            return await model.decide(
+                request, {"timeout": timeout, "max_retries": 0}
+            )
+        finally:
+            close = getattr(model.client, "close", None)
+            if close is not None:
+                result = close()
+                if inspect.isawaitable(result):
+                    await result
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(call())
+    # Sync service methods can occasionally run inside an existing event loop.
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(asyncio.run, call()).result()
+
+
+def _usage_dict(usage: Any) -> dict[str, Any]:
+    if usage is None:
+        return {}
+    input_tokens = int(getattr(usage, "input_tokens", 0) or 0)
+    output_tokens = int(getattr(usage, "output_tokens", 0) or 0)
+    out: dict[str, Any] = {
+        "input_tokens": input_tokens,
+        "output_tokens": output_tokens,
+        "total_tokens": int(getattr(usage, "total_tokens", input_tokens + output_tokens) or 0),
+        "requests": int(getattr(usage, "requests", 1) or 1),
+    }
+    cost = getattr(usage, "cost", None)
+    if cost is not None:
+        out["cost_usd"] = float(cost)
+    return out
+
+
+def _parse_response(response: Any, model_name: str) -> tuple[DecisionWeight, dict[str, Any]]:
+    from pydantic_ai.models.decision import ChoiceAnswer, NoulAnswer, ScoreAnswer
+
+    answers = getattr(response, "answers", {}) or {}
+    significance_answer = answers.get("significance")
+    persistence_answer = answers.get("persistence")
+    scope_answer = answers.get("scope")
+    if not isinstance(significance_answer, ScoreAnswer):
+        raise ValueError("decision model did not return a significance score")
+    if not isinstance(persistence_answer, NoulAnswer):
+        raise ValueError("decision model did not return a persistence answer")
+    if not isinstance(scope_answer, ChoiceAnswer):
+        raise ValueError("decision model did not return a scope choice")
+
+    significance = _clamp(float(significance_answer.score), 0.0, 4.0)
+    confidence = _clamp(float(significance_answer.confidence), 0.0, 1.0)
+    persistence = _clamp(float(persistence_answer.noul), 0.0, 1.0)
+    scope = scope_answer.choice if scope_answer.choice in ALLOWED_SCOPES else "global"
+    scope_confidence = _clamp(float(scope_answer.confidence), 0.0, 1.0)
+    weight = weight_from_signals(significance, confidence, persistence)
+    rationale = (
+        f"Decision model rated significance {significance:.1f}/4 "
+        f"(confidence {confidence:.2f}), persistence {persistence:.2f}, scope {scope}."
+    )
+    result = DecisionWeight(
+        weight=weight,
+        source="openrouter",
+        model=model_name,
+        significance=round(significance, 2),
+        confidence=round(confidence, 3),
+        persistence=round(persistence, 3),
+        scope=scope,
+        scope_confidence=round(scope_confidence, 3),
+        rationale=rationale,
+    )
+    return result, _usage_dict(getattr(response, "usage", None))
+
+
+def weigh_decision(
+    *,
+    target_type: str,
+    verdict: str,
+    reasons: list[str] | None = None,
+    comment: str = "",
+    context: dict[str, Any] | None = None,
+    config: Config | None = None,
+    api_key: str | None = None,
+    decision_model: str | None = None,
+) -> tuple[DecisionWeight, dict[str, Any]]:
+    """Score one editorial decision and return its weight metadata plus model usage."""
+    config = config or load_config()
+    model_name = (
+        decision_model if decision_model is not None else (config.decision_model or "")
+    ).strip()
+    if not model_name:
+        return (
+            heuristic_weight(
+                target_type=target_type,
+                verdict=verdict,
+                reasons=reasons,
+                comment=comment,
+                note="Decision model disabled; using heuristic weights.",
+            ),
+            {},
+        )
+    key = api_key if api_key is not None else get_key("openrouter")
+    if not key:
+        return (
+            heuristic_weight(
+                target_type=target_type,
+                verdict=verdict,
+                reasons=reasons,
+                comment=comment,
+                note="No OpenRouter key; using heuristic weights.",
+            ),
+            {},
+        )
+    request = _build_request(
+        target_type=target_type,
+        verdict=verdict,
+        reasons=reasons,
+        comment=comment,
+        context=context,
+    )
+    try:
+        response = _decide_with_openrouter(model_name, key, request)
+        return _parse_response(response, model_name)
+    except Exception as exc:  # noqa: BLE001 - weighting must never block a decision
+        message = (str(exc) or exc.__class__.__name__).strip()[:300]
+        log.warning("Decision model %s failed; using heuristic weight: %s", model_name, message)
+        return (
+            heuristic_weight(
+                target_type=target_type,
+                verdict=verdict,
+                reasons=reasons,
+                comment=comment,
+                error=message,
+                attempted_model=model_name,
+            ),
+            {},
+        )

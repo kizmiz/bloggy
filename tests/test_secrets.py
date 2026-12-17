@@ -41,3 +41,16 @@ def test_write_dotenv_key_updates_file(home: Path, tmp_path: Path) -> None:
     assert "ANTHROPIC_API_KEY=keep-me" in text
     assert "ELEVENLABS_API_KEY=xi-test" in text
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_openrouter_dotenv_key_is_found(home: Path, monkeypatch, tmp_path: Path) -> None:
+    workdir = tmp_path / "work-openrouter"
+    workdir.mkdir()
+    (workdir / ".env").write_text("OPENROUTER_API_KEY=sk-or-from-dotenv\n")
+    monkeypatch.chdir(workdir)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    found = get_dotenv_key("openrouter")
+    assert found is not None
+    assert found[0] == "sk-or-from-dotenv"
+    assert found[1] == workdir / ".env"

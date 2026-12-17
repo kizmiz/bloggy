@@ -78,6 +78,14 @@ def init(
     provider: str | None = typer.Option(None, help="Model provider."),
     model: str | None = typer.Option(None, help="Model name."),
     api_key: str | None = typer.Option(None, help="Provider API key (stored in keychain)."),
+    decision_model: str | None = typer.Option(
+        None, "--decision-model", help="OpenRouter decision model id (default liquid/d1.3)."
+    ),
+    openrouter_api_key: str | None = typer.Option(
+        None,
+        "--openrouter-api-key",
+        help="OpenRouter API key for decision-model weighting (optional).",
+    ),
     logfire_token: str | None = typer.Option(
         None, "--logfire-token", help="Logfire token for optional trace tracking."
     ),
@@ -135,6 +143,8 @@ def init(
         provider=provider,
         model=model,
         api_key=api_key,
+        decision_model=decision_model,
+        openrouter_api_key=openrouter_api_key,
         logfire_token=logfire_token,
         tts_provider=tts_provider,
         tts_voice=tts_voice,
@@ -758,6 +768,26 @@ def _print_run(data: dict[str, Any]) -> None:
             typer.echo(f"  SEO score {reviews[0]['score']}/10")
         typer.echo("")
         typer.echo(display_markdown(article["markdown"]))
+    feedback = data.get("feedback") or []
+    if feedback:
+        typer.echo("")
+        typer.echo("Feedback:")
+        for item in feedback:
+            target = item.get("target_type") or ""
+            if item.get("target_id"):
+                target = f"{target}:{item['target_id']}"
+            weight = float(item.get("weight", 1.0))
+            origin = item.get("weight_source") or "default"
+            if item.get("weight_model"):
+                origin = f"{origin}: {item['weight_model']}"
+            reason_text = "; ".join(item.get("reasons") or [])
+            comment = item.get("comment") or ""
+            note = " — ".join(part for part in (reason_text, comment) if part)
+            typer.echo(
+                f"  [{item.get('id')}] {target} {item.get('verdict')} "
+                f"(weight {weight:.2f}, {origin})"
+                + (f": {note}" if note else "")
+            )
     if data.get("usage"):
         typer.echo("")
         typer.echo(f"Usage: {data['usage']}")
@@ -1032,7 +1062,13 @@ def feedback(
     if _json(ctx):
         typer.echo(json.dumps(data, indent=2))
     else:
-        typer.echo(f"Feedback recorded on {target}.")
+        weight = data.get("weight", 1.0)
+        source = data.get("weight_source") or "default"
+        model = data.get("weight_model")
+        basis = f"{source}: {model}" if model else source
+        typer.echo(
+            f"Feedback recorded on {target} (weight {float(weight):.2f}, {basis})."
+        )
 
 
 @app.command()

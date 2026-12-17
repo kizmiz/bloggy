@@ -23,7 +23,12 @@ from bloggy.services.research import InvalidState, ResearchService
 
 
 def _config() -> Config:
-    return Config(provider="anthropic", model="test-model", defaults=Defaults(auto_refine=False))
+    return Config(
+        provider="anthropic",
+        model="test-model",
+        decision_model="",
+        defaults=Defaults(auto_refine=False),
+    )
 
 
 def _service(**overrides) -> ResearchService:

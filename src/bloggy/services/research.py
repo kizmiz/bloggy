@@ -36,7 +36,7 @@ from bloggy.core.assets import LocalAssetStore, get_asset_store
 from bloggy.core.config import Config, bloggy_home, load_config
 from bloggy.core.db import session_scope
 from bloggy.core.jsonutil import jsonable
-from bloggy.core.models import DEFAULT_TENANT
+from bloggy.core.models import DEFAULT_TENANT, Feedback
 from bloggy.core.prompts import researcher_system_prompt
 from bloggy.core.repositories import (
     ArticleRepository,
@@ -57,6 +57,7 @@ from bloggy.core.repositories import (
     article_to_dict,
     audio_to_dict,
     brief_to_dict,
+    feedback_to_dict,
     metric_to_dict,
     profile_to_dict,
     proposal_to_dict,
@@ -71,6 +72,12 @@ from bloggy.providers.search import SearchError, get_search_provider
 from bloggy.providers.search.base import url_key
 from bloggy.providers.tts import TTSError
 from bloggy.providers.wordpress import WordPressError
+from bloggy.services.decision_weights import (
+    DecisionWeight,
+    coerce_decision_weight,
+    heuristic_weight,
+    weigh_decision,
+)
 from bloggy.services.export import embed_storyboard, render_article_document
 from bloggy.services.prompts import PromptStore
 from bloggy.video.storyboard import normalize_storyboard
@@ -251,6 +258,7 @@ class ResearchService:
         drafter: Callable[..., tuple[ArticleDraft, dict]] | None = None,
         seo: Callable[..., tuple[SeoReview, dict]] | None = None,
         refiner: Callable[..., tuple[RefinementProposal, dict]] | None = None,
+        weigher: Callable[..., tuple[DecisionWeight, dict[str, Any]]] | None = None,
         assets: LocalAssetStore | None = None,
         prompts: PromptStore | None = None,
     ) -> None:
@@ -262,6 +270,7 @@ class ResearchService:
         self.drafter = drafter or run_drafter
         self.seo = seo or run_seo
         self.refiner = refiner or run_refiner
+        self.weigher = weigher or weigh_decision
         self.assets = assets or get_asset_store(self.config)
         self.prompts = prompts or PromptStore(tenant_id)
         self.prompts.ensure_initial()
@@ -306,6 +315,7 @@ class ResearchService:
                     "provider": self.config.provider,
                     "model": self.config.model,
                     "search_provider": self.config.search_provider,
+                    "decision_model": self.config.decision_model,
                     "direct_draft": bool(direct_draft),
                 },
             )
@@ -400,6 +410,128 @@ class ResearchService:
                 self._parallel_limit = limit
                 self._research_sem = threading.BoundedSemaphore(limit)
                 self._draft_sem = threading.BoundedSemaphore(limit)
+
+    def _feedback_context(
+        self,
+        session,
+        run,
+        *,
+        target_type: str,
+        target_id: str | None,
+    ) -> dict[str, Any]:
+        context: dict[str, Any] = {
+            "run_id": run.id,
+            "topic": run.topic,
+            "run_status": run.status,
+        }
+        article = ArticleRepository(session, self.tenant_id).get_for_run(run.id)
+        brief = (
+            None
+            if article is not None
+            else BriefRepository(session, self.tenant_id).get_for_run(run.id)
+        )
+        category = (article.category if article else "") or (brief.category if brief else "")
+        tags = list(
+            (article.tags if article else None) or (brief.tags if brief else None) or []
+        )
+        if category:
+            context["category"] = category
+        if tags:
+            context["tags"] = tags
+        if article is not None and article.title:
+            context["article_title"] = article.title
+        elif brief is not None and brief.angle:
+            context["brief_angle"] = brief.angle
+        if target_type == "source" and target_id:
+            try:
+                source = SourceRepository(session, self.tenant_id).get(int(target_id))
+            except (TypeError, ValueError):
+                source = None
+            if source is not None:
+                from urllib.parse import urlparse
+
+                context["source"] = {
+                    "url": source.url,
+                    "domain": urlparse(source.url).netloc,
+                    "title": source.title,
+                    "note": source.note or "",
+                }
+        return context
+
+    def _weigh(
+        self,
+        *,
+        target_type: str,
+        verdict: str,
+        reasons: list[str] | None,
+        comment: str,
+        context: dict[str, Any],
+    ) -> tuple[DecisionWeight, dict[str, Any]]:
+        try:
+            weight, usage = self.weigher(
+                target_type=target_type,
+                verdict=verdict,
+                reasons=list(reasons or []),
+                comment=comment or "",
+                context=context,
+                config=self.config,
+            )
+        except Exception as exc:  # noqa: BLE001 - weighting must not break a decision
+            log.exception("Decision weigher failed; using heuristic weight")
+            weight = heuristic_weight(
+                target_type=target_type,
+                verdict=verdict,
+                reasons=reasons,
+                comment=comment,
+                error=_error_text(exc)[:300],
+                attempted_model=self.config.decision_model or None,
+            )
+            usage = {}
+        return coerce_decision_weight(weight, usage)
+
+    def _create_feedback(
+        self,
+        session,
+        run,
+        *,
+        target_type: str,
+        target_id: str | None,
+        verdict: str,
+        reasons: list[str] | None = None,
+        comment: str = "",
+    ) -> tuple[Feedback, dict[str, Any]]:
+        context = self._feedback_context(
+            session, run, target_type=target_type, target_id=target_id
+        )
+        weight, usage = self._weigh(
+            target_type=target_type,
+            verdict=verdict,
+            reasons=reasons,
+            comment=comment,
+            context=context,
+        )
+        row = FeedbackRepository(session, self.tenant_id).create(
+            run.id,
+            target_type=target_type,
+            target_id=target_id,
+            verdict=verdict,
+            reasons=reasons,
+            comment=comment,
+            weight=weight.weight,
+            weight_source=weight.source,
+            weight_model=weight.model,
+            weight_meta=weight.to_meta(),
+        )
+        return row, usage
+
+    def _record_weigher_usage(self, run_id: int, usage: dict[str, Any] | None) -> None:
+        if not usage:
+            return
+        if any(
+            isinstance(value, (int, float)) and value
+            for value in usage.values()
+        ):
+            self._record_agent(run_id, "weigher", usage)
 
     def _wait_for_refines(self, timeout: float = 120.0) -> None:
         deadline = time.time() + timeout
@@ -1384,9 +1516,9 @@ class ResearchService:
         try:
             with _refine_lock:
                 with session_scope() as session:
-                    feedback_rows = FeedbackRepository(session, self.tenant_id).recent_balanced(
-                        20, max_sources=8
-                    )
+                    feedback_rows = FeedbackRepository(
+                        session, self.tenant_id
+                    ).recent_for_learning(20, max_sources=8)
                     source_repo = SourceRepository(session, self.tenant_id)
                     evidence: dict[int, dict[str, Any]] = {}
                     for row in feedback_rows:
@@ -1412,8 +1544,10 @@ class ResearchService:
                             "category": category,
                             "tags": tags,
                         }
-                    feedback = [
-                        {
+                    feedback = []
+                    for row in feedback_rows:
+                        meta = dict(row.weight_meta or {})
+                        entry: dict[str, Any] = {
                             "id": row.id,
                             "run_id": row.run_id,
                             "target_type": row.target_type,
@@ -1421,11 +1555,16 @@ class ResearchService:
                             "verdict": row.verdict,
                             "reasons": row.reasons,
                             "comment": row.comment,
+                            "weight": round(float(row.weight or 1.0), 3),
+                            "weight_source": row.weight_source or "default",
+                            "weight_basis": meta.get("rationale") or "",
+                            "scope_hint": meta.get("scope") or "global",
                             **evidence.get(row.run_id, {}),
                             **_source_evidence(source_repo, row),
                         }
-                        for row in feedback_rows
-                    ]
+                        if meta.get("significance") is not None:
+                            entry["significance"] = meta["significance"]
+                        feedback.append(entry)
                     known_scopes = self._known_scopes(session)
                     profile = ProfileRepository(session, self.tenant_id).get()
                     profile_dict = profile_to_dict(profile) if profile else None
@@ -1495,8 +1634,9 @@ class ResearchService:
                 verdict_reason="; ".join(reasons or []),
                 verdict_comment=comment or "",
             )
-            FeedbackRepository(session, self.tenant_id).create(
-                run_id,
+            row, weight_usage = self._create_feedback(
+                session,
+                run,
                 target_type="research",
                 target_id=None,
                 verdict=verdict,
@@ -1507,9 +1647,17 @@ class ResearchService:
                 f"research.{verdict}ed",
                 entity="run",
                 entity_id=str(run_id),
-                payload={"reasons": reasons or [], "comment": comment or ""},
+                payload={
+                    "reasons": reasons or [],
+                    "comment": comment or "",
+                    "weight": round(float(row.weight or 1.0), 3),
+                    "weight_source": row.weight_source or "default",
+                },
             )
             detail = self.detail(session, run)
+        self._record_weigher_usage(run_id, weight_usage)
+        if weight_usage:
+            detail = self.get_run(run_id)
 
         if verdict == "accept":
             self.refine_async(run_id, f"research {verdict}")
@@ -1542,8 +1690,9 @@ class ResearchService:
                 verdict_reason="; ".join(reasons or []),
                 verdict_comment=comment or "",
             )
-            FeedbackRepository(session, self.tenant_id).create(
-                run_id,
+            row, weight_usage = self._create_feedback(
+                session,
+                run,
                 target_type="article",
                 target_id=None,
                 verdict=verdict,
@@ -1554,9 +1703,17 @@ class ResearchService:
                 f"article.{verdict}ed",
                 entity="run",
                 entity_id=str(run_id),
-                payload={"reasons": reasons or [], "comment": comment or ""},
+                payload={
+                    "reasons": reasons or [],
+                    "comment": comment or "",
+                    "weight": round(float(row.weight or 1.0), 3),
+                    "weight_source": row.weight_source or "default",
+                },
             )
             detail = self.detail(session, run)
+        self._record_weigher_usage(run_id, weight_usage)
+        if weight_usage:
+            detail = self.get_run(run_id)
         self.refine_async(run_id, f"article {verdict}")
         return detail
 
@@ -1584,8 +1741,9 @@ class ResearchService:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
-            row = FeedbackRepository(session, self.tenant_id).create(
-                run_id,
+            row, weight_usage = self._create_feedback(
+                session,
+                run,
                 target_type=target_type,
                 target_id=target_id,
                 verdict=verdict,
@@ -1596,16 +1754,15 @@ class ResearchService:
                 "feedback.recorded",
                 entity="run",
                 entity_id=str(run_id),
-                payload={"target_type": target_type, "verdict": verdict},
+                payload={
+                    "target_type": target_type,
+                    "verdict": verdict,
+                    "weight": round(float(row.weight or 1.0), 3),
+                    "weight_source": row.weight_source or "default",
+                },
             )
-            result = {
-                "id": row.id,
-                "target_type": row.target_type,
-                "target_id": row.target_id,
-                "verdict": row.verdict,
-                "reasons": row.reasons,
-                "comment": row.comment,
-            }
+            result = feedback_to_dict(row)
+        self._record_weigher_usage(run_id, weight_usage)
         self.refine_async(run_id, "feedback")
         return result
 
@@ -1625,21 +1782,29 @@ class ResearchService:
             feedback_repo = FeedbackRepository(session, self.tenant_id)
             feedback_repo.delete_for_target(run_id, "source", str(source_id))
             run_awaiting_verdict = run.status == "research_ready"
+            weight_usage: dict[str, Any] = {}
+            weight_row: Feedback | None = None
             if status in ("accepted", "rejected"):
-                feedback_repo.create(
-                    run_id,
+                weight_row, weight_usage = self._create_feedback(
+                    session,
+                    run,
                     target_type="source",
                     target_id=str(source_id),
                     verdict=status,
                     comment=note or "",
                 )
+            event_payload: dict[str, Any] = {"status": status, "run_id": run_id}
+            if weight_row is not None:
+                event_payload["weight"] = round(float(weight_row.weight or 1.0), 3)
+                event_payload["weight_source"] = weight_row.weight_source or "default"
             EventRepository(session, self.tenant_id).append(
                 "source.updated",
                 entity="source",
                 entity_id=str(source_id),
-                payload={"status": status, "run_id": run_id},
+                payload=event_payload,
             )
             result = source_to_dict(source)
+        self._record_weigher_usage(run_id, weight_usage)
         # Before the research verdict, that verdict's refine picks up source rows.
         if status in ("accepted", "rejected") and not run_awaiting_verdict:
             self.refine_async(run_id, "source decision")
@@ -1997,17 +2162,7 @@ class ResearchService:
                 }
                 for row in versions
             ],
-            "feedback": [
-                {
-                    "id": row.id,
-                    "target_type": row.target_type,
-                    "target_id": row.target_id,
-                    "verdict": row.verdict,
-                    "reasons": row.reasons,
-                    "comment": row.comment,
-                }
-                for row in feedback
-            ],
+            "feedback": [feedback_to_dict(row) for row in feedback],
             "sources": [source_to_dict(source) for source in sources],
             "references": [reference_to_dict(reference) for reference in references],
         }

@@ -27,6 +27,7 @@ def make_service(
         config=Config(
             provider="anthropic",
             model="test-model",
+            decision_model="",
             defaults=Defaults(auto_refine=False),
         ),
         search_factory=lambda config: search or FakeSearch(),

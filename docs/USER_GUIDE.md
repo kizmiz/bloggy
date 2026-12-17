@@ -10,9 +10,10 @@ You can hand setup to a coding agent with the prompt in [setup.html](setup.html)
 in the README), or set it up manually:
 
 1. `./startup.sh` (or `uv sync --extra dev && uv run bloggy init && uv run bloggy serve`).
-2. `bloggy init` walks through your profile, model provider and API key, optional Logfire
-   tracing, publisher (WordPress: checks WP-CLI, auto-installing it via Homebrew/curl if missing,
-   then REST fallback), voice TTS platform
+2. `bloggy init` walks through your profile, model provider and API key, optional OpenRouter key
+   for decision-model weighting (`--openrouter-api-key`, or `OPENROUTER_API_KEY` in `.env`),
+   optional Logfire tracing, publisher (WordPress: checks WP-CLI, auto-installing it via
+   Homebrew/curl if missing, then REST fallback), voice TTS platform
    (ElevenLabs: checks the ElevenLabs CLI login, then asks for `ELEVENLABS_API_KEY`), optional
    Telegram, database, and starts the local daemon on http://127.0.0.1:7373. It asks whether to
    copy `ELEVENLABS_API_KEY` into `.env` (yes by default); `bloggy init -y` says yes to all
@@ -37,6 +38,21 @@ Every topic starts as a research run:
 Every decision (research verdict, source choice, section/scene note, article verdict) is recorded
 as feedback. The Refiner turns that feedback into learned prompt fragments after each decision,
 unless you disable auto-refine.
+
+Decisions are weighted rather than treated equally. With an `OPENROUTER_API_KEY` (in `.env`, the
+environment, keychain, or `bloggy init --openrouter-api-key <key>`), Bloggy asks the decision model
+`liquid/d1.3` how significant, durable and broad each decision is. The weight (0.1–4.0), rationale,
+confidence, persistence and scope hint are stored with the feedback; `bloggy feedback` prints the
+weight and `bloggy show` / the local API include it on each feedback row. The Refiner gives
+high-weight decisions proportionally more influence, and recent weighted selection keeps important
+older decisions in view despite bursts of low-weight source toggles or notes. Final article
+rejections therefore carry much more learning signal than source toggles or small notes.
+
+If no OpenRouter key is configured, the decision model is disabled, or the network call fails,
+Bloggy falls back to a deterministic heuristic rubric based on target and verdict so decisions
+never block. Change the model with `bloggy init --decision-model <id>` or the `decision_model`
+setting in `~/.bloggy/config.json`; an empty string disables model calls. `bloggy doctor` reports
+whether decision-model weighting is active.
 
 **Direct draft** skips the research gate when you already know the angle: tick "Draft directly" on
 the Write tab or pass `--direct-draft` to `bloggy new`.

@@ -13,6 +13,7 @@ from bloggy.core.config import bloggy_home, ensure_home
 SERVICE = "bloggy"
 ENV_KEYS = {
     "anthropic": "ANTHROPIC_API_KEY",
+    "openrouter": "OPENROUTER_API_KEY",
     "openai": "OPENAI_API_KEY",
     "elevenlabs": "ELEVENLABS_API_KEY",
     "fish": "FISH_AUDIO_API_KEY",

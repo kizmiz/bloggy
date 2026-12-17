@@ -778,6 +778,10 @@ class FeedbackRepository:
         verdict: str,
         reasons: list[str] | None = None,
         comment: str = "",
+        weight: float = 1.0,
+        weight_source: str = "default",
+        weight_model: str | None = None,
+        weight_meta: dict | None = None,
     ) -> Feedback:
         row = Feedback(
             tenant_id=self.tenant_id,
@@ -787,6 +791,10 @@ class FeedbackRepository:
             verdict=verdict,
             reasons=reasons or [],
             comment=comment,
+            weight=float(weight),
+            weight_source=weight_source,
+            weight_model=weight_model,
+            weight_meta=dict(weight_meta or {}),
         )
         self.session.add(row)
         self.session.commit()
@@ -844,6 +852,48 @@ class FeedbackRepository:
             )
         )
         return sorted(verdicts + sources, key=lambda row: row.id)
+
+    @staticmethod
+    def _select_weighted(rows: list[Feedback], limit: int) -> list[Feedback]:
+        if len(rows) <= limit:
+            return rows
+        # Keep the newest half for recency, then fill with the heaviest remaining signals so a
+        # burst of low-weight toggles cannot push a final rejection out of the window.
+        recent_quota = max(1, limit // 2)
+        chosen = {row.id: row for row in rows[:recent_quota]}
+        remaining = [row for row in rows if row.id not in chosen]
+        remaining.sort(key=lambda row: (float(row.weight or 0.0), row.id), reverse=True)
+        for row in remaining:
+            if len(chosen) >= limit:
+                break
+            chosen[row.id] = row
+        return list(chosen.values())
+
+    def recent_for_learning(self, limit: int = 20, *, max_sources: int = 8) -> list[Feedback]:
+        """Recent feedback with room for older high-weight decisions.
+
+        Fetch a wider candidate pool and keep both the newest decisions and the strongest
+        decisions, while preserving the separate quota for low-weight source toggles.
+        """
+        base = select(Feedback).where(Feedback.tenant_id == self.tenant_id)
+        non_sources = list(
+            self.session.scalars(
+                base.where(Feedback.target_type != "source")
+                .order_by(Feedback.id.desc())
+                .limit(max(limit * 4, 60))
+            )
+        )
+        sources = list(
+            self.session.scalars(
+                base.where(Feedback.target_type == "source")
+                .order_by(Feedback.id.desc())
+                .limit(max(max_sources * 4, 24))
+            )
+        )
+        chosen = self._select_weighted(non_sources, limit) + self._select_weighted(
+            sources, max_sources
+        )
+        return sorted(chosen, key=lambda row: row.id)
 
 
 class PromptRepository:
@@ -1511,6 +1561,23 @@ def source_to_dict(source: Source) -> dict:
         "page_age": source.page_age,
         "status": source.status,
         "note": source.note,
+    }
+
+
+def feedback_to_dict(row: Feedback) -> dict:
+    meta = dict(row.weight_meta or {})
+    return {
+        "id": row.id,
+        "target_type": row.target_type,
+        "target_id": row.target_id,
+        "verdict": row.verdict,
+        "reasons": row.reasons,
+        "comment": row.comment,
+        "weight": round(float(row.weight or 1.0), 3),
+        "weight_source": row.weight_source or "default",
+        "weight_model": row.weight_model,
+        "weight_meta": meta,
+        "created_at": row.created_at.isoformat() if row.created_at else None,
     }
 
 

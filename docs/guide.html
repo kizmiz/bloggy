@@ -109,6 +109,18 @@
         recorded as feedback. The Refiner turns that feedback into learned prompt fragments after
         each decision, unless you disable auto-refine.
       </p>
+      <p>
+        Decisions are weighted rather than treated equally. With an <code>OPENROUTER_API_KEY</code>
+        (in <code>.env</code>, the environment, the keychain, or
+        <code>bloggy init --openrouter-api-key &lt;key&gt;</code>), Bloggy asks the decision model
+        <code>liquid/d1.3</code> how significant, durable and broad each decision is, and stores the
+        weight (0.1–4.0), rationale, confidence, persistence and scope hint with the feedback. The
+        Refiner lets high-weight decisions influence learning proportionally more, so a final
+        article rejection outweighs source toggles or small notes. Without a key, with the model
+        disabled, or on network failure, a deterministic heuristic rubric keeps decisions unblocked.
+        Change the model with <code>bloggy init --decision-model &lt;id&gt;</code> (empty disables
+        model calls); <code>bloggy doctor</code> shows its status.
+      </p>
       <p class="note">
         <strong>Direct draft</strong> skips the research gate when you already know the angle: tick
         “Draft directly” on the Write tab or pass <code>--direct-draft</code> to

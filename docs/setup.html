@@ -86,7 +86,7 @@
 3. Run `uv sync --extra dev` and `cd web &amp;&amp; npm install &amp;&amp; npm run build`.
 4. If `.env` exists, use its keys; never print, echo, or commit key values.
    If it does not exist, ask me for my ANTHROPIC_API_KEY (and optional
-   LOGFIRE_TOKEN) and write them to `.env` with 0600 permissions.
+   OPENROUTER_API_KEY and LOGFIRE_TOKEN) and write them to `.env` with 0600 permissions.
 5. Run `uv run bloggy init --yes --skip-validation` (or interactive
    `uv run bloggy init` if I want to answer the profile questions), then
    `uv run bloggy doctor`.
@@ -149,7 +149,7 @@ uv run bloggy ping           # starts the daemon and records a test event</code>
       </p>
 
       <h3>Docker (one-line deployment)</h3>
-      <pre><code>cp .env.example .env      # fill in ANTHROPIC_API_KEY locally
+      <pre><code>cp .env.example .env      # fill in ANTHROPIC_API_KEY locally (OPENROUTER_API_KEY optional)
 docker compose up -d --build</code></pre>
       <p>
         Served on <code>http://127.0.0.1:7373</code> with data in the <code>bloggy_data</code>

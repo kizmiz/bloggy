@@ -110,6 +110,7 @@ def main() -> int:
     fake_config = Config(
         provider="anthropic",
         model="test-model",
+        decision_model="",
         defaults=Defaults(auto_refine=False, video_timeout_s=30),
         voice_consent=True,
     )

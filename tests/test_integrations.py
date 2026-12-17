@@ -42,7 +42,11 @@ def _config(**overrides) -> Config:
     for key, value in overrides.items():
         setattr(defaults, key, value)
     return Config(
-        provider="anthropic", model="test-model", defaults=defaults, voice_consent=True
+        provider="anthropic",
+        model="test-model",
+        decision_model="",
+        defaults=defaults,
+        voice_consent=True,
     )
 
 

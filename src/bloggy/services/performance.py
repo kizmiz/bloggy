@@ -32,6 +32,12 @@ from bloggy.core.secrets import delete_key, get_key, store_key
 from bloggy.core.telemetry import span
 from bloggy.providers.wordpress import WordPressClient, WordPressError, normalize_wordpress_url
 from bloggy.providers.wordpress_cli import WordPressCliClient
+from bloggy.services.decision_weights import (
+    DecisionWeight,
+    coerce_decision_weight,
+    heuristic_weight,
+    weigh_decision,
+)
 from bloggy.services.export import display_markdown, embed_storyboard, markdown_to_html
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
@@ -52,12 +58,14 @@ class PerformanceService:
         config: Config | None = None,
         tenant_id: str = DEFAULT_TENANT,
         managing_editor: Callable[..., tuple[EditProposalBatch, dict]] | None = None,
+        weigher: Callable[..., tuple[DecisionWeight, dict[str, Any]]] | None = None,
         wordpress_factory: Callable[[Config], Any] | None = None,
     ) -> None:
         self._config_is_default = config is None
         self.config = config or load_config()
         self.tenant_id = tenant_id
         self.managing_editor = managing_editor or run_managing_editor
+        self.weigher = weigher or weigh_decision
         self._default_wordpress = wordpress_factory is None
         self.wordpress_factory = wordpress_factory or self._make_wordpress_client
 
@@ -372,13 +380,66 @@ class PerformanceService:
         existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
         if any(row.verdict == "published" for row in existing):
             return False
-        FeedbackRepository(session, self.tenant_id).create(
+        run = RunRepository(session, self.tenant_id).get(run_id, include_deleted=True)
+        article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+        context: dict[str, Any] = {"run_id": run_id}
+        if run is not None:
+            context["topic"] = run.topic
+            context["run_status"] = run.status
+        if article is not None:
+            if article.title:
+                context["article_title"] = article.title
+            if article.category:
+                context["category"] = article.category
+            if article.tags:
+                context["tags"] = list(article.tags)
+        try:
+            weight, usage = self.weigher(
+                target_type="article",
+                verdict="published",
+                reasons=[reason],
+                comment=comment,
+                context=context,
+                config=self.config,
+            )
+        except Exception as exc:  # noqa: BLE001 - weighting must not break publishing
+            log.exception("Decision weigher failed; using heuristic weight")
+            weight = heuristic_weight(
+                target_type="article",
+                verdict="published",
+                reasons=[reason],
+                comment=comment,
+                error=str(exc)[:300],
+                attempted_model=self.config.decision_model or None,
+            )
+            usage = {}
+        weight, usage = coerce_decision_weight(weight, usage)
+        row = FeedbackRepository(session, self.tenant_id).create(
             run_id,
             target_type="article",
             target_id=None,
             verdict="published",
             reasons=[reason],
             comment=comment,
+            weight=weight.weight,
+            weight_source=weight.source,
+            weight_model=weight.model,
+            weight_meta=weight.to_meta(),
+        )
+        if usage and any(
+            isinstance(value, (int, float)) and value for value in usage.values()
+        ):
+            self._record_agent(run_id, "weigher", usage)
+        EventRepository(session, self.tenant_id).append(
+            "feedback.recorded",
+            entity="run",
+            entity_id=str(run_id),
+            payload={
+                "target_type": row.target_type,
+                "verdict": row.verdict,
+                "weight": round(float(row.weight or 1.0), 3),
+                "weight_source": row.weight_source or "default",
+            },
         )
         return True
 

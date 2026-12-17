@@ -73,6 +73,7 @@ class Config(BaseModel):
     provider: str = "anthropic"
     model: str = "claude-sonnet-5-5"
     search_provider: str = "claude"
+    decision_model: str = "liquid/d1.3"
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     database_url: str | None = None

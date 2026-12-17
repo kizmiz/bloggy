@@ -34,6 +34,7 @@ def _config() -> Config:
     return Config(
         provider="anthropic",
         model="test-model",
+        decision_model="",
         defaults=Defaults(auto_refine=False, video_timeout_s=30),
     )
 

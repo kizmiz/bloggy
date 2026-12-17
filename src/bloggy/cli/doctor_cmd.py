@@ -37,6 +37,30 @@ def collect() -> list[dict[str, Any]]:
         )
     )
 
+    decision_model = (config.decision_model or "").strip()
+    openrouter_key = get_key("openrouter")
+    if not decision_model:
+        checks.append(
+            _check(
+                "decision model",
+                False,
+                "off (using heuristic decision weights)",
+                warn=True,
+            )
+        )
+    elif openrouter_key:
+        checks.append(
+            _check("decision model", True, f"openrouter: {decision_model}")
+        )
+    else:
+        checks.append(
+            _check(
+                "decision model",
+                False,
+                f"{decision_model} key missing (heuristic weights; set OPENROUTER_API_KEY)",
+                warn=True,
+            )
+        )
     try:
         engine = make_engine(config.resolved_database_url())
         with engine.connect() as connection:

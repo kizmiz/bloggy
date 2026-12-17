@@ -23,6 +23,7 @@ def run_client(app_client: TestClient) -> Iterator[TestClient]:
         config=Config(
             provider="anthropic",
             model="test-model",
+            decision_model="",
             defaults=Defaults(auto_refine=False),
         ),
         search_factory=lambda config: FakeSearch(),
@@ -330,6 +331,53 @@ def test_host_and_origin_headers_are_validated(app_client: TestClient) -> None:
     assert bad_origin.status_code == 403
     ok = app_client.get("/health", headers={"Host": "127.0.0.1:7373"})
     assert ok.status_code == 200
+
+
+def test_feedback_api_exposes_decision_weight(
+    run_client: TestClient, auth: dict[str, str]
+) -> None:
+    created = run_client.post("/api/v1/runs", headers=auth, json={"topic": "topic"})
+    run_id = created.json()["id"]
+    wait_for_status(run_client, run_id, "research_ready", auth)
+    response = run_client.post(
+        "/api/v1/feedback",
+        headers=auth,
+        json={
+            "run_id": run_id,
+            "target_type": "section",
+            "target_id": "block-1",
+            "verdict": "note",
+            "comment": "Name the query in the heading.",
+        },
+    )
+    assert response.status_code == 201
+    row = response.json()
+    assert row["weight_source"] == "heuristic"
+    assert 0.1 <= row["weight"] <= 4.0
+    assert row["weight_meta"]["rationale"]
+    detail = run_client.get(f"/api/v1/runs/{run_id}", headers=auth).json()
+    stored = [item for item in detail["feedback"] if item["id"] == row["id"]]
+    assert stored
+    assert stored[0]["weight"] == row["weight"]
+    assert stored[0]["weight_source"] == "heuristic"
+
+
+def test_config_reports_decision_model_status(
+    app_client: TestClient, auth: dict[str, str], monkeypatch
+) -> None:
+    from bloggy.api import routes
+
+    monkeypatch.setattr(
+        routes,
+        "get_key",
+        lambda provider: "sk-or-test" if provider == "openrouter" else None,
+    )
+    body = app_client.get("/api/v1/config", headers=auth).json()
+    assert body["decision_model"] == "liquid/d1.3"
+    assert body["decision_model_ready"] is True
+    monkeypatch.setattr(routes, "get_key", lambda provider: None)
+    body = app_client.get("/api/v1/config", headers=auth).json()
+    assert body["decision_model_ready"] is False
 
 
 def test_voice_consent_can_be_set_from_the_api(

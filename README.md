@@ -22,8 +22,8 @@ Set up Bloggy on this machine.
 2. Check prerequisites: uv, Node 20+, and ffmpeg. Install anything missing.
 3. Run `uv sync --extra dev` and `cd web && npm install && npm run build`.
 4. If `.env` exists, use its keys; never print, echo, or commit key values. If it
-   does not exist, ask me for ANTHROPIC_API_KEY (and optional LOGFIRE_TOKEN) and
-   write them to `.env` with 0600 permissions.
+   does not exist, ask me for ANTHROPIC_API_KEY (and optional OPENROUTER_API_KEY and
+   LOGFIRE_TOKEN) and write them to `.env` with 0600 permissions.
 5. Run `uv run bloggy init --yes --skip-validation` (or interactive
    `uv run bloggy init`), then `uv run bloggy doctor`.
 6. If I want explainer videos, run `uv run bloggy video-setup`.
@@ -48,7 +48,7 @@ first use, and serves the app at http://127.0.0.1:7373.
 Or step by step:
 
 ```bash
-cp .env.example .env      # keys stay local; .env is gitignored
+cp .env.example .env      # keys stay local; .env is gitignored; OPENROUTER_API_KEY is optional
 uv sync --extra dev
 uv run bloggy init          # -y says yes to all prompts
 uv run bloggy serve
@@ -96,6 +96,22 @@ bloggy proposals generate 2 | list 2 | apply <id>
 bloggy digest
 bloggy telegram link | status | unlink
 ```
+
+## Decision weighting
+
+Every editorial decision gets a significance weight from 0.1 to 4.0 so the learning loop does not
+treat a single source toggle the same as a final article rejection. With `OPENROUTER_API_KEY` set
+in `.env`, the environment, or via `bloggy init --openrouter-api-key <key>`, Bloggy asks the
+decision model (default `liquid/d1.3`) how important, durable and broad the decision is. It records
+the weight, rationale, confidence, persistence and scope hint (`global`, `category`, `tag` or
+`run_only`) on the feedback row. Without a key, or whenever the decision model is unavailable,
+decisions still succeed using the deterministic heuristic rubric instead.
+
+The Refiner receives weights and scope hints and gives high-weight decisions proportionally more
+influence; recent weighted selection keeps important older decisions in view even when low-weight
+toggles or notes are more frequent. Change the model with `bloggy init --decision-model <id>` (or
+`"decision_model"` in `~/.bloggy/config.json`); set it to an empty string to disable model calls.
+`bloggy doctor` shows the decision-model status, and `bloggy feedback` prints the recorded weight.
 
 ## Cloud migration (AWS)
 

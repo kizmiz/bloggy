@@ -235,6 +235,10 @@ class Feedback(Base):
     verdict: Mapped[str] = mapped_column(String(32), default="note")
     reasons: Mapped[list] = mapped_column(JSON, default=list)
     comment: Mapped[str] = mapped_column(Text, default="")
+    weight: Mapped[float] = mapped_column(Float, default=1.0)
+    weight_source: Mapped[str] = mapped_column(String(32), default="default")
+    weight_model: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    weight_meta: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

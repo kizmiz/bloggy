@@ -33,6 +33,7 @@ from bloggy.core.repositories import (
     event_to_dict,
     profile_to_dict,
 )
+from bloggy.core.secrets import get_key
 from bloggy.services.audio import AudioService
 from bloggy.services.performance import PerformanceService
 from bloggy.services.research import (
@@ -196,6 +197,8 @@ def read_config(tenant: str = Depends(require_auth)) -> dict[str, Any]:
         "provider": config.provider,
         "model": config.model,
         "search_provider": config.search_provider,
+        "decision_model": config.decision_model,
+        "decision_model_ready": bool(config.decision_model and get_key("openrouter")),
         "defaults": config.defaults.model_dump(),
         "voice_consent": config.voice_consent,
         "database": get_engine().dialect.name,

@@ -23,6 +23,18 @@ You see the editor's recent decisions (accepts, rejects, reasons, comments) and 
 instruction fragments the agents currently use. Propose the smallest set of fragment changes that
 would have prevented the rejections or reinforced the approvals.
 
+Decision weights:
+- Every decision carries a weight from 0.1 to 4.0 and a weight_basis explanation. Not all
+  decisions are equal: final article rejections and strongly reasoned research rejections are
+  high-signal, while a single source toggle or a small note is low-signal.
+- Give high-weight decisions proportionally more influence. Weight 2.0 or above is a strong
+  directive; weight around 1.0 is a normal signal; weight below 0.75 is weak context and must
+  not justify a new fragment on its own (use it only to corroborate a stronger decision).
+- A recent burst of low-weight source toggles/notes should not outweigh an older high-weight
+  rejection. Judge the substance and weight, not just how many rows agree.
+- scope_hint in a decision is advice for global/category/tag/run_only. Never turn a run_only
+  lesson into an instruction.
+
 Rules:
 - Prefer revising an existing fragment over adding a new one.
 - Each fragment is one idea, written as an instruction to an agent (researcher, drafter or seo).
@@ -32,7 +44,7 @@ Rules:
 - Source decisions (target_type "source", with url/domain/title/note) show which kinds of
   sources the editor trusts or rejects. Generalise them into a global researcher fragment by
   source type or domain class; never list individual URLs.
-- Retire a fragment only when the feedback clearly contradicts it.
+- Retire a fragment only when the feedback clearly contradicts it (prefer high-weight evidence).
 - If the feedback does not justify a change, return no operations.
 - The commit message is one short line describing what changed.
 """
@@ -57,7 +69,8 @@ def run_refiner(
         raise RefinerError("No Anthropic API key found. Run `bloggy init`.")
 
     blocks = [
-        "Recent decisions:\n" + json.dumps(feedback, indent=2),
+        "Recent decisions (weighted: higher weight means a more important learning signal):\n"
+        + json.dumps(feedback, indent=2),
         "Current fragments:\n" + json.dumps(fragments, indent=2),
     ]
     if known_scopes:
