@@ -157,6 +157,7 @@ def build_server() -> MCPServer:
     @server.tool(description="Accept the research brief, with optional notes for the drafter.")
     def bloggy_accept_research(
         run_id: int,
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
         comment: str | None = None,
     ) -> dict[str, Any]:
@@ -164,12 +165,17 @@ def build_server() -> MCPServer:
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/research/accept",
-            json_body={"reasons": reasons or [], "comment": comment},
+            json_body={
+                "categories": categories or [],
+                "reasons": reasons or [],
+                "comment": comment,
+            },
         )
 
     @server.tool(description="Reject the research brief with reasons and an optional comment.")
     def bloggy_reject_research(
         run_id: int,
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
         comment: str | None = None,
     ) -> dict[str, Any]:
@@ -177,12 +183,17 @@ def build_server() -> MCPServer:
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/research/reject",
-            json_body={"reasons": reasons or [], "comment": comment},
+            json_body={
+                "categories": categories or [],
+                "reasons": reasons or [],
+                "comment": comment,
+            },
         )
 
     @server.tool(description="Accept the drafted article, with optional notes.")
     def bloggy_accept_article(
         run_id: int,
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
         comment: str | None = None,
     ) -> dict[str, Any]:
@@ -190,12 +201,17 @@ def build_server() -> MCPServer:
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/article/accept",
-            json_body={"reasons": reasons or [], "comment": comment},
+            json_body={
+                "categories": categories or [],
+                "reasons": reasons or [],
+                "comment": comment,
+            },
         )
 
     @server.tool(description="Reject the drafted article with reasons and an optional comment.")
     def bloggy_reject_article(
         run_id: int,
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
         comment: str | None = None,
     ) -> dict[str, Any]:
@@ -203,19 +219,36 @@ def build_server() -> MCPServer:
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/article/reject",
-            json_body={"reasons": reasons or [], "comment": comment},
+            json_body={
+                "categories": categories or [],
+                "reasons": reasons or [],
+                "comment": comment,
+            },
         )
 
     @server.tool(
+        description="List canonical editorial feedback categories (optionally filtered by stage)."
+    )
+    def bloggy_feedback_categories(stage: str | None = None) -> dict[str, Any]:
+        client.ensure_daemon()
+        suffix = f"?stage={stage}" if stage else ""
+        return client.request("GET", f"/api/v1/feedback/categories{suffix}")
+
+    @server.tool(
         description=(
-            "Record feedback on a run, article, section, visual, scene or source. "
-            "Section target ids come from article.blocks; scene ids come from article.storyboard."
+            "Record feedback on a run, article, section (by target_id, section heading/number, "
+            "or quoted text), visual, scene, audio, research or source. Supports structured "
+            "categories such as tone_style, incorrect_info, vagueness, missed_request, "
+            "source_unreliable, source_outdated, missing_evidence, wrong_angle, structure_flow."
         )
     )
     def bloggy_submit_feedback(
         run_id: int,
-        target_type: str,
+        target_type: str = "article",
         target_id: str | None = None,
+        section: str | None = None,
+        quote: str = "",
+        categories: list[str] | None = None,
         verdict: str = "note",
         reasons: list[str] | None = None,
         comment: str = "",
@@ -228,7 +261,36 @@ def build_server() -> MCPServer:
                 "run_id": run_id,
                 "target_type": target_type,
                 "target_id": target_id,
+                "section": section,
+                "quote": quote,
+                "categories": categories or [],
                 "verdict": verdict,
+                "reasons": reasons or [],
+                "comment": comment,
+            },
+        )
+
+    @server.tool(
+        description=(
+            "Record one combined research feedback signal across multiple research runs "
+            "(2 or more run_ids). Verdict can be 'note', 'accept', or 'reject'."
+        )
+    )
+    def bloggy_combined_research_feedback(
+        run_ids: list[int],
+        verdict: str = "note",
+        categories: list[str] | None = None,
+        reasons: list[str] | None = None,
+        comment: str = "",
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            "/api/v1/research/feedback",
+            json_body={
+                "run_ids": run_ids,
+                "verdict": verdict,
+                "categories": categories or [],
                 "reasons": reasons or [],
                 "comment": comment,
             },
@@ -274,12 +336,13 @@ def build_server() -> MCPServer:
         source_id: int,
         status: str,
         note: str | None = None,
+        categories: list[str] | None = None,
     ) -> dict[str, Any]:
         client.ensure_daemon()
         return client.request(
             "PATCH",
             f"/api/v1/runs/{run_id}/sources/{source_id}",
-            json_body={"status": status, "note": note},
+            json_body={"status": status, "note": note, "categories": categories or []},
         )
 
     @server.tool(description="Synthesize narration audio for a drafted article.")

@@ -36,6 +36,18 @@ Decision weights:
   lesson into an instruction.
 
 Rules:
+- Bloggy has a two-stage editorial process: `stage: "research"` covers brief/source decisions
+  (route lessons primarily to `researcher` fragments) and `stage: "draft"` covers article,
+  section, scene, visual and audio decisions (route lessons primarily to `drafter` or `seo`).
+- Combined multi-research feedback (`is_combined: true`, with `related_run_ids` and
+  `combined_runs`) synthesizes a pattern across several research briefs at once; treat it as a
+  strong cross-run research signal.
+- Decisions may carry structured `categories` (such as `tone_style`, `incorrect_info`,
+  `vagueness`, `missed_request`, `source_unreliable`, `source_outdated`, `missing_evidence`,
+  `wrong_angle`, `structure_flow`, `too_verbose`, `missing_depth`, `seo_clarity`) and a `quote`
+  plus `section_heading`. Route `source_unreliable`, `source_outdated`, and `wrong_angle`
+  lessons primarily to `researcher`, `tone_style`, `vagueness`, `incorrect_info`,
+  `missed_request`, `structure_flow`, and `too_verbose` to `drafter`, and `seo_clarity` to `seo`.
 - Prefer revising an existing fragment over adding a new one.
 - Each fragment is one idea, written as an instruction to an agent (researcher, drafter or seo).
 - Scope a lesson to global, category or tag when the evidence supports it; default to global.
@@ -73,6 +85,14 @@ def run_refiner(
         + json.dumps(feedback, indent=2),
         "Current fragments:\n" + json.dumps(fragments, indent=2),
     ]
+    if profile:
+        profile_summary = {
+            k: v
+            for k, v in profile.items()
+            if k in ("name", "about", "audience", "tone", "interests") and v
+        }
+        if profile_summary:
+            blocks.append("Editor profile:\n" + json.dumps(profile_summary, indent=2))
     if known_scopes:
         blocks.append("Known categories and tags:\n" + json.dumps(known_scopes, indent=2))
     blocks.append("Propose the fragment changes now.")

@@ -51,9 +51,29 @@ def wp_cli_site_url(wp_bin: str, path: str | None = None, ssh: str | None = None
     return result.stdout.strip() or None
 
 
+def _find_wp_bin(config: Config | None = None) -> str | None:
+    from bloggy.core.config import bloggy_home
+
+    found = shutil.which("wp")
+    if found:
+        return found
+    candidates = [bloggy_home() / "bin" / "wp"]
+    if config and config.wp_cli_path:
+        from pathlib import Path
+
+        candidates.insert(0, Path(config.wp_cli_path))
+    for path in candidates:
+        try:
+            if path.is_file():
+                return str(path)
+        except OSError:
+            continue
+    return None
+
+
 def ensure_wp_cli() -> str | None:
     """Install WP-CLI automatically: Homebrew first, then the phar via curl."""
-    found = shutil.which("wp")
+    found = _find_wp_bin()
     if found:
         return found
     brew = shutil.which("brew")
@@ -169,10 +189,10 @@ def setup_wordpress(
             "app_password": app_password,
             "path": path,
             "ssh": ssh,
-            "wp_bin": shutil.which("wp"),
+            "wp_bin": _find_wp_bin(config),
         }
 
-    wp_bin = shutil.which("wp")
+    wp_bin = _find_wp_bin(config)
     if not wp_bin:
         wp_bin = ensure_wp_cli()
     if wp_bin:

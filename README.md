@@ -1,4 +1,13 @@
-# Bloggy
+<p align="center">
+  <img src="docs/favicon.svg" alt="Bloggy panda mascot" width="110" />
+</p>
+
+<h1 align="center">Bloggy</h1>
+
+<p align="center">
+  <strong>Bloggy — your open-source content assistant.</strong><br />
+  Bring in your agents, blogs, and connectors, and use Bloggy to help you publish content better.
+</p>
 
 **Ship SLOP.** Self-Learning Orchestrated Publishing.
 

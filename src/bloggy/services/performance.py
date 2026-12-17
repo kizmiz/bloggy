@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html as html_lib
 import logging
 import shutil
 from collections.abc import Callable
@@ -12,12 +13,14 @@ from urllib.parse import urlparse
 from bloggy.agents.managing_editor import ManagingEditorError, run_managing_editor
 from bloggy.agents.schemas import EditProposalBatch
 from bloggy.agents.usage import USAGE_LOCK, merge_usage
-from bloggy.core.config import Config, load_config, save_config
+from bloggy.core.assets import LocalAssetStore, get_asset_store
+from bloggy.core.config import Config, bloggy_home, load_config, save_config
 from bloggy.core.db import session_scope
 from bloggy.core.jsonutil import jsonable
 from bloggy.core.models import DEFAULT_TENANT
 from bloggy.core.repositories import (
     ArticleRepository,
+    AudioRepository,
     EventRepository,
     FeedbackRepository,
     PerformanceRepository,
@@ -51,6 +54,44 @@ def _site_host(url: str | None) -> str:
     return host[4:] if host.startswith("www.") else host
 
 
+def _resolve_wp_bin(config: Config) -> str | None:
+    found = shutil.which("wp")
+    if found:
+        return found
+    for candidate in (
+        Path(config.wp_cli_path) if config.wp_cli_path else None,
+        bloggy_home() / "bin" / "wp",
+    ):
+        if candidate is not None:
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                continue
+    return None
+
+
+def _strip_duplicate_h1(markdown: str, title: str) -> str:
+    """Avoid repeating the post title as an H1 inside WordPress post body HTML."""
+    lines = markdown.lstrip("\n").splitlines()
+    if lines and lines[0].startswith("# "):
+        heading = lines[0][2:].strip().casefold()
+        if heading == (title or "").strip().casefold():
+            return "\n".join(lines[1:]).lstrip("\n")
+    return markdown
+
+
+def _wordpress_audio_block(source_url: str, media_id: int | None = None) -> str:
+    """Render a native WordPress audio block (audio only, never video)."""
+    safe_url = html_lib.escape(source_url, quote=True)
+    attrs = f' {{"id":{int(media_id)}}}' if media_id else ""
+    return (
+        f"<!-- wp:audio{attrs} -->\n"
+        f'<figure class="wp-block-audio"><audio controls src="{safe_url}"></audio></figure>\n'
+        "<!-- /wp:audio -->"
+    )
+
+
 class PerformanceService:
     def __init__(
         self,
@@ -60,6 +101,7 @@ class PerformanceService:
         managing_editor: Callable[..., tuple[EditProposalBatch, dict]] | None = None,
         weigher: Callable[..., tuple[DecisionWeight, dict[str, Any]]] | None = None,
         wordpress_factory: Callable[[Config], Any] | None = None,
+        assets: LocalAssetStore | None = None,
     ) -> None:
         self._config_is_default = config is None
         self.config = config or load_config()
@@ -68,6 +110,7 @@ class PerformanceService:
         self.weigher = weigher or weigh_decision
         self._default_wordpress = wordpress_factory is None
         self.wordpress_factory = wordpress_factory or self._make_wordpress_client
+        self.assets = assets or get_asset_store(self.config)
 
     def _wordpress_client(self) -> Any:
         # Read config fresh so `bloggy init` / Connectors changes apply without a restart.
@@ -79,7 +122,7 @@ class PerformanceService:
             return WordPressCliClient(
                 path=config.wordpress_path,
                 ssh=config.wordpress_ssh,
-                wp_bin=config.wp_cli_path,
+                wp_bin=_resolve_wp_bin(config),
             )
         if not config.wordpress_url or not config.wordpress_username:
             raise InvalidState("WordPress is not connected. Run `bloggy wordpress connect`.")
@@ -94,11 +137,7 @@ class PerformanceService:
         config = load_config()
         mode = config.wordpress_mode or "rest"
         if mode == "cli":
-            wp_bin = shutil.which("wp") or (
-                config.wp_cli_path
-                if config.wp_cli_path and Path(config.wp_cli_path).exists()
-                else None
-            )
+            wp_bin = _resolve_wp_bin(config)
             connected = bool(wp_bin)
             return {
                 "connected": connected,
@@ -138,8 +177,9 @@ class PerformanceService:
             raise ValueError("mode must be 'rest' or 'cli'")
         config = load_config()
         if mode == "cli":
+            wp_bin = _resolve_wp_bin(config)
             client = WordPressCliClient(
-                path=path, ssh=ssh, wp_bin=config.wp_cli_path
+                path=path, ssh=ssh, wp_bin=wp_bin
             )
             detected_url = normalize_wordpress_url(url or "")
             if validate or not detected_url:
@@ -150,6 +190,8 @@ class PerformanceService:
             config.wordpress_username = (username or "").strip() or None
             config.wordpress_path = (path or "").strip() or None
             config.wordpress_ssh = (ssh or "").strip() or None
+            if wp_bin:
+                config.wp_cli_path = wp_bin
             save_config(config)
             self.config = config
             return self.wordpress_status()
@@ -198,11 +240,14 @@ class PerformanceService:
         target: str = "wordpress",
         mode: str = "draft",
         url: str | None = None,
+        include_audio: bool = True,
     ) -> dict:
         if target not in ("wordpress", "manual"):
             raise ValueError("target must be wordpress or manual")
         if mode not in ("draft", "publish", "manual"):
             raise ValueError("mode must be draft, publish or manual")
+        audio_key: str | None = None
+        audio_format: str = "mp3"
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -211,16 +256,33 @@ class PerformanceService:
             if article is None:
                 raise InvalidState("Draft an article before publishing.")
             title = article.title
-            content = markdown_to_html(display_markdown(article.markdown))
+            body_md = _strip_duplicate_h1(display_markdown(article.markdown), title)
+            content = markdown_to_html(body_md)
             article_id = article.id
             excerpt = article.summary or None
             tags = list(article.tags or [])
             category = article.category or None
             focus_keyword = tags[0] if tags else (category or "")
+            if target == "wordpress" and include_audio:
+                # WordPress only receives the article audio track (as a wp:audio block),
+                # never the rendered MP4 video.
+                ready_audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(
+                    run_id
+                )
+                if ready_audio is not None and ready_audio.audio_key:
+                    audio_key = ready_audio.audio_key
+                    audio_format = ready_audio.format or "mp3"
 
         if target == "manual":
             if not url:
                 raise ValueError("Pass the published URL when marking manually.")
+            parsed_url = urlparse(url.strip())
+            if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
+                raise ValueError("Published URL must start with http:// or https://.")
+            clean_url = url.strip()
+            pub_weight, pub_usage = self._prepare_published_weight(
+                run_id, "manual publish", clean_url
+            )
             with session_scope() as session:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 pub = PublicationRepository(session, self.tenant_id).create(
@@ -229,7 +291,7 @@ class PerformanceService:
                     target="manual",
                     mode="manual",
                     status="published",
-                    url=url,
+                    url=clean_url,
                 )
                 if article is not None:
                     ArticleRepository(session, self.tenant_id).update(article, status="published")
@@ -248,16 +310,19 @@ class PerformanceService:
                         verdict_comment="",
                         clear_error=True,
                     )
-                newly_published = self._record_published_feedback(
-                    session, run_id, "manual publish", url or ""
+                newly_published = self._store_published_feedback(
+                    session, run_id, "manual publish", clean_url, pub_weight
                 )
                 EventRepository(session, self.tenant_id).append(
                     "article.published",
                     entity="run",
                     entity_id=str(run_id),
-                    payload={"target": "manual", "url": url},
+                    payload={"target": "manual", "url": clean_url},
                 )
-                return {**publication_to_dict(pub), "newly_published": newly_published}
+                payload_out = {**publication_to_dict(pub), "newly_published": newly_published}
+            if newly_published and pub_usage:
+                self._record_weigher_usage(run_id, pub_usage)
+            return payload_out
 
         with session_scope() as session:
             existing = PublicationRepository(session, self.tenant_id).latest_wordpress_for_run(
@@ -276,8 +341,31 @@ class PerformanceService:
                 existing_post_id = None
                 existing_status = None
         client = None
+        audio_url: str | None = None
         try:
             client = self._wordpress_client()
+            if (
+                audio_key
+                and hasattr(client, "upload_media")
+                and self.assets.exists(audio_key)
+            ):
+                with self.assets.open(audio_key) as handle:
+                    audio_bytes = handle.read()
+                mime_type = "audio/wav" if audio_format == "wav" else "audio/mpeg"
+                media = client.upload_media(
+                    f"bloggy-run-{run_id}-audio.{audio_format}",
+                    audio_bytes,
+                    mime_type,
+                    title=f"{title} (Audio)",
+                )
+                uploaded_url = str((media or {}).get("source_url") or "").strip()
+                if uploaded_url:
+                    audio_url = uploaded_url
+                    content = (
+                        _wordpress_audio_block(uploaded_url, (media or {}).get("id"))
+                        + "\n\n"
+                        + content
+                    )
             wp_status = "publish" if mode == "publish" else "draft"
             fields = {
                 "excerpt": excerpt,
@@ -326,6 +414,19 @@ class PerformanceService:
             if close is not None:
                 close()
 
+        pub_weight: DecisionWeight | None = None
+        pub_usage: dict[str, Any] = {}
+        if mode == "publish" or keep_live:
+            pub_weight, pub_usage = self._prepare_published_weight(
+                run_id, "wordpress publish", result.get("link") or ""
+            )
+
+        resolved_site_url = configured_url
+        if not resolved_site_url and result.get("link"):
+            parsed_link = urlparse(str(result["link"]))
+            if parsed_link.scheme and parsed_link.netloc:
+                resolved_site_url = f"{parsed_link.scheme}://{parsed_link.netloc}"
+
         with session_scope() as session:
             pub = PublicationRepository(session, self.tenant_id).create(
                 run_id,
@@ -335,7 +436,7 @@ class PerformanceService:
                 status="published" if (mode == "publish" or keep_live) else "draft",
                 wp_post_id=result.get("id"),
                 url=result.get("link"),
-                site_url=configured_url,
+                site_url=resolved_site_url,
             )
             if mode == "publish" or keep_live:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
@@ -356,8 +457,8 @@ class PerformanceService:
                         verdict_comment="",
                         clear_error=True,
                     )
-                newly_published = self._record_published_feedback(
-                    session, run_id, "wordpress publish", result.get("link") or ""
+                newly_published = self._store_published_feedback(
+                    session, run_id, "wordpress publish", result.get("link") or "", pub_weight
                 )
             else:
                 newly_published = False
@@ -370,29 +471,42 @@ class PerformanceService:
                     "mode": mode,
                     "wp_post_id": result.get("id"),
                     "url": result.get("link"),
+                    "audio_attached": bool(audio_url),
+                    "audio_url": audio_url,
                 },
             )
-            return {**publication_to_dict(pub), "newly_published": newly_published}
+            payload_out = {
+                **publication_to_dict(pub),
+                "newly_published": newly_published,
+                "audio_attached": bool(audio_url),
+                "audio_url": audio_url,
+            }
+        if newly_published and pub_usage:
+            self._record_weigher_usage(run_id, pub_usage)
+        return payload_out
 
-    def _record_published_feedback(
-        self, session, run_id: int, reason: str, comment: str
-    ) -> bool:
-        existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
-        if any(row.verdict == "published" for row in existing):
-            return False
-        run = RunRepository(session, self.tenant_id).get(run_id, include_deleted=True)
-        article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
-        context: dict[str, Any] = {"run_id": run_id}
-        if run is not None:
-            context["topic"] = run.topic
-            context["run_status"] = run.status
-        if article is not None:
-            if article.title:
-                context["article_title"] = article.title
-            if article.category:
-                context["category"] = article.category
-            if article.tags:
-                context["tags"] = list(article.tags)
+    def _prepare_published_weight(
+        self, run_id: int, reason: str, comment: str
+    ) -> tuple[DecisionWeight | None, dict[str, Any]]:
+        if self._config_is_default:
+            self.config = load_config()
+        with session_scope() as session:
+            existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
+            if any(row.verdict == "published" for row in existing):
+                return None, {}
+            run = RunRepository(session, self.tenant_id).get(run_id, include_deleted=True)
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            context: dict[str, Any] = {"run_id": run_id, "stage": "draft"}
+            if run is not None:
+                context["topic"] = run.topic
+                context["run_status"] = run.status
+            if article is not None:
+                if article.title:
+                    context["article_title"] = article.title
+                if article.category:
+                    context["category"] = article.category
+                if article.tags:
+                    context["tags"] = list(article.tags)
         try:
             weight, usage = self.weigher(
                 target_type="article",
@@ -413,7 +527,26 @@ class PerformanceService:
                 attempted_model=self.config.decision_model or None,
             )
             usage = {}
-        weight, usage = coerce_decision_weight(weight, usage)
+        return coerce_decision_weight(weight, usage)
+
+    def _store_published_feedback(
+        self,
+        session,
+        run_id: int,
+        reason: str,
+        comment: str,
+        weight: DecisionWeight | None,
+    ) -> bool:
+        existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
+        if any(row.verdict == "published" for row in existing):
+            return False
+        if weight is None:
+            weight = heuristic_weight(
+                target_type="article",
+                verdict="published",
+                reasons=[reason],
+                comment=comment,
+            )
         row = FeedbackRepository(session, self.tenant_id).create(
             run_id,
             target_type="article",
@@ -421,20 +554,18 @@ class PerformanceService:
             verdict="published",
             reasons=[reason],
             comment=comment,
+            stage="draft",
             weight=weight.weight,
             weight_source=weight.source,
             weight_model=weight.model,
             weight_meta=weight.to_meta(),
         )
-        if usage and any(
-            isinstance(value, (int, float)) and value for value in usage.values()
-        ):
-            self._record_agent(run_id, "weigher", usage)
         EventRepository(session, self.tenant_id).append(
             "feedback.recorded",
             entity="run",
             entity_id=str(run_id),
             payload={
+                "stage": "draft",
                 "target_type": row.target_type,
                 "verdict": row.verdict,
                 "weight": round(float(row.weight or 1.0), 3),
@@ -442,6 +573,10 @@ class PerformanceService:
             },
         )
         return True
+
+    def _record_weigher_usage(self, run_id: int, usage: dict[str, Any]) -> None:
+        if any(isinstance(value, (int, float)) and value for value in usage.values()):
+            self._record_agent(run_id, "weigher", usage)
 
     # ---- performance metrics -------------------------------------------
 

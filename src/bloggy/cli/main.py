@@ -635,6 +635,19 @@ def video(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
     quality: str = typer.Option("final", "--quality", help="draft or final."),
+    with_audio: bool = typer.Option(
+        False,
+        "--with-audio/--no-audio",
+        help="Synthesize synced scene narration and mux it into the video.",
+    ),
+    voice: str | None = typer.Option(
+        None,
+        "--voice",
+        help="Voice id from the connected TTS provider (required with --with-audio if no default).",
+    ),
+    tts_provider: str | None = typer.Option(
+        None, "--tts-provider", help="Connected TTS provider: elevenlabs or fish."
+    ),
     wait: bool = typer.Option(False, "--wait", help="Wait for the render to finish."),
 ) -> None:
     """Render the article's storyboard as a Manim explainer video."""
@@ -642,7 +655,14 @@ def video(
     def run() -> dict[str, Any]:
         client.ensure_daemon()
         return client.request(
-            "POST", f"/api/v1/runs/{run_id}/video", json_body={"quality": quality}
+            "POST",
+            f"/api/v1/runs/{run_id}/video",
+            json_body={
+                "quality": quality,
+                "include_audio": with_audio,
+                "tts_provider": tts_provider,
+                "voice_id": voice,
+            },
         )
 
     data = _guard(run)
@@ -783,9 +803,25 @@ def _print_run(data: dict[str, Any]) -> None:
             reason_text = "; ".join(item.get("reasons") or [])
             comment = item.get("comment") or ""
             note = " — ".join(part for part in (reason_text, comment) if part)
+            stage = item.get("stage") or ""
+            stage_tag = f"[{stage}] " if stage else ""
+            run_ids = item.get("run_ids") or []
+            combined_tag = (
+                f" [combined runs {', '.join(f'#{rid}' for rid in run_ids)}]"
+                if len(run_ids) > 1
+                else ""
+            )
+            section_heading = item.get("section_heading") or ""
+            section_tag = f" § {section_heading}" if section_heading else ""
+            cats = item.get("category_labels") or item.get("categories") or []
+            cat_tag = f" [{', '.join(cats)}]" if cats else ""
+            quote = (item.get("quote") or "").strip()
+            quote_tag = f' "{quote[:90]}"' if quote else ""
             typer.echo(
-                f"  [{item.get('id')}] {target} {item.get('verdict')} "
+                f"  [{item.get('id')}] {stage_tag}{target} {item.get('verdict')}"
+                f"{section_tag}{combined_tag}{cat_tag} "
                 f"(weight {weight:.2f}, {origin})"
+                + quote_tag
                 + (f": {note}" if note else "")
             )
     if data.get("usage"):
@@ -939,6 +975,9 @@ def retry_research(
 def accept(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
+    category: list[str] | None = typer.Option(
+        None, "--category", "-c", help="Feedback category (repeatable)."
+    ),
     reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
     comment: str | None = typer.Option(None, "--comment"),
 ) -> None:
@@ -949,7 +988,11 @@ def accept(
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/research/accept",
-            json_body={"reasons": reason or [], "comment": comment},
+            json_body={
+                "categories": category or [],
+                "reasons": reason or [],
+                "comment": comment,
+            },
         )
 
     data = _guard(run)
@@ -963,6 +1006,9 @@ def accept(
 def reject(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
+    category: list[str] | None = typer.Option(
+        None, "--category", "-c", help="Feedback category (repeatable)."
+    ),
     reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
     comment: str | None = typer.Option(None, "--comment"),
 ) -> None:
@@ -973,7 +1019,11 @@ def reject(
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/research/reject",
-            json_body={"reasons": reason or [], "comment": comment},
+            json_body={
+                "categories": category or [],
+                "reasons": reason or [],
+                "comment": comment,
+            },
         )
 
     data = _guard(run)
@@ -987,6 +1037,9 @@ def reject(
 def article_accept(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
+    category: list[str] | None = typer.Option(
+        None, "--category", "-c", help="Feedback category (repeatable)."
+    ),
     reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
     comment: str | None = typer.Option(None, "--comment"),
 ) -> None:
@@ -997,7 +1050,11 @@ def article_accept(
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/article/accept",
-            json_body={"reasons": reason or [], "comment": comment},
+            json_body={
+                "categories": category or [],
+                "reasons": reason or [],
+                "comment": comment,
+            },
         )
 
     data = _guard(run)
@@ -1011,6 +1068,9 @@ def article_accept(
 def article_reject(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
+    category: list[str] | None = typer.Option(
+        None, "--category", "-c", help="Feedback category (repeatable)."
+    ),
     reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
     comment: str | None = typer.Option(None, "--comment"),
 ) -> None:
@@ -1021,7 +1081,11 @@ def article_reject(
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/article/reject",
-            json_body={"reasons": reason or [], "comment": comment},
+            json_body={
+                "categories": category or [],
+                "reasons": reason or [],
+                "comment": comment,
+            },
         )
 
     data = _guard(run)
@@ -1031,17 +1095,58 @@ def article_reject(
         typer.echo(f"Run #{run_id} article rejected.")
 
 
+@app.command("feedback-categories")
+def feedback_categories_cmd(
+    ctx: typer.Context,
+    stage: str | None = typer.Option(None, "--stage", help="Filter by research or draft."),
+) -> None:
+    """List canonical editorial feedback categories."""
+    from bloggy.core.feedback_taxonomy import list_feedback_categories
+
+    rows = list_feedback_categories(stage)
+    if _json(ctx):
+        typer.echo(json.dumps({"categories": rows}, indent=2))
+        return
+    for row in rows:
+        stages = "/".join(row["stages"])
+        typer.echo(f"{row['key']:<20} [{stages:<14}] {row['label']} — {row['description']}")
+
+
 @app.command()
 def feedback(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
-    target: str = typer.Option("article", help="article, section, source, visual or research."),
-    target_id: str | None = typer.Option(None, "--target-id", help="Block or source id."),
+    target: str | None = typer.Option(
+        None,
+        "--target",
+        help="article, section, source, visual, scene, audio or research.",
+    ),
+    target_id: str | None = typer.Option(None, "--target-id", help="Block, scene or source id."),
+    section: str | None = typer.Option(
+        None,
+        "--section",
+        "-s",
+        help="Section heading, 1-based section number, or block id for sectional draft feedback.",
+    ),
+    quote: str = typer.Option(
+        "",
+        "--quote",
+        "-q",
+        help="Quoted passage from the draft; auto-matches the section containing it.",
+    ),
+    category: list[str] | None = typer.Option(
+        None,
+        "--category",
+        "-c",
+        help="Feedback category (repeatable, e.g. tone_style, incorrect_info, vagueness, "
+        "missed_request, source_unreliable).",
+    ),
     verdict: str = typer.Option("note", help="note, accept or reject."),
     reason: list[str] | None = typer.Option(None, "--reason"),
     comment: str = typer.Option("", "--comment"),
 ) -> None:
-    """Record feedback on a run, article, section or source."""
+    """Record feedback on a run, draft section (by --quote or --section), research, or source."""
+    resolved_target = target or ("section" if (quote.strip() or section) else "article")
 
     def run() -> dict[str, Any]:
         client.ensure_daemon()
@@ -1050,8 +1155,11 @@ def feedback(
             "/api/v1/feedback",
             json_body={
                 "run_id": run_id,
-                "target_type": target,
+                "target_type": resolved_target,
                 "target_id": target_id,
+                "section": section,
+                "quote": quote,
+                "categories": category or [],
                 "verdict": verdict,
                 "reasons": reason or [],
                 "comment": comment,
@@ -1066,8 +1174,55 @@ def feedback(
         source = data.get("weight_source") or "default"
         model = data.get("weight_model")
         basis = f"{source}: {model}" if model else source
+        actual_target = data.get("target_type") or resolved_target
+        sec_name = data.get("section_heading")
+        loc = f"{actual_target} ({sec_name})" if sec_name else actual_target
+        cats = data.get("category_labels") or []
+        cat_text = f" [{', '.join(cats)}]" if cats else ""
         typer.echo(
-            f"Feedback recorded on {target} (weight {float(weight):.2f}, {basis})."
+            f"Feedback recorded on {loc}{cat_text} (weight {float(weight):.2f}, {basis})."
+        )
+
+
+@app.command("research-feedback")
+def research_feedback_combined(
+    ctx: typer.Context,
+    run_ids: list[int] = typer.Argument(..., help="Two or more run ids to review together."),
+    verdict: str = typer.Option("note", help="note, accept or reject."),
+    category: list[str] | None = typer.Option(
+        None, "--category", "-c", help="Feedback category (repeatable)."
+    ),
+    reason: list[str] | None = typer.Option(None, "--reason", help="Repeatable reason."),
+    comment: str = typer.Option("", "--comment", help="Combined feedback across these briefs."),
+) -> None:
+    """Record one combined research feedback signal across multiple research runs."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            "/api/v1/research/feedback",
+            json_body={
+                "run_ids": run_ids,
+                "verdict": verdict,
+                "categories": category or [],
+                "reasons": reason or [],
+                "comment": comment,
+            },
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+    else:
+        weight = data.get("weight", 1.0)
+        source = data.get("weight_source") or "default"
+        model = data.get("weight_model")
+        basis = f"{source}: {model}" if model else source
+        joined = ", ".join(f"#{rid}" for rid in data.get("run_ids") or run_ids)
+        typer.echo(
+            f"Combined research {verdict} recorded across {joined} "
+            f"(weight {float(weight):.2f}, {basis})."
         )
 
 
@@ -1230,6 +1385,12 @@ def source(
     source_id: int = typer.Argument(..., help="Source id."),
     accept: bool = typer.Option(False, "--accept"),
     reject: bool = typer.Option(False, "--reject"),
+    category: list[str] | None = typer.Option(
+        None,
+        "--category",
+        "-c",
+        help="Feedback category (e.g. source_unreliable, source_outdated).",
+    ),
     note: str | None = typer.Option(None, "--note"),
 ) -> None:
     """Accept or reject one source on a run."""
@@ -1243,7 +1404,7 @@ def source(
         return client.request(
             "PATCH",
             f"/api/v1/runs/{run_id}/sources/{source_id}",
-            json_body={"status": status, "note": note},
+            json_body={"status": status, "note": note, "categories": category or []},
         )
 
     data = _guard(run)
@@ -1574,9 +1735,20 @@ def wordpress_status(ctx: typer.Context) -> None:
     if _json(ctx):
         typer.echo(json.dumps(data, indent=2))
     else:
-        typer.echo(
-            f"connected  {data.get('url') or '-'}\nusername   {data.get('username') or '-'}"
-        )
+        lines = [
+            f"connected  {'yes' if data.get('connected') else 'no'}",
+            f"mode       {data.get('mode') or 'rest'}",
+            f"url        {data.get('url') or '-'}",
+        ]
+        if data.get("mode") == "cli":
+            lines.append(f"wp_cli     {data.get('wp_cli') or '-'}")
+            if data.get("path"):
+                lines.append(f"path       {data['path']}")
+            if data.get("ssh"):
+                lines.append(f"ssh        {data['ssh']}")
+        else:
+            lines.append(f"username   {data.get('username') or '-'}")
+        typer.echo("\n".join(lines))
 
 
 @wordpress_app.command("disconnect")
@@ -1594,6 +1766,35 @@ def wordpress_disconnect(ctx: typer.Context) -> None:
         typer.echo("WordPress disconnected.")
 
 
+@tts_app.command("voices")
+def tts_voices(
+    ctx: typer.Context,
+    provider: str | None = typer.Option(None, "--provider", help="elevenlabs or fish."),
+) -> None:
+    """List available voice ids from the connected TTS provider."""
+    query = f"?provider={provider}" if provider else ""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("GET", f"/api/v1/connectors/tts/voices{query}"),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    if not data.get("connected"):
+        typer.echo(data.get("error") or "No TTS provider connected.", err=True)
+        raise typer.Exit(code=1)
+    voices = data.get("voices") or []
+    if not voices:
+        typer.echo(data.get("error") or "No voices available from the connected provider.")
+        return
+    typer.echo(f"Provider: {data.get('provider')}")
+    for item in voices:
+        name = f"  ({item['name']})" if item.get("name") else ""
+        typer.echo(f"  {item['id']}{name}")
+
+
 @app.command()
 def publish(
     ctx: typer.Context,
@@ -1601,6 +1802,11 @@ def publish(
     target: str = typer.Option("wordpress", "--target", help="wordpress or manual."),
     mode: str = typer.Option("draft", "--mode", help="draft, publish or manual."),
     url: str | None = typer.Option(None, "--url", help="Published URL for manual marking."),
+    include_audio: bool = typer.Option(
+        True,
+        "--include-audio/--no-audio",
+        help="Attach ready narration audio as a WordPress audio block (never video).",
+    ),
 ) -> None:
     """Publish an article to WordPress or mark it published manually."""
     data = _guard(
@@ -1609,7 +1815,12 @@ def publish(
             client.request(
                 "POST",
                 f"/api/v1/runs/{run_id}/publish",
-                json_body={"target": target, "mode": mode, "url": url},
+                json_body={
+                    "target": target,
+                    "mode": mode,
+                    "url": url,
+                    "include_audio": include_audio,
+                },
                 timeout=300.0,
             ),
         )[1]

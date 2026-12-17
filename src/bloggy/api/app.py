@@ -120,6 +120,16 @@ def register_web(app: FastAPI) -> None:
 
         @app.get("/{path:path}", include_in_schema=False)
         def spa(path: str, request: Request) -> Response:
+            if path == "api" or path.startswith("api/"):
+                return JSONResponse(
+                    status_code=404,
+                    content={
+                        "detail": (
+                            f"API endpoint '/{path}' not found. "
+                            "Restart the Bloggy daemon if you recently updated Bloggy."
+                        )
+                    },
+                )
             candidate = (WEB_DIST / path).resolve()
             if path and candidate.is_file() and WEB_DIST.resolve() in candidate.parents:
                 return _with_token_cookie(request, FileResponse(candidate))

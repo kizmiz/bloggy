@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import zipfile
 from collections.abc import Iterator
+from io import BytesIO
 from pathlib import Path
 
 import pytest
@@ -23,11 +26,18 @@ from bloggy.core.assets import LocalAssetStore
 from bloggy.core.config import Config, Defaults
 from bloggy.core.db import session_scope
 from bloggy.core.repositories import EventRepository
+from bloggy.providers.tts import TTSResult, Voice, capabilities_for
 from bloggy.services.research import ResearchService
 from bloggy.services.video import InvalidState, VideoService
 from bloggy.video.compiler import compile_storyboard
 from bloggy.video.renderer import NETWORK_GUARD, RenderCancelled, RenderError, RenderOutput
-from bloggy.video.storyboard import StoryboardError, normalize_storyboard, validate_storyboard
+from bloggy.video.storyboard import (
+    MANIM_CREDIT,
+    StoryboardError,
+    normalize_storyboard,
+    render_srt,
+    validate_storyboard,
+)
 
 
 def _config() -> Config:
@@ -412,3 +422,311 @@ def test_video_api_flow(video_client: TestClient, auth: dict[str, str]) -> None:
     assert (
         video_client.get("/api/v1/runs/9999/video", headers=auth).json()["video"] is None
     )
+
+    srt_response = video_client.get(
+        f"/api/v1/runs/{run_id}/video/file?kind=subtitles", headers=auth
+    )
+    assert srt_response.status_code == 200
+    assert srt_response.headers["content-type"].startswith("application/x-subrip")
+    assert "-->" in srt_response.text
+
+
+def test_mlexplained_scene_kinds_compile_without_burned_captions() -> None:
+    raw = {
+        "title": "Why MSE moves",
+        "scenes": [
+            {
+                "heading": "One outlier drags the mean",
+                "narration": "Start with five numbers. (beat) Add one hundred and watch it pull.",
+                "kind": "numberline",
+                "values": [1, 2, 3, 4, 5, 100],
+                "highlight_index": 5,
+                "marker": 3.0,
+                "marker_after": 19.2,
+                "source": "toy data — illustrative",
+                "takeaway": "Squaring amplifies outliers.",
+                "accent": "red",
+            },
+            {
+                "heading": "Loss curves compared",
+                "narration": "Notice how MSE curves upward while MAE stays linear.",
+                "kind": "graph",
+                "x_label": "Error $r$",
+                "y_label": "Loss",
+                "series": [
+                    {"label": "MSE", "color": "cyan", "points": [[-2, 4], [0, 0], [2, 4]]},
+                    {"label": "MAE", "color": "amber", "points": [[-2, 2], [0, 0], [2, 2]]},
+                ],
+                "highlight_point": [2, 4],
+                "highlight_label": "r = 2",
+                "source": "toy data — illustrative",
+                "accent": "cyan",
+            },
+            {
+                "heading": "Pause and predict",
+                "narration": "Which loss moves less when a single point jumps to one hundred?",
+                "kind": "quiz",
+                "question": "Which estimator stays near the cluster?",
+                "items": ["Mean (MSE)", "Median (MAE)", "Mode"],
+                "answer_index": 1,
+                "accent": "amber",
+            },
+            {
+                "heading": "On-policy token loop",
+                "narration": "The student rolls out tokens and the teacher scores every step.",
+                "kind": "flow",
+                "items": ["Prompt", "Student rollout", "Teacher KL", "Update"],
+                "values": [0, -0.4, 0.9, 1.2],
+                "highlight_index": 2,
+                "source": "Qwen3 Technical Report, Table 21",
+                "accent": "green",
+            },
+        ],
+    }
+    validated = validate_storyboard(raw)
+    assert [s["kind"] for s in validated["scenes"]] == [
+        "numberline",
+        "graph",
+        "quiz",
+        "flow",
+    ]
+    compiled = compile_storyboard(validated, title="Why MSE moves", use_tex=True)
+    compile(compiled.source, "<storyboard>", "exec")
+    for expected in (
+        "def _graph",
+        "def _numberline",
+        "def _quiz",
+        "def _flow",
+        "def _ax_check",
+        "def _place_axis_labels",
+        "def _mix",
+        "def _source_line",
+    ):
+        assert expected in compiled.source
+    # Owner rule: never burn captions into the video frame.
+    assert "def _caption" not in compiled.source
+
+    srt = render_srt(validated)
+    assert "00:00:03,000 -->" in srt
+    assert "(beat)" not in srt
+    assert "Start with five numbers." in srt
+
+
+def test_mlexplained_scene_validation_errors() -> None:
+    with pytest.raises(StoryboardError):
+        validate_storyboard(
+            {"scenes": [{"heading": "Bad graph", "narration": "n", "kind": "graph"}]}
+        )
+    with pytest.raises(StoryboardError):
+        validate_storyboard(
+            {
+                "scenes": [
+                    {
+                        "heading": "Bad numberline",
+                        "narration": "n",
+                        "kind": "numberline",
+                        "values": [1],
+                    }
+                ]
+            }
+        )
+    with pytest.raises(StoryboardError):
+        validate_storyboard(
+            {
+                "scenes": [
+                    {
+                        "heading": "Bad quiz",
+                        "narration": "n",
+                        "kind": "quiz",
+                        "question": "Pick one",
+                        "items": ["A", "B"],
+                        "answer_index": 5,
+                    }
+                ]
+            }
+        )
+    with pytest.raises(StoryboardError):
+        validate_storyboard(
+            {
+                "scenes": [
+                    {
+                        "heading": "Bad flow",
+                        "narration": "n",
+                        "kind": "flow",
+                        "items": ["Only one"],
+                    }
+                ]
+            }
+        )
+
+
+def test_export_bundle_includes_srt_and_manim_credit(db: str, home: Path) -> None:
+    service = ResearchService(
+        config=_config(),
+        search_factory=lambda config: FakeSearch(),
+        researcher=fake_researcher_factory(),
+        drafter=fake_drafter_factory(),
+        seo=fake_seo_factory(),
+        refiner=fake_refiner_factory(),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    raw_zip = service.export_bundle(run["id"])
+    with zipfile.ZipFile(BytesIO(raw_zip), "r") as archive:
+        names = set(archive.namelist())
+        assert "video/subtitles.srt" in names
+        srt = archive.read("video/subtitles.srt").decode("utf-8")
+        assert "-->" in srt
+        metadata = json.loads(archive.read("metadata.json").decode("utf-8"))
+        assert metadata["manim_credit"] == MANIM_CREDIT
+
+
+class _FakeSyncTTS:
+    name = "elevenlabs"
+    capabilities = capabilities_for("elevenlabs")
+
+    def __init__(self, voices: list[Voice], durations: list[float] | None = None) -> None:
+        self._voices = voices
+        self._durations = list(durations or [5.0, 7.5])
+        self.calls: list[tuple[str, str, str]] = []
+
+    def list_voices(self) -> list[Voice]:
+        return list(self._voices)
+
+    def synthesize(self, script: str, voice: str, fmt: str = "mp3") -> TTSResult:
+        idx = len(self.calls)
+        self.calls.append((script, voice, fmt))
+        dur = self._durations[idx] if idx < len(self._durations) else 4.5
+        return TTSResult(
+            audio=f"audio-clip-{idx}".encode(),
+            chars=len(script),
+            cost_usd=round(len(script) * 0.00015, 6),
+            format=fmt,
+            duration_s=dur,
+        )
+
+
+def test_video_with_audio_requires_available_voice_from_connected_provider(
+    db: str, home: Path
+) -> None:
+    run_id = _drafted_run(db)
+    assets = LocalAssetStore(home / "assets")
+
+    # 1. No TTS provider connected at all.
+    cfg_no_tts = _config()
+    cfg_no_tts.voice_consent = True
+    no_tts_service = VideoService(
+        config=cfg_no_tts, renderer=FakeRenderer(), assets=assets
+    )
+    with pytest.raises(InvalidState, match="No TTS voice provider is connected"):
+        no_tts_service.start_render(run_id, include_audio=True)
+
+    # 2. Connected provider returns no voices.
+    cfg = _config()
+    cfg.tts_provider = "elevenlabs"
+    cfg.voice_consent = True
+    empty_provider = _FakeSyncTTS(voices=[])
+    service_empty = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=assets,
+        tts_factory=lambda name, c: empty_provider,
+    )
+    with pytest.raises(InvalidState, match="returned no available voices"):
+        service_empty.start_render(run_id, include_audio=True, voice_id="v1")
+
+    # 3. Connected provider has voices, but no voice_id supplied/configured.
+    provider = _FakeSyncTTS(voices=[Voice(id="v1", name="Host")])
+    service = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=assets,
+        tts_factory=lambda name, c: provider,
+    )
+    with pytest.raises(ValueError, match="voice id from elevenlabs is required"):
+        service.start_render(run_id, include_audio=True)
+
+    # 4. Unknown voice_id not in connected provider's voices.
+    with pytest.raises(ValueError, match="not available from connected provider"):
+        service.start_render(run_id, include_audio=True, voice_id="missing-voice")
+
+    # 5. Missing voice consent.
+    cfg_no_consent = _config()
+    cfg_no_consent.tts_provider = "elevenlabs"
+    cfg_no_consent.voice_consent = False
+    service_no_consent = VideoService(
+        config=cfg_no_consent,
+        renderer=FakeRenderer(),
+        assets=assets,
+        tts_factory=lambda name, c: provider,
+    )
+    with pytest.raises(InvalidState, match="consent"):
+        service_no_consent.start_render(run_id, include_audio=True, voice_id="v1")
+
+
+def test_video_with_audio_syncs_scene_timings_muxes_and_updates_srt(
+    db: str, home: Path
+) -> None:
+    run_id = _drafted_run(db)
+    assets = LocalAssetStore(home / "assets")
+    cfg = _config()
+    cfg.tts_provider = "elevenlabs"
+    cfg.voice_consent = True
+
+    provider = _FakeSyncTTS(
+        voices=[Voice(id="voice-42", name="Host")],
+        durations=[4.2, 6.8],
+    )
+    built_calls: list[tuple[list[tuple[Path, float, float]], float]] = []
+    mux_calls: list[tuple[Path, Path]] = []
+
+    def fake_builder(
+        clips: list[tuple[Path, float, float]], total_s: float, out: Path
+    ) -> Path:
+        built_calls.append((list(clips), total_s))
+        out.write_bytes(b"synced-mp3-track")
+        return out
+
+    def fake_muxer(video_path: Path, audio_path: Path, out: Path) -> Path:
+        mux_calls.append((video_path, audio_path))
+        out.write_bytes(video_path.read_bytes() + b"+audio:" + audio_path.read_bytes())
+        return out
+
+    service = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=assets,
+        tts_factory=lambda name, c: provider,
+        audio_builder=fake_builder,
+        audio_muxer=fake_muxer,
+    )
+    started = service.start_render(
+        run_id, quality="final", include_audio=True, voice_id="voice-42"
+    )
+    assert started["include_audio"] is True
+    assert started["voice_id"] == "voice-42"
+    done = wait_video(service, run_id, "ready")
+    assert done["has_final"] is True
+
+    # Both preview and final MP4s were muxed with the synced audio track.
+    assert len(mux_calls) == 2
+    final_path, _ = service.file_path(run_id, "final")
+    assert b"+audio:synced-mp3-track" in Path(final_path).read_bytes()
+
+    # Synced audio track itself is stored and accessible.
+    audio_path, audio_mime = service.file_path(run_id, "audio")
+    assert audio_mime == "audio/mpeg"
+    assert Path(audio_path).read_bytes() == b"synced-mp3-track"
+
+    # Timeline slots match exact clip durations + 0.65s tail pad starting after 3.0s title.
+    assert len(built_calls) == 1
+    clips, _ = built_calls[0]
+    assert clips[0][1] == 3.0
+    assert clips[0][2] == pytest.approx(4.85, abs=0.01)
+
+    # SRT subtitles reflect the synced start timestamp (00:00:03,000 --> 00:00:07,200).
+    srt_path, _ = service.file_path(run_id, "subtitles")
+    srt_text = Path(srt_path).read_text(encoding="utf-8")
+    assert "00:00:03,000 -->" in srt_text
+    assert "00:00:07,200" in srt_text

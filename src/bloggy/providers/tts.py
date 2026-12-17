@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Protocol
 
@@ -222,3 +223,67 @@ def get_tts_provider(name: str, config: Config | None = None) -> TTSProvider:
             f"No API key for {name}. Add it in `bloggy init` or set the env variable."
         )
     return cls(key)
+
+
+def resolve_connected_tts_provider(
+    config: Config,
+    provider: str | None = None,
+    *,
+    require_key: bool = True,
+) -> str:
+    """Resolve the active connected TTS provider name, or raise TTSError if none is connected."""
+    explicit = (provider or "").strip().lower()
+    if explicit:
+        if explicit not in TTS_PROVIDERS:
+            raise ValueError(f"Unknown TTS provider: {explicit}")
+        if require_key and not get_key(explicit):
+            raise TTSError(
+                f"TTS provider '{explicit}' is not connected. Add its API key in Connectors "
+                "or `bloggy tts setup`."
+            )
+        return explicit
+    configured = (config.tts_provider or "").strip().lower()
+    if configured and configured in TTS_PROVIDERS:
+        if not require_key or get_key(configured):
+            return configured
+    for candidate in ("elevenlabs", "fish"):
+        if get_key(candidate):
+            return candidate
+    raise TTSError(
+        "No TTS voice provider is connected. Connect ElevenLabs or Fish Audio before "
+        "attaching audio to video."
+    )
+
+
+def verify_tts_voice(
+    provider_name: str,
+    voice_id: str | None,
+    *,
+    config: Config,
+    provider_factory: Callable[[str, Config], TTSProvider] | None = None,
+) -> tuple[TTSProvider, Voice, list[Voice]]:
+    """Verify that a voice id is available from the connected TTS provider."""
+    factory = provider_factory or get_tts_provider
+    client = factory(provider_name, config)
+    voices = [v for v in client.list_voices() if (v.id or "").strip()]
+    if not voices:
+        raise TTSError(
+            f"Connected TTS provider '{provider_name}' returned no available voices."
+        )
+    wanted = (voice_id or "").strip()
+    if not wanted:
+        sample = ", ".join(
+            f"{v.id} ({v.name})" if v.name else v.id for v in voices[:5]
+        )
+        raise ValueError(
+            f"A voice id from {provider_name} is required when audio is attached to video. "
+            f"Available voices: {sample}."
+        )
+    for voice in voices:
+        if voice.id == wanted:
+            return client, voice, voices
+    sample = ", ".join(f"{v.id} ({v.name})" if v.name else v.id for v in voices[:5])
+    raise ValueError(
+        f"Voice id '{wanted}' is not available from connected provider '{provider_name}'. "
+        f"Available voices: {sample}."
+    )

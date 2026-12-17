@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from bloggy.core.config import Config, load_config
+from bloggy.core.feedback_taxonomy import CATEGORY_BY_KEY, category_labels
 from bloggy.core.secrets import get_key
 
 log = logging.getLogger("bloggy.decisions")
@@ -31,11 +32,11 @@ SIGNIFICANCE_CRITERIA = [
     "1 — Minor: accepting or rejecting one individual source, or a small isolated note on a "
     "block/scene/visual/audio that lacks broader reasoning.",
     "2 — Moderate: accepting a research brief, approving an article, a concrete "
-    "section/scene/visual/audio note that says what to change, or an approval with some rationale.",
+    "section/scene/visual/audio/research note saying what to change, or a reasoned approval.",
     "3 — Important: rejecting a research brief, rejecting an article, publishing an article, "
-    "or a substantive note with clear editorial reasoning.",
-    "4 — Critical: final article rejection (or a strongly reasoned research rejection) with "
-    "explicit reasons and/or an editor note that should steer future runs.",
+    "combined feedback across multiple research briefs, or a substantive reasoned note.",
+    "4 — Critical: final article rejection, or a strongly reasoned research rejection / combined "
+    "multi-research critique with explicit reasons or an editor note to steer future runs.",
 ]
 
 
@@ -97,33 +98,91 @@ def _heuristic_profile(
     verdict: str,
     reasons: list[str] | None,
     comment: str,
+    *,
+    run_count: int = 1,
+    categories: list[str] | None = None,
+    quote: str = "",
 ) -> tuple[float, float, str]:
     target = (target_type or "").strip().lower()
     decision = (verdict or "").strip().lower()
-    has_detail = bool(reasons) or bool((comment or "").strip())
+    cats = [c for c in (categories or []) if c in CATEGORY_BY_KEY]
+    has_detail = (
+        bool(reasons)
+        or bool((comment or "").strip())
+        or bool(cats)
+        or bool((quote or "").strip())
+    )
+    combined = run_count > 1
 
     if target == "article":
         if decision == "reject":
-            return (4.0 if has_detail else 3.0), 0.85, "final article rejection"
-        if decision == "published":
-            return 3.0, 0.8, "article published"
-        if decision == "accept":
-            return 2.0, 0.75, "article acceptance"
-        return (2.0 if has_detail else 0.0), 0.65, "article note"
-    if target == "research":
-        if decision == "reject":
-            return (3.0 if has_detail else 2.0), 0.8, "research rejection"
-        if decision == "accept":
-            return 2.0, 0.75, "research acceptance"
-        return (2.0 if has_detail else 0.0), 0.65, "research note"
-    if target == "source":
-        persistence = 0.55 if (comment or "").strip() else 0.45
-        return 1.0, persistence, "individual source decision"
-    if target == "section":
-        return (2.0 if has_detail else 0.0), 0.7, "section note"
-    if target in ("scene", "visual", "audio"):
-        return (2.0 if has_detail else 0.0), 0.65, f"{target} note"
-    return (2.0 if has_detail else 0.0), 0.6, "editorial note"
+            sig, pers, label = (4.0 if has_detail else 3.0), 0.85, "final article rejection"
+        elif decision == "published":
+            sig, pers, label = 3.0, 0.8, "article published"
+        elif decision == "accept":
+            sig, pers, label = (
+                (2.5 if has_detail else 2.0),
+                (0.8 if has_detail else 0.75),
+                "article acceptance",
+            )
+        else:
+            sig, pers, label = (2.0 if has_detail else 0.0), 0.65, "article note"
+    elif target == "research":
+        if combined:
+            if decision == "reject":
+                sig, pers, label = (
+                    (4.0 if has_detail else 3.0),
+                    0.9 if has_detail else 0.85,
+                    f"combined research rejection across {run_count} runs",
+                )
+            elif decision == "accept":
+                sig, pers, label = (
+                    (3.0 if has_detail else 2.5),
+                    0.82 if has_detail else 0.78,
+                    f"combined research acceptance across {run_count} runs",
+                )
+            else:
+                sig, pers, label = (
+                    (3.0 if has_detail else 0.0),
+                    0.85 if has_detail else 0.6,
+                    f"combined research note across {run_count} runs",
+                )
+        elif decision == "reject":
+            sig, pers, label = (3.0 if has_detail else 2.0), 0.8, "research rejection"
+        elif decision == "accept":
+            sig, pers, label = (
+                (2.5 if has_detail else 2.0),
+                (0.78 if has_detail else 0.75),
+                "research acceptance",
+            )
+        else:
+            sig, pers, label = (2.0 if has_detail else 0.0), 0.65, "research note"
+    elif target == "source":
+        sig = 1.0
+        pers = 0.55 if has_detail else 0.45
+        label = "individual source decision"
+    elif target == "section":
+        sig = (2.5 if (quote or "").strip() and has_detail else 2.0) if has_detail else 0.0
+        pers = 0.75 if (quote or "").strip() else 0.7
+        label = "quoted section feedback" if (quote or "").strip() else "section note"
+    elif target in ("scene", "visual", "audio"):
+        sig, pers, label = (2.0 if has_detail else 0.0), 0.65, f"{target} note"
+    else:
+        sig, pers, label = (2.0 if has_detail else 0.0), 0.6, "editorial note"
+
+    if cats:
+        cat_sig = max(CATEGORY_BY_KEY[c].significance for c in cats)
+        cat_pers = max(CATEGORY_BY_KEY[c].persistence for c in cats)
+        if target == "source":
+            # Categorized source drops (e.g. source_unreliable) outweigh bare toggles.
+            sig = max(sig, min(cat_sig, 2.5))
+            pers = max(pers, min(cat_pers, 0.8))
+        else:
+            sig = max(sig, cat_sig)
+            pers = max(pers, cat_pers)
+        label = f"{label} [{', '.join(category_labels(cats))}]"
+
+    return sig, pers, label
 
 
 def heuristic_weight(
@@ -132,17 +191,26 @@ def heuristic_weight(
     verdict: str,
     reasons: list[str] | None = None,
     comment: str = "",
+    run_count: int = 1,
+    categories: list[str] | None = None,
+    quote: str = "",
     note: str | None = None,
     error: str | None = None,
     attempted_model: str | None = None,
 ) -> DecisionWeight:
     significance, persistence, label = _heuristic_profile(
-        target_type, verdict, reasons, comment
+        target_type,
+        verdict,
+        reasons,
+        comment,
+        run_count=run_count,
+        categories=categories,
+        quote=quote,
     )
     weight = weight_from_signals(significance, 1.0, persistence)
     rationale = (
         f"Heuristic: {target_type} {verdict} — {label} "
-        f"(significance {significance:.0f}/4, persistence {persistence:.2f})."
+        f"(significance {significance:.1f}/4, persistence {persistence:.2f})."
     )
     if note:
         rationale = f"{rationale} {note}"
@@ -197,6 +265,8 @@ def _build_request(
     reasons: list[str] | None,
     comment: str,
     context: dict[str, Any] | None,
+    categories: list[str] | None = None,
+    quote: str = "",
 ) -> Any:
     from pydantic_ai.models.decision import (
         ChoiceQuestion,
@@ -206,13 +276,19 @@ def _build_request(
         ScoreQuestion,
     )
 
+    decision_block: dict[str, Any] = {
+        "target_type": target_type,
+        "verdict": verdict,
+        "reasons": list(reasons or []),
+        "comment": comment or "",
+    }
+    if categories:
+        decision_block["categories"] = list(categories)
+        decision_block["category_labels"] = category_labels(categories)
+    if quote:
+        decision_block["quote"] = quote
     state = {
-        "decision": {
-            "target_type": target_type,
-            "verdict": verdict,
-            "reasons": list(reasons or []),
-            "comment": comment or "",
-        },
+        "decision": decision_block,
         "context": context or {},
     }
     questions = {
@@ -220,10 +296,16 @@ def _build_request(
             instructions=(
                 "Score how important this editor decision is as a learning signal for how the "
                 "researcher, drafter and SEO agents should work on future runs. Base the score "
-                "on finality, blast radius and how clearly the reasons/comment express a "
-                "reusable editorial preference. Final article rejection belongs near the top; "
-                "accepting or rejecting a single source or an isolated small note belongs near "
-                "the bottom. Ignore whether you personally agree with the editor."
+                "on finality, blast radius and how clearly the reasons/comment/categories express "
+                "a reusable editorial preference. Feedback spans two stages (research vs draft), "
+                "and combined feedback synthesized across multiple research runs (combined=true, "
+                "run_count > 1) indicates a cross-run pattern deserving higher significance than "
+                "a single-run note. Factual errors (incorrect_info), unreliable/inaccurate "
+                "sources (source_unreliable), and missing the user's request (missed_request) "
+                "are high-significance signals; tone_style and vagueness on quoted sections are "
+                "durable craft signals. Final article rejection belongs near the top; accepting "
+                "or rejecting a single unannotated source belongs near the bottom. Ignore whether "
+                "you personally agree with the editor."
             ),
             criteria=list(SIGNIFICANCE_CRITERIA),
         ),
@@ -354,12 +436,22 @@ def weigh_decision(
     reasons: list[str] | None = None,
     comment: str = "",
     context: dict[str, Any] | None = None,
+    categories: list[str] | None = None,
+    quote: str = "",
     config: Config | None = None,
     api_key: str | None = None,
     decision_model: str | None = None,
 ) -> tuple[DecisionWeight, dict[str, Any]]:
     """Score one editorial decision and return its weight metadata plus model usage."""
     config = config or load_config()
+    ctx = context or {}
+    cats = list(categories) if categories is not None else list(ctx.get("categories") or [])
+    quoted = quote or str(ctx.get("quote") or "")
+    raw_count = ctx.get("run_count", 1)
+    try:
+        run_count = max(1, int(raw_count))
+    except (TypeError, ValueError):
+        run_count = 1
     model_name = (
         decision_model if decision_model is not None else (config.decision_model or "")
     ).strip()
@@ -370,6 +462,9 @@ def weigh_decision(
                 verdict=verdict,
                 reasons=reasons,
                 comment=comment,
+                run_count=run_count,
+                categories=cats,
+                quote=quoted,
                 note="Decision model disabled; using heuristic weights.",
             ),
             {},
@@ -382,6 +477,9 @@ def weigh_decision(
                 verdict=verdict,
                 reasons=reasons,
                 comment=comment,
+                run_count=run_count,
+                categories=cats,
+                quote=quoted,
                 note="No OpenRouter key; using heuristic weights.",
             ),
             {},
@@ -392,6 +490,8 @@ def weigh_decision(
         reasons=reasons,
         comment=comment,
         context=context,
+        categories=cats,
+        quote=quoted,
     )
     try:
         response = _decide_with_openrouter(model_name, key, request)
@@ -405,6 +505,9 @@ def weigh_decision(
                 verdict=verdict,
                 reasons=reasons,
                 comment=comment,
+                run_count=run_count,
+                categories=cats,
+                quote=quoted,
                 error=message,
                 attempted_model=model_name,
             ),

@@ -1372,7 +1372,7 @@ def test_wp_cli_resolves_category_name_to_id() -> None:
     assert "--post_category=9" in args
 
 
-def test_init_rejects_unsupported_provider() -> None:
+def test_init_rejects_unsupported_provider(home) -> None:
     import typer
 
     from bloggy.cli.init_cmd import run_init

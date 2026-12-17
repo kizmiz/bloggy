@@ -317,6 +317,133 @@ def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
     assert digest["top"][0]["run_id"] == run_id
 
 
+def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(
+    db: str, home: Path
+) -> None:
+    assets = LocalAssetStore(home / "assets")
+    research = _research(db, assets=assets)
+    run_id = _drafted_run(db, research)
+
+    # Create a ready audio narration track.
+    audio_service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, cfg: FakeTTS(),
+        assets=assets,
+    )
+    audio_service.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    ready_audio = _wait_audio(audio_service, run_id, "ready")
+    assert ready_audio["has_audio"] is True
+
+    # Also render a ready video on the same run — WordPress must NOT upload or embed it.
+    class _QuickRenderer:
+        def render(
+            self,
+            *,
+            source,
+            quality,
+            timeout,
+            cancel,
+            on_progress=None,
+            config_quality="1080p30",
+        ):
+            work = home / f"quick-{quality}"
+            work.mkdir(exist_ok=True)
+            mp4 = work / f"{quality}.mp4"
+            mp4.write_bytes(b"fake-video-mp4")
+            return RenderOutput(path=mp4, log="ok", work_dir=None)
+
+    video_service = VideoService(config=_config(), renderer=_QuickRenderer(), assets=assets)
+    video_service.start_render(run_id, quality="final")
+    deadline = time.time() + 5
+    while time.time() < deadline:
+        v = video_service.latest(run_id)
+        if v and v["status"] == "ready":
+            break
+        time.sleep(0.02)
+    assert video_service.latest(run_id)["has_final"] is True
+
+    class _MediaWordPress(FakeWordPress):
+        def __init__(self) -> None:
+            super().__init__()
+            self.uploads: list[tuple[str, bytes, str]] = []
+
+        def upload_media(
+            self, filename: str, data: bytes, mime_type: str, *, title: str | None = None
+        ) -> dict:
+            self.uploads.append((filename, data, mime_type))
+            return {
+                "id": 99,
+                "source_url": f"https://site.example/wp-content/uploads/{filename}",
+            }
+
+    wp = _MediaWordPress()
+    cfg = _config()
+    cfg.wordpress_url = "https://site.example"
+    cfg.wordpress_username = "editor"
+    perf = PerformanceService(
+        config=cfg,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda c: wp,
+        assets=assets,
+    )
+    pub = perf.publish(run_id, target="wordpress", mode="publish")
+    assert pub["status"] == "published"
+    assert pub["audio_attached"] is True
+    assert pub["audio_url"].endswith(".mp3")
+
+    # Only the audio track was uploaded, never the MP4 video.
+    assert len(wp.uploads) == 1
+    filename, data, mime_type = wp.uploads[0]
+    assert filename.endswith(".mp3")
+    assert mime_type == "audio/mpeg"
+    assert data == b"ID3fake-audio"
+
+    # Post HTML attaches audio strictly as a WordPress audio block (never video).
+    published_html = wp.published[0][1]
+    assert '<!-- wp:audio {"id":99} -->' in published_html
+    assert "<audio controls src=" in published_html
+    assert "<video" not in published_html
+    assert ".mp4" not in published_html
+
+
+def test_wordpress_client_upload_media_rest() -> None:
+    calls: list[tuple[str, str, dict[str, str], bytes]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        calls.append(
+            (request.method, request.url.path, dict(request.headers), request.content)
+        )
+        if request.url.path == "/wp-json/wp/v2/media":
+            return httpx.Response(
+                201,
+                json={
+                    "id": 77,
+                    "source_url": "https://site.example/wp-content/uploads/narration.mp3",
+                },
+            )
+        return httpx.Response(200, json={"id": 77})
+
+    client = WordPressClient(
+        "https://site.example",
+        "editor",
+        "app-pass",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    media = client.upload_media(
+        "narration.mp3", b"mp3-data", "audio/mpeg", title="Episode Audio"
+    )
+    assert media == {
+        "id": 77,
+        "source_url": "https://site.example/wp-content/uploads/narration.mp3",
+    }
+    assert calls[0][0] == "POST"
+    assert calls[0][1] == "/wp-json/wp/v2/media"
+    assert calls[0][2]["content-type"] == "audio/mpeg"
+    assert 'filename="narration.mp3"' in calls[0][2]["content-disposition"]
+    assert calls[0][3] == b"mp3-data"
+
+
 def test_manual_publish_and_dismiss_proposal(db: str) -> None:
     research = _research(db)
     run_id = _drafted_run(db, research)

@@ -111,9 +111,23 @@ def _can_import_manim(python: Path) -> bool:
     return result.returncode == 0
 
 
+def _path_exists(path: Path) -> bool:
+    try:
+        return path.exists()
+    except OSError:
+        return False
+
+
+def _path_is_dir(path: Path) -> bool:
+    try:
+        return path.is_dir()
+    except OSError:
+        return False
+
+
 def render_env_python() -> Path | None:
     for candidate in _candidate_render_pythons():
-        if candidate.exists():
+        if _path_exists(candidate):
             return candidate
     return None
 
@@ -121,7 +135,7 @@ def render_env_python() -> Path | None:
 def resolve_render_python() -> Path | None:
     """The Python that runs Manim: configured/dedicated venv, an existing install, or this one."""
     for candidate in _candidate_render_pythons():
-        if candidate.exists() and _can_import_manim(candidate):
+        if _path_exists(candidate) and _can_import_manim(candidate):
             return candidate
     if _can_import_manim(Path(sys.executable)):
         return Path(sys.executable)
@@ -130,7 +144,7 @@ def resolve_render_python() -> Path | None:
 
 def _latex_bin_dir() -> Path | None:
     tinytex = Path.home() / "tools" / "TinyTeX" / "bin" / "universal-darwin"
-    return tinytex if tinytex.is_dir() else None
+    return tinytex if _path_is_dir(tinytex) else None
 
 
 def render_available() -> tuple[bool, str]:
@@ -148,7 +162,8 @@ def tex_available() -> bool:
         return True
     latex_dir = _latex_bin_dir()
     return bool(
-        latex_dir and ((latex_dir / "pdflatex").exists() or (latex_dir / "latex").exists())
+        latex_dir
+        and (_path_exists(latex_dir / "pdflatex") or _path_exists(latex_dir / "latex"))
     )
 
 
@@ -252,6 +267,121 @@ def probe_duration(video_path: Path) -> float | None:
         return float(result.stdout.strip()) if result.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
         return None
+
+
+def build_synced_audio_track(
+    clips: list[tuple[Path, float, float]],
+    total_duration_s: float,
+    output_path: Path,
+) -> Path:
+    """Assemble per-scene audio clips into one timeline-synced audio track using ffmpeg.
+
+    Each tuple is ``(clip_path, start_s, slot_duration_s)``. Silence segments fill gaps
+    (such as the title card) and scene tail pads so every clip lands at its exact video cue
+    with zero cumulative drift and full voice volume.
+    """
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RenderError("ffmpeg is required to sync audio with video.")
+    if not clips:
+        raise RenderError("No audio clips provided to build synced audio track.")
+
+    ordered = sorted(clips, key=lambda item: item[1])
+    cmd = [ffmpeg, "-y"]
+    filter_parts: list[str] = []
+    concat_inputs: list[str] = []
+    seg_idx = 0
+    cursor = 0.0
+
+    for input_idx, (clip_path, start_s, slot_duration_s) in enumerate(ordered):
+        cmd.extend(["-i", str(clip_path)])
+        gap = round(start_s - cursor, 3)
+        if gap > 0.01:
+            lbl = f"s{seg_idx}"
+            filter_parts.append(
+                f"anullsrc=r=44100:cl=stereo:d={gap:.3f},asetpts=PTS-STARTPTS[{lbl}]"
+            )
+            concat_inputs.append(f"[{lbl}]")
+            seg_idx += 1
+        slot = max(0.1, round(slot_duration_s, 3))
+        lbl = f"s{seg_idx}"
+        filter_parts.append(
+            f"[{input_idx}:a]aresample=44100,"
+            f"aformat=sample_rates=44100:channel_layouts=stereo,"
+            f"apad,atrim=0:{slot:.3f},asetpts=PTS-STARTPTS[{lbl}]"
+        )
+        concat_inputs.append(f"[{lbl}]")
+        seg_idx += 1
+        cursor = start_s + slot
+
+    tail = round(total_duration_s - cursor, 3)
+    if tail > 0.01:
+        lbl = f"s{seg_idx}"
+        filter_parts.append(
+            f"anullsrc=r=44100:cl=stereo:d={tail:.3f},asetpts=PTS-STARTPTS[{lbl}]"
+        )
+        concat_inputs.append(f"[{lbl}]")
+        seg_idx += 1
+
+    filter_parts.append(f"{''.join(concat_inputs)}concat=n={seg_idx}:v=0:a=1[aout]")
+    cmd.extend(
+        [
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[aout]",
+            "-c:a",
+            "libmp3lame",
+            "-q:a",
+            "2",
+            str(output_path),
+        ]
+    )
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RenderError(f"Could not assemble synced audio track: {exc}") from exc
+    if result.returncode != 0 or not output_path.exists():
+        detail = (result.stderr or result.stdout or "").strip()[-500:]
+        raise RenderError(f"ffmpeg failed building synced audio track: {detail}")
+    return output_path
+
+
+def mux_audio_into_video(video_path: Path, audio_path: Path, output_path: Path) -> Path:
+    """Mux a synced audio track into a rendered MP4 without re-encoding video."""
+    ffmpeg = shutil.which("ffmpeg")
+    if ffmpeg is None:
+        raise RenderError("ffmpeg is required to attach audio to video.")
+    cmd = [
+        ffmpeg,
+        "-y",
+        "-i",
+        str(video_path),
+        "-i",
+        str(audio_path),
+        "-map",
+        "0:v:0",
+        "-map",
+        "1:a:0",
+        "-c:v",
+        "copy",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "192k",
+        "-shortest",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise RenderError(f"Could not mux audio into video: {exc}") from exc
+    if result.returncode != 0 or not output_path.exists():
+        detail = (result.stderr or result.stdout or "").strip()[-500:]
+        raise RenderError(f"ffmpeg failed muxing audio into video: {detail}")
+    return output_path
 
 
 class ManimRenderer:

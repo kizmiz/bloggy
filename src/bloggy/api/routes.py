@@ -27,6 +27,7 @@ from bloggy.api.deps import (
 from bloggy.core.assets import get_asset_store
 from bloggy.core.config import ensure_home, load_config, save_config
 from bloggy.core.db import get_engine, session_scope
+from bloggy.core.feedback_taxonomy import list_feedback_categories
 from bloggy.core.repositories import (
     EventRepository,
     ProfileRepository,
@@ -78,6 +79,7 @@ class BriefScopesUpdate(BaseModel):
 
 
 class ResearchVerdict(BaseModel):
+    categories: list[str] = Field(default_factory=list)
     reasons: list[str] = Field(default_factory=list)
     comment: str | None = None
 
@@ -85,10 +87,14 @@ class ResearchVerdict(BaseModel):
 class SourceUpdate(BaseModel):
     status: str
     note: str | None = None
+    categories: list[str] = Field(default_factory=list)
 
 
 class VideoRenderRequest(BaseModel):
     quality: str = "final"
+    include_audio: bool = False
+    tts_provider: str | None = None
+    voice_id: str | None = None
 
 
 class AudioScriptRequest(BaseModel):
@@ -126,6 +132,7 @@ class PublishRequest(BaseModel):
     target: str = "wordpress"
     mode: str = "draft"
     url: str | None = None
+    include_audio: bool = True
 
 
 class ElevenLabsConnectRequest(BaseModel):
@@ -144,9 +151,21 @@ class MetricsRequest(BaseModel):
 
 class FeedbackCreate(BaseModel):
     run_id: int
-    target_type: str
+    target_type: str = "article"
     target_id: str | None = None
     verdict: str = "note"
+    categories: list[str] = Field(default_factory=list)
+    reasons: list[str] = Field(default_factory=list)
+    quote: str = ""
+    section: str | None = None
+    comment: str = ""
+    run_ids: list[int] | None = None
+
+
+class CombinedResearchFeedbackCreate(BaseModel):
+    run_ids: list[int]
+    verdict: str = "note"
+    categories: list[str] = Field(default_factory=list)
     reasons: list[str] = Field(default_factory=list)
     comment: str = ""
 
@@ -486,8 +505,17 @@ def render_video(
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     quality = (body.quality if body else "final") or "final"
+    include_audio = bool(body.include_audio) if body else False
+    tts_provider = body.tts_provider if body else None
+    voice_id = body.voice_id if body else None
     try:
-        return service.start_render(run_id, quality=quality)
+        return service.start_render(
+            run_id,
+            quality=quality,
+            include_audio=include_audio,
+            tts_provider=tts_provider,
+            voice_id=voice_id,
+        )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
@@ -519,6 +547,14 @@ def video_file(
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
+    if kind == "subtitles":
+        return _asset_response(
+            path,
+            media_type,
+            filename=f"bloggy-run-{run_id}.srt",
+            disposition="attachment",
+            request=request,
+        )
     return _asset_response(path, media_type, request=request)
 
 
@@ -573,6 +609,7 @@ def accept_article(
         return service.decide_article(
             run_id,
             "accept",
+            categories=body.categories if body else None,
             reasons=body.reasons if body else None,
             comment=body.comment if body else None,
         )
@@ -590,11 +627,23 @@ def reject_article(
 ) -> dict[str, Any]:
     try:
         return service.decide_article(
-            run_id, "reject", reasons=body.reasons, comment=body.comment
+            run_id,
+            "reject",
+            categories=body.categories,
+            reasons=body.reasons,
+            comment=body.comment,
         )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
+
+
+@router.get("/api/v1/feedback/categories")
+def feedback_categories(
+    stage: str | None = None,
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"categories": list_feedback_categories(stage)}
 
 
 @router.post("/api/v1/feedback", status_code=201)
@@ -609,6 +658,29 @@ def submit_feedback(
             target_type=body.target_type,
             target_id=body.target_id,
             verdict=body.verdict,
+            categories=body.categories,
+            reasons=body.reasons,
+            quote=body.quote,
+            section=body.section,
+            comment=body.comment,
+            run_ids=body.run_ids,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/research/feedback", status_code=201)
+def submit_combined_research_feedback(
+    body: CombinedResearchFeedbackCreate,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.submit_combined_research_feedback(
+            body.run_ids,
+            verdict=body.verdict,
+            categories=body.categories,
             reasons=body.reasons,
             comment=body.comment,
         )
@@ -752,6 +824,7 @@ def accept_research(
         return service.decide_research(
             run_id,
             "accept",
+            categories=body.categories if body else None,
             reasons=body.reasons if body else None,
             comment=body.comment if body else None,
         )
@@ -769,7 +842,11 @@ def reject_research(
 ) -> dict[str, Any]:
     try:
         return service.decide_research(
-            run_id, "reject", reasons=body.reasons, comment=body.comment
+            run_id,
+            "reject",
+            categories=body.categories,
+            reasons=body.reasons,
+            comment=body.comment,
         )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
@@ -785,7 +862,13 @@ def update_source(
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     try:
-        return service.update_source(run_id, source_id, status=body.status, note=body.note)
+        return service.update_source(
+            run_id,
+            source_id,
+            status=body.status,
+            note=body.note,
+            categories=body.categories,
+        )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
@@ -1074,7 +1157,11 @@ def publish_run(
 ) -> dict[str, Any]:
     try:
         result = service.publish(
-            run_id, target=body.target, mode=body.mode, url=body.url
+            run_id,
+            target=body.target,
+            mode=body.mode,
+            url=body.url,
+            include_audio=body.include_audio,
         )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
@@ -1254,3 +1341,17 @@ def disconnect_elevenlabs(tenant: str = Depends(require_auth)) -> dict[str, Any]
     from bloggy.services.connectors import disconnect_elevenlabs as do_disconnect
 
     return do_disconnect()
+
+
+@router.get("/api/v1/connectors/tts/voices")
+def list_tts_voices(
+    provider: str | None = None,
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    from bloggy.services.connectors import list_tts_voices as do_list_voices
+
+    try:
+        return do_list_voices(provider)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise

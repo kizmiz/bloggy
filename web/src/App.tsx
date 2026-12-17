@@ -53,6 +53,11 @@ type SeoReview = {
   issues?: SeoIssue[];
   suggested_feedback?: Feedback[];
 };
+type GraphSeries = {
+  label?: string;
+  color?: string;
+  points?: number[][];
+};
 type Scene = {
   id: string;
   heading: string;
@@ -60,6 +65,25 @@ type Scene = {
   visual: string;
   equations: string[];
   duration: number;
+  kind?: string;
+  items?: string[];
+  items_right?: string[];
+  values?: number[];
+  left_label?: string;
+  right_label?: string;
+  takeaway?: string;
+  accent?: string;
+  source?: string;
+  x_label?: string;
+  y_label?: string;
+  series?: GraphSeries[];
+  highlight_point?: number[] | null;
+  highlight_label?: string;
+  marker?: number | null;
+  marker_after?: number | null;
+  highlight_index?: number | null;
+  question?: string;
+  answer_index?: number | null;
 };
 type Storyboard = { title?: string; scenes?: Scene[] };
 type Video = {
@@ -97,6 +121,55 @@ type Publication = {
   wp_post_id: number | null;
   url: string | null;
   error: string | null;
+  published_at?: string | null;
+};
+type FeedbackCategoryOption = {
+  key: string;
+  label: string;
+  description: string;
+  stages: string[];
+};
+type ArticleSection = {
+  id: string;
+  heading: string;
+  markdown: string;
+  text: string;
+};
+type FeedbackItem = {
+  id: number;
+  run_id: number;
+  run_ids: number[];
+  is_combined: boolean;
+  stage: "research" | "draft";
+  target_type: string;
+  target_id: string | null;
+  section_heading?: string | null;
+  verdict: string;
+  categories?: string[];
+  category_labels?: string[];
+  reasons: string[];
+  quote?: string;
+  comment: string;
+  weight: number;
+  weight_source: string;
+  weight_model: string | null;
+  weight_meta: {
+    scope?: string;
+    rationale?: string;
+    significance?: number;
+    confidence?: number;
+    persistence?: number;
+    section_heading?: string;
+  };
+  created_at: string | null;
+};
+type StageVerdict = {
+  verdict: string;
+  reasons: string[];
+  comment: string;
+  weight: number;
+  is_combined?: boolean;
+  run_ids?: number[];
 };
 type Metric = {
   id: number;
@@ -117,6 +190,18 @@ type Proposal = {
   evidence: string;
   proposed_markdown: string;
   applied_version: number | null;
+};
+type TTSVoiceOption = {
+  id: string;
+  name: string;
+  description?: string;
+};
+type TTSVoicesState = {
+  connected: boolean;
+  provider: string;
+  default_voice: string;
+  voices: TTSVoiceOption[];
+  error: string | null;
 };
 type ElevenLabsStatus = {
   configured: boolean;
@@ -157,6 +242,7 @@ type Article = {
   storyboard: Storyboard;
   seo_review: { reviews?: SeoReview[] };
   blocks: { id: string; heading: string }[];
+  sections?: ArticleSection[];
   status: string;
 };
 type Version = {
@@ -177,6 +263,11 @@ type RunDetail = RunSummary & {
   metrics: Metric | null;
   proposals: Proposal[];
   versions: Version[];
+  feedback?: FeedbackItem[];
+  research_feedback?: FeedbackItem[];
+  draft_feedback?: FeedbackItem[];
+  research_verdict?: StageVerdict | null;
+  draft_verdict?: StageVerdict | null;
   sources: Source[];
   references: {
     id: number;
@@ -254,13 +345,118 @@ function readRoute(): { tab: Tab; run: number | null } {
   return { tab, run: Number.isFinite(parsed) ? parsed : null };
 }
 
-function cleanErrorText(value: string): string {
-  const message = value.match(/['"]message['"]:\s*['"]([^'"]+)['"]/);
-  if (!message) return value;
-  const status = value.match(/status_code:\s*(\d{3})/);
-  return status
-    ? `Provider rejected the request (${status[1]}): ${message[1]}`
-    : message[1];
+function extractDetailMessage(payload: unknown): string | null {
+  if (!payload) return null;
+  if (typeof payload === "string") return payload.trim() || null;
+  if (Array.isArray(payload)) {
+    const parts = payload
+      .map((item) => {
+        if (typeof item === "string") return item.trim();
+        if (item && typeof item === "object") {
+          const rec = item as Record<string, unknown>;
+          const loc = Array.isArray(rec.loc)
+            ? rec.loc.filter((seg) => seg !== "body").join(".")
+            : "";
+          const msg = typeof rec.msg === "string" ? rec.msg : extractDetailMessage(rec);
+          if (msg) return loc ? `${loc}: ${msg}` : msg;
+        }
+        return "";
+      })
+      .filter(Boolean);
+    return parts.length ? parts.join("; ") : null;
+  }
+  if (typeof payload === "object") {
+    const rec = payload as Record<string, unknown>;
+    for (const key of ["detail", "message", "error", "msg"]) {
+      if (rec[key] !== undefined && rec[key] !== null) {
+        const nested = extractDetailMessage(rec[key]);
+        if (nested) return nested;
+      }
+    }
+  }
+  return null;
+}
+
+function cleanErrorText(input: unknown): string {
+  const raw = (input instanceof Error ? input.message : String(input ?? "")).trim();
+  if (!raw) return "Something went wrong. Please try again.";
+
+  // Strip raw JS Error prefixes like "Error: " or "SyntaxError: ".
+  const text = raw.replace(/^(?:(?:Type|Syntax|Reference)?Error):\s*/i, "").trim();
+
+  // Friendly message for HTML returned instead of JSON (e.g. stale daemon or proxy page).
+  if (
+    /unexpected token\s*['"]?<['"]?/i.test(text) ||
+    /<!doctype\s+html/i.test(text) ||
+    /<html[\s>]/i.test(text)
+  ) {
+    return (
+      "The Bloggy server returned an HTML page instead of JSON. " +
+      "Restart the Bloggy daemon (`bloggy stop && bloggy start`) so the latest API endpoints are loaded."
+    );
+  }
+
+  // Friendly network/connection failure message.
+  if (/^(failed to fetch|load failed|networkerror)/i.test(text)) {
+    return "Could not reach the Bloggy daemon. Make sure it is running and try again.";
+  }
+
+  // Parse whole-string JSON error payloads.
+  if (
+    (text.startsWith("{") && text.endsWith("}")) ||
+    (text.startsWith("[") && text.endsWith("]"))
+  ) {
+    try {
+      const parsed = JSON.parse(text);
+      const extracted = extractDetailMessage(parsed);
+      if (extracted) return extracted;
+    } catch {
+      /* fall through */
+    }
+  }
+
+  // Parse provider prefix + embedded JSON, e.g. "ElevenLabs 401: {\"detail\":{\"message\":\"...\"}}".
+  const prefixedJson = text.match(/^([A-Za-z][A-Za-z0-9 _.-]{1,40})\s+(\d{3}):\s*(\{[\s\S]*\})$/);
+  if (prefixedJson) {
+    try {
+      const parsed = JSON.parse(prefixedJson[3]);
+      const extracted = extractDetailMessage(parsed);
+      if (extracted) return `${prefixedJson[1]} (${prefixedJson[2]}): ${extracted}`;
+    } catch {
+      /* fall through */
+    }
+  }
+
+  // Parse Python-dict style provider messages.
+  const message = text.match(/['"]message['"]:\s*['"]([^'"]+)['"]/);
+  if (message) {
+    const status = text.match(/status_code:\s*(\d{3})/);
+    return status
+      ? `Provider rejected the request (${status[1]}): ${message[1]}`
+      : message[1];
+  }
+
+  // Collapse excessive whitespace and clamp runaway payloads.
+  const compact = text.replace(/\s+/g, " ").trim();
+  return compact.length > 420 ? `${compact.slice(0, 417)}...` : compact;
+}
+
+function InlineError({
+  message,
+  className = "mt-2",
+}: {
+  message: unknown;
+  className?: string;
+}) {
+  const formatted = cleanErrorText(message);
+  return (
+    <div
+      role="alert"
+      className={`${className} rounded-xl border border-[var(--red)]/25 bg-[#f6e7e5] px-3.5 py-2 text-xs leading-5 text-[var(--red)] break-words`}
+    >
+      {formatted}
+    </div>
+  );
 }
 
 function money(value: number | null | undefined): string {
@@ -326,20 +522,54 @@ function SectionNote({
 }
 
 async function api<T>(path: string, init?: RequestInit): Promise<T> {
-  const response = await fetch(path, {
-    ...init,
-    headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
-  });
-  if (!response.ok) {
-    let detail = response.statusText;
-    try {
-      detail = (await response.json()).detail ?? detail;
-    } catch {
-      /* keep status text */
-    }
-    throw new Error(detail);
+  let response: Response;
+  try {
+    response = await fetch(path, {
+      ...init,
+      headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
+    });
+  } catch (exc) {
+    throw new Error(cleanErrorText(exc));
   }
-  return response.json() as Promise<T>;
+  const contentType = (response.headers.get("content-type") || "").toLowerCase();
+  const rawText = await response.text();
+  const trimmed = rawText.trim();
+  const looksHtml =
+    contentType.includes("text/html") ||
+    /^<!doctype\s+html/i.test(trimmed) ||
+    /^<html[\s>]/i.test(trimmed);
+
+  let parsed: unknown = null;
+  if (trimmed && !looksHtml) {
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!response.ok) {
+    const detail =
+      extractDetailMessage(parsed) ||
+      (!looksHtml && trimmed ? trimmed : "") ||
+      response.statusText ||
+      `Request failed (${response.status})`;
+    throw new Error(cleanErrorText(detail));
+  }
+
+  if (looksHtml) {
+    throw new Error(
+      `The Bloggy server returned an HTML page instead of JSON for ${path}. ` +
+        "Restart the Bloggy daemon (`bloggy stop && bloggy start`) so the latest API endpoints are loaded.",
+    );
+  }
+  if (!trimmed) {
+    return {} as T;
+  }
+  if (parsed === null) {
+    throw new Error(`Unexpected response from server for ${path}.`);
+  }
+  return parsed as T;
 }
 
 const STATUS_LABEL: Record<string, string> = {
@@ -374,6 +604,204 @@ function eventLabel(event: EventItem): string {
   if (event.type === "video.failed") return "Video failed";
   if (event.type === "video.cancelled") return "Video cancelled";
   return event.type;
+}
+
+function FeedbackHistory({
+  items,
+  emptyLabel,
+  onSelectRun,
+}: {
+  items: FeedbackItem[];
+  emptyLabel: string;
+  onSelectRun: (runId: number) => void;
+}) {
+  if (!items.length) {
+    return <p className="mt-3 text-xs text-[var(--muted)]">{emptyLabel}</p>;
+  }
+  return (
+    <ul className="mt-4 space-y-2">
+      {items.map((item) => {
+        const basis = item.weight_model
+          ? `${item.weight_source}: ${item.weight_model}`
+          : item.weight_source;
+        const rationale = item.weight_meta?.rationale || "";
+        return (
+          <li
+            key={item.id}
+            className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-3.5 py-2.5 text-sm"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className="rounded-full bg-[var(--band)] px-2 py-0.5 text-[var(--ink)]">
+                  {item.target_type} · {item.verdict}
+                </span>
+                {item.section_heading ? (
+                  <span className="rounded-full border border-[var(--rule)] bg-[var(--paper)] px-2 py-0.5 text-[var(--body)]">
+                    § {item.section_heading}
+                  </span>
+                ) : null}
+                {item.is_combined ? (
+                  <span className="flex flex-wrap items-center gap-1 text-[var(--blue)]">
+                    Combined:
+                    {item.run_ids.map((rid) => (
+                      <button
+                        key={rid}
+                        type="button"
+                        onClick={() => onSelectRun(rid)}
+                        className="underline underline-offset-2 hover:text-[var(--ink)]"
+                      >
+                        #{rid}
+                      </button>
+                    ))}
+                  </span>
+                ) : null}
+              </div>
+              <span
+                title={rationale}
+                className="text-[11px] tabular-nums text-[var(--muted)]"
+              >
+                weight {Number(item.weight ?? 1).toFixed(2)} · {basis}
+                {item.weight_meta?.scope ? ` · ${item.weight_meta.scope}` : ""}
+              </span>
+            </div>
+            {(item.category_labels ?? []).length ? (
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {(item.category_labels ?? []).map((label) => (
+                  <span
+                    key={label}
+                    className="rounded-full bg-[var(--paper)] border border-[var(--rule)] px-2 py-0.5 text-[11px] text-[var(--ink)]"
+                  >
+                    {label}
+                  </span>
+                ))}
+              </div>
+            ) : null}
+            {item.quote ? (
+              <blockquote className="mt-2 border-l-2 border-[var(--blue)] pl-3 text-xs italic leading-5 text-[var(--body)]">
+                “{item.quote}”
+              </blockquote>
+            ) : null}
+            {item.reasons.length ? (
+              <p className="mt-1.5 text-xs text-[var(--body)]">
+                Reasons: {item.reasons.join("; ")}
+              </p>
+            ) : null}
+            {item.comment ? (
+              <p className="mt-1 text-sm leading-6 text-[var(--ink)]">{item.comment}</p>
+            ) : null}
+          </li>
+        );
+      })}
+    </ul>
+  );
+}
+
+const DEFAULT_FEEDBACK_CATEGORIES: FeedbackCategoryOption[] = [
+  {
+    key: "tone_style",
+    label: "Tone and style",
+    description: "Voice, formality, pacing, readability, or AI-sounding phrasing.",
+    stages: ["draft"],
+  },
+  {
+    key: "incorrect_info",
+    label: "Incorrect or inaccurate info",
+    description: "Factual mistake, wrong statistic, misquoted claim, or hallucination.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "vagueness",
+    label: "Too vague or hand-wavy",
+    description: "Lacks concrete numbers, specifics, examples, or direct answers.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "missed_request",
+    label: "Doesn't capture user's request",
+    description: "Missed the core question, angle, audience, or scope requested.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "source_unreliable",
+    label: "Source inaccurate or unreliable",
+    description: "Weak, biased, vendor-heavy, non-primary, or factually unreliable source.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "source_outdated",
+    label: "Sources are outdated",
+    description: "Relies on stale material when newer data or releases exist.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "missing_evidence",
+    label: "Missing evidence or citations",
+    description: "Unsupported claims, missing primary sources, or missing benchmarks.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "wrong_angle",
+    label: "Angle or thesis is off",
+    description: "Wrong framing, too survey-like, or weak central thesis.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "structure_flow",
+    label: "Structure or flow",
+    description: "Disorganized sections, slow lede, weak transitions, or poor pacing.",
+    stages: ["draft"],
+  },
+  {
+    key: "too_verbose",
+    label: "Too long or repetitive",
+    description: "Wordy, padded, filler sentences, or repeated arguments.",
+    stages: ["draft"],
+  },
+  {
+    key: "missing_depth",
+    label: "Needs more depth or examples",
+    description: "Surface-level coverage; needs technical depth, tradeoffs, or examples.",
+    stages: ["research", "draft"],
+  },
+  {
+    key: "seo_clarity",
+    label: "Headings, SEO or clarity",
+    description: "Unclear headings, poor scannability, or weak search/AEO clarity.",
+    stages: ["draft"],
+  },
+];
+
+function CategoryPicker({
+  options,
+  selected,
+  onToggle,
+}: {
+  options: FeedbackCategoryOption[];
+  selected: string[];
+  onToggle: (key: string) => void;
+}) {
+  return (
+    <div className="mt-3 flex flex-wrap gap-1.5">
+      {options.map((cat) => {
+        const active = selected.includes(cat.key);
+        return (
+          <button
+            key={cat.key}
+            type="button"
+            title={cat.description}
+            onClick={() => onToggle(cat.key)}
+            className={`rounded-full border px-3 py-1 text-xs transition-colors ${
+              active
+                ? "border-[var(--ink)] bg-[var(--ink)] text-[var(--paper)]"
+                : "border-[var(--rule)] bg-[var(--paper)] text-[var(--body)] hover:border-[var(--ink)]"
+            }`}
+          >
+            {cat.label}
+          </button>
+        );
+      })}
+    </div>
+  );
 }
 
 function BriefScopeForm({
@@ -428,8 +856,29 @@ export default function App() {
   const [events, setEvents] = useState<EventItem[]>([]);
   const [live, setLive] = useState(false);
   const [tab, setTab] = useState<Tab>(() => readRoute().tab);
-  const [reasons, setReasons] = useState<string[]>([]);
-  const [comment, setComment] = useState("");
+  const [feedbackCategories, setFeedbackCategories] = useState<FeedbackCategoryOption[]>(
+    DEFAULT_FEEDBACK_CATEGORIES,
+  );
+  const [researchCategories, setResearchCategories] = useState<string[]>([]);
+  const [researchReasons, setResearchReasons] = useState<string[]>([]);
+  const [researchComment, setResearchComment] = useState("");
+  const [draftCategories, setDraftCategories] = useState<string[]>([]);
+  const [draftReasons, setDraftReasons] = useState<string[]>([]);
+  const [draftComment, setDraftComment] = useState("");
+  const [selectedSectionId, setSelectedSectionId] = useState<string>("");
+  const [sectionCategories, setSectionCategories] = useState<string[]>([]);
+  const [sectionQuote, setSectionQuote] = useState("");
+  const [sectionComment, setSectionComment] = useState("");
+  const [pendingSelection, setPendingSelection] = useState<{
+    text: string;
+    sectionId?: string;
+  } | null>(null);
+  const [combineMode, setCombineMode] = useState(false);
+  const [combinedRunIds, setCombinedRunIds] = useState<number[]>([]);
+  const [combinedCategories, setCombinedCategories] = useState<string[]>([]);
+  const [combinedReasons, setCombinedReasons] = useState<string[]>([]);
+  const [combinedComment, setCombinedComment] = useState("");
+  const [combinedNotice, setCombinedNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [costsReport, setCostsReport] = useState<CostReport | null>(null);
@@ -450,6 +899,10 @@ export default function App() {
   });
   const [audioScript, setAudioScript] = useState("");
   const [audioVoice, setAudioVoice] = useState("");
+  const [videoIncludeAudio, setVideoIncludeAudio] = useState(false);
+  const [videoVoiceId, setVideoVoiceId] = useState("");
+  const [ttsVoices, setTtsVoices] = useState<TTSVoicesState | null>(null);
+  const [ttsVoicesLoading, setTtsVoicesLoading] = useState(false);
   const [publishUrl, setPublishUrl] = useState("");
   const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
   const [digest, setDigest] = useState<Digest | null>(null);
@@ -577,6 +1030,11 @@ export default function App() {
         setWpStatus(data.wordpress);
       })
       .catch(() => undefined);
+    api<{ categories: FeedbackCategoryOption[] }>("/api/v1/feedback/categories")
+      .then((data) => {
+        if (data.categories?.length) setFeedbackCategories(data.categories);
+      })
+      .catch(() => undefined);
   }, [loadRuns]);
 
   useEffect(() => {
@@ -682,25 +1140,29 @@ export default function App() {
   useEffect(() => {
     if (selectedId !== null) {
       setDetail((previous) => (previous && previous.id === selectedId ? previous : null));
-      loadDetail(selectedId).catch((exc) => setError(String(exc)));
+      loadDetail(selectedId).catch((exc) => setError(cleanErrorText(exc)));
     }
   }, [selectedId, loadDetail]);
 
   useEffect(() => {
     setVersionIndex(null);
     setError(null);
-    setReasons([]);
-    setComment("");
+    setResearchCategories([]);
+    setResearchReasons([]);
+    setResearchComment("");
+    setDraftCategories([]);
+    setDraftReasons([]);
+    setDraftComment("");
+    setSelectedSectionId("");
+    setSectionCategories([]);
+    setSectionQuote("");
+    setSectionComment("");
+    setPendingSelection(null);
   }, [selectedId]);
 
   useEffect(() => {
     if (detail?.id) setReviewTab(detail.article ? "draft" : "research");
   }, [detail?.id, detail?.article?.id]);
-
-  useEffect(() => {
-    setReasons([]);
-    setComment("");
-  }, [reviewTab]);
 
   const scopeSource = detail?.article ?? detail?.brief;
   const scopeCategory = scopeSource?.category ?? "";
@@ -737,7 +1199,7 @@ export default function App() {
     if (tab === "desk") {
       api<Digest>("/api/v1/digest")
         .then(setDigest)
-        .catch((exc) => setError(String(exc)));
+        .catch((exc) => setError(cleanErrorText(exc)));
     }
     if (tab === "connectors") {
       api<{
@@ -749,7 +1211,7 @@ export default function App() {
           setElevenlabsStatus({ ...data.elevenlabs, voice_consent: data.voice_consent });
           setWpStatus(data.wordpress);
         })
-        .catch((exc) => setError(String(exc)));
+        .catch((exc) => setError(cleanErrorText(exc)));
     }
   }, [tab]);
 
@@ -757,7 +1219,7 @@ export default function App() {
     if (tab === "costs") {
       api<CostReport>("/api/v1/costs?days=3650")
         .then(setCostsReport)
-        .catch((exc) => setError(String(exc)));
+        .catch((exc) => setError(cleanErrorText(exc)));
     }
   }, [tab]);
 
@@ -771,7 +1233,7 @@ export default function App() {
           setCommits(timeline.commits);
           setFragments(active.fragments);
         })
-        .catch((exc) => setError(String(exc)));
+        .catch((exc) => setError(cleanErrorText(exc)));
     }
   }, [tab]);
 
@@ -834,16 +1296,22 @@ export default function App() {
         const form = new FormData();
         form.append("file", file);
         const response = await fetch("/api/v1/uploads", { method: "POST", body: form });
-        if (!response.ok) {
-          let detail = `Could not upload ${file.name}.`;
-          try {
-            detail = (await response.json()).detail ?? detail;
-          } catch {
-            /* keep default */
-          }
-          throw new Error(detail);
+        const uploadRaw = await response.text();
+        let uploadData: Record<string, unknown> | null = null;
+        try {
+          uploadData = uploadRaw ? (JSON.parse(uploadRaw) as Record<string, unknown>) : null;
+        } catch {
+          uploadData = null;
         }
-        references.push((await response.json()).path);
+        if (!response.ok) {
+          const detail =
+            extractDetailMessage(uploadData) || `Could not upload ${file.name}.`;
+          throw new Error(cleanErrorText(detail));
+        }
+        if (!uploadData || typeof uploadData.path !== "string") {
+          throw new Error(`Unexpected upload response for ${file.name}.`);
+        }
+        references.push(uploadData.path);
       }
       const run = await api<RunDetail>("/api/v1/runs", {
         method: "POST",
@@ -868,30 +1336,153 @@ export default function App() {
     try {
       await api(`/api/v1/runs/${selectedId}/research/${verdict}`, {
         method: "POST",
-        body: JSON.stringify({ reasons, comment }),
+        body: JSON.stringify({
+          categories: researchCategories,
+          reasons: researchReasons,
+          comment: researchComment,
+        }),
       });
-      setReasons([]);
-      setComment("");
+      setResearchCategories([]);
+      setResearchReasons([]);
+      setResearchComment("");
       await loadDetail(selectedId);
       await loadRuns();
     } catch (exc) {
-      setError(String(exc));
+      setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setBusy(false);
     }
   }
 
-  async function toggleSource(source: Source, status: string) {
+  async function saveStageFeedback(stage: "research" | "draft") {
     if (selectedId === null) return;
-    const next = source.status === status ? "proposed" : status;
+    const activeCats = stage === "research" ? researchCategories : draftCategories;
+    const activeReasons = stage === "research" ? researchReasons : draftReasons;
+    const activeComment = (stage === "research" ? researchComment : draftComment).trim();
+    if (!activeCats.length && !activeReasons.length && !activeComment) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/api/v1/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          run_id: selectedId,
+          target_type: stage === "research" ? "research" : "article",
+          verdict: "note",
+          categories: activeCats,
+          reasons: activeReasons,
+          comment: activeComment,
+        }),
+      });
+      if (stage === "research") {
+        setResearchCategories([]);
+        setResearchReasons([]);
+        setResearchComment("");
+      } else {
+        setDraftCategories([]);
+        setDraftReasons([]);
+        setDraftComment("");
+      }
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitSectionalFeedback() {
+    if (selectedId === null) return;
+    const trimmedComment = sectionComment.trim();
+    const trimmedQuote = sectionQuote.trim();
+    if (!sectionCategories.length && !trimmedComment && !trimmedQuote) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/api/v1/feedback", {
+        method: "POST",
+        body: JSON.stringify({
+          run_id: selectedId,
+          target_type: "section",
+          target_id: selectedSectionId || null,
+          categories: sectionCategories,
+          quote: trimmedQuote,
+          verdict: "note",
+          comment: trimmedComment,
+        }),
+      });
+      setSectionCategories([]);
+      setSectionQuote("");
+      setSectionComment("");
+      setPendingSelection(null);
+      await loadDetail(selectedId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function submitCombinedResearchFeedback(verdict: "note" | "accept" | "reject") {
+    if (combinedRunIds.length < 2) return;
+    if (
+      verdict === "note" &&
+      !combinedCategories.length &&
+      !combinedReasons.length &&
+      !combinedComment.trim()
+    ) {
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setCombinedNotice(null);
+    try {
+      const result = await api<FeedbackItem & { updated_run_ids: number[] }>(
+        "/api/v1/research/feedback",
+        {
+          method: "POST",
+          body: JSON.stringify({
+            run_ids: combinedRunIds,
+            verdict,
+            categories: combinedCategories,
+            reasons: combinedReasons,
+            comment: combinedComment,
+          }),
+        },
+      );
+      setCombinedCategories([]);
+      setCombinedReasons([]);
+      setCombinedComment("");
+      setCombinedNotice(
+        `Saved combined research ${verdict} across ${result.run_ids.map((id) => `#${id}`).join(", ")} (weight ${Number(result.weight).toFixed(2)}, ${result.weight_source}).`,
+      );
+      await loadRuns();
+      if (selectedId !== null && combinedRunIds.includes(selectedId)) {
+        await loadDetail(selectedId);
+      }
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function toggleSource(
+    source: Source,
+    status: string,
+    categories: string[] = [],
+    note?: string,
+  ) {
+    if (selectedId === null) return;
+    const next = source.status === status && !categories.length ? "proposed" : status;
     try {
       await api(`/api/v1/runs/${selectedId}/sources/${source.id}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: next }),
+        body: JSON.stringify({ status: next, categories, note: note ?? source.note }),
       });
       await loadDetail(selectedId);
     } catch (exc) {
-      setError(String(exc));
+      setError(exc instanceof Error ? exc.message : String(exc));
     }
   }
 
@@ -902,10 +1493,15 @@ export default function App() {
     try {
       await api(`/api/v1/runs/${selectedId}/article/${verdict}`, {
         method: "POST",
-        body: JSON.stringify({ reasons, comment }),
+        body: JSON.stringify({
+          categories: draftCategories,
+          reasons: draftReasons,
+          comment: draftComment,
+        }),
       });
-      setReasons([]);
-      setComment("");
+      setDraftCategories([]);
+      setDraftReasons([]);
+      setDraftComment("");
       await loadDetail(selectedId);
       await loadRuns();
     } catch (exc) {
@@ -1021,6 +1617,35 @@ export default function App() {
     }
   }
 
+  async function loadTtsVoices() {
+    setTtsVoicesLoading(true);
+    try {
+      const data = await api<TTSVoicesState>("/api/v1/connectors/tts/voices");
+      setTtsVoices(data);
+      if (data.voices.length) {
+        setVideoVoiceId((current) => {
+          if (current && data.voices.some((v) => v.id === current)) return current;
+          if (data.default_voice && data.voices.some((v) => v.id === data.default_voice)) {
+            return data.default_voice;
+          }
+          return data.voices[0].id;
+        });
+      } else {
+        setVideoVoiceId("");
+      }
+    } catch (exc) {
+      setTtsVoices({
+        connected: false,
+        provider: "",
+        default_voice: "",
+        voices: [],
+        error: cleanErrorText(exc),
+      });
+    } finally {
+      setTtsVoicesLoading(false);
+    }
+  }
+
   async function renderVideo(quality: "draft" | "final" = "final") {
     if (selectedId === null) return;
     setBusy(true);
@@ -1028,7 +1653,12 @@ export default function App() {
     try {
       await api(`/api/v1/runs/${selectedId}/video`, {
         method: "POST",
-        body: JSON.stringify({ quality }),
+        body: JSON.stringify({
+          quality,
+          include_audio: videoIncludeAudio,
+          tts_provider: videoIncludeAudio && ttsVoices?.provider ? ttsVoices.provider : null,
+          voice_id: videoIncludeAudio ? videoVoiceId || null : null,
+        }),
       });
       await loadDetail(selectedId);
       await loadRuns();
@@ -1140,6 +1770,7 @@ export default function App() {
         setError(result.error || "Publishing to WordPress failed.");
       }
       await loadDetail(selectedId);
+      await loadRuns();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -1303,11 +1934,52 @@ export default function App() {
     }
   }
 
-  function toggleReason(label: string) {
-    setReasons((previous) =>
-      previous.includes(label) ? previous.filter((item) => item !== label) : [...previous, label],
+  function toggleListItem(
+    setter: React.Dispatch<React.SetStateAction<string[]>>,
+    value: string,
+  ) {
+    setter((previous) =>
+      previous.includes(value) ? previous.filter((item) => item !== value) : [...previous, value],
     );
   }
+
+  function toggleResearchReason(label: string) {
+    toggleListItem(setResearchReasons, label);
+  }
+
+  function toggleDraftReason(label: string) {
+    toggleListItem(setDraftReasons, label);
+  }
+
+  function toggleCombinedRun(runId: number) {
+    setCombinedNotice(null);
+    setCombinedRunIds((previous) =>
+      previous.includes(runId) ? previous.filter((id) => id !== runId) : [...previous, runId],
+    );
+  }
+
+  function handleDraftTextSelection(sectionId?: string) {
+    const selected = window.getSelection()?.toString().trim() ?? "";
+    if (selected.length >= 6) {
+      setPendingSelection({ text: selected.slice(0, 600), sectionId });
+    } else {
+      setPendingSelection(null);
+    }
+  }
+
+  const researchCategoryOptions = feedbackCategories.filter((cat) =>
+    cat.stages.includes("research"),
+  );
+  const draftCategoryOptions = feedbackCategories.filter((cat) => cat.stages.includes("draft"));
+  const articleSections: ArticleSection[] =
+    detail?.article?.sections && detail.article.sections.length
+      ? detail.article.sections
+      : (detail?.article?.blocks ?? []).map((block) => ({
+          id: block.id,
+          heading: block.heading,
+          markdown: "",
+          text: "",
+        }));
 
   const reviewable = detail?.status === "research_ready";
   const articleReviewable = detail?.status === "article_ready";
@@ -1317,6 +1989,23 @@ export default function App() {
     detail?.brief &&
       ["research_ready", "article_ready", "article_rejected"].includes(detail?.status ?? ""),
   );
+  const researchFeedbackList =
+    detail?.research_feedback ??
+    (detail?.feedback ?? []).filter((item) => item.stage === "research");
+  const draftFeedbackList =
+    detail?.draft_feedback ??
+    (detail?.feedback ?? []).filter((item) => item.stage === "draft");
+  const selectedCombinedRuns = combinedRunIds
+    .map((id) => runs.find((run) => run.id === id))
+    .filter((run): run is RunSummary => Boolean(run));
+  const combinedCanAccept =
+    selectedCombinedRuns.length >= 2 &&
+    selectedCombinedRuns.every((run) => run.status === "research_ready");
+  const combinedCanReject =
+    selectedCombinedRuns.length >= 2 &&
+    selectedCombinedRuns.every((run) =>
+      ["research_ready", "article_ready", "article_rejected"].includes(run.status),
+    );
   const running = ["queued", "researching", "drafting", "seo_review"].includes(
     detail?.status ?? "",
   );
@@ -1512,14 +2201,33 @@ export default function App() {
       {tab === "research" ? (
         <div className="mx-auto w-full max-w-6xl flex-1 grid md:grid-cols-[260px_1fr]">
           <aside className="border-r border-[var(--rule)] px-6 py-8">
-            <div className="flex items-center justify-between">
+            <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm text-[var(--muted)]">Runs</h2>
-              <button
-                onClick={() => setTab("write")}
-                className="text-sm text-[var(--blue)] underline underline-offset-4"
-              >
-                New topic
-              </button>
+              <div className="flex items-center gap-3">
+                <button
+                  onClick={() => {
+                    setCombineMode((prev) => {
+                      const next = !prev;
+                      if (!next) {
+                        setCombinedRunIds([]);
+                        setCombinedNotice(null);
+                      }
+                      return next;
+                    });
+                  }}
+                  className={`text-xs underline underline-offset-4 ${
+                    combineMode ? "text-[var(--ink)] font-medium" : "text-[var(--muted)] hover:text-[var(--ink)]"
+                  }`}
+                >
+                  {combineMode ? "Done" : "Combine"}
+                </button>
+                <button
+                  onClick={() => setTab("write")}
+                  className="text-sm text-[var(--blue)] underline underline-offset-4"
+                >
+                  New topic
+                </button>
+              </div>
             </div>
             <div className="mt-3 grid gap-2">
               <select
@@ -1574,46 +2282,167 @@ export default function App() {
               {filteredRuns.length === 0 ? (
                 <li className="text-sm text-[var(--body)]">No runs match.</li>
               ) : (
-                filteredRuns.map((run) => (
-                  <li key={run.id}>
-                    <button
-                      onClick={() => {
-                        setSelectedId(run.id);
-                        setConfirmDelete(false);
-                      }}
-                      className={`w-full rounded-xl text-left px-3 py-2 ${
-                        selectedId === run.id
-                          ? "bg-[var(--band)]"
-                          : "hover:bg-[var(--band)]/60"
-                      }`}
-                    >
-                      <span className="block text-sm leading-5">{run.topic}</span>
-                      {run.category || (run.tags ?? []).length ? (
-                        <span className="mt-0.5 block truncate text-[11px] text-[var(--muted)]">
-                          {[run.category, ...(run.tags ?? []).slice(0, 3)]
-                            .filter(Boolean)
-                            .join(", ")}
-                        </span>
+                filteredRuns.map((run) => {
+                  const hasBrief = !["queued", "researching", "failed"].includes(run.status);
+                  const checked = combinedRunIds.includes(run.id);
+                  return (
+                    <li key={run.id} className="flex items-start gap-2">
+                      {combineMode ? (
+                        <input
+                          type="checkbox"
+                          aria-label={`Select run #${run.id} for combined research feedback`}
+                          disabled={!hasBrief}
+                          checked={checked}
+                          onChange={() => toggleCombinedRun(run.id)}
+                          className="mt-3 h-3.5 w-3.5 shrink-0 accent-[var(--ink)] disabled:opacity-30"
+                        />
                       ) : null}
-                      <span
-                        className={`mt-0.5 block text-xs ${
-                          run.status === "research_ready"
-                            ? "text-[var(--blue)]"
-                            : run.status === "failed"
-                              ? "text-[var(--red)]"
-                              : "text-[var(--muted)]"
+                      <button
+                        onClick={() => {
+                          setSelectedId(run.id);
+                          setConfirmDelete(false);
+                        }}
+                        className={`min-w-0 flex-1 rounded-xl text-left px-3 py-2 ${
+                          selectedId === run.id
+                            ? "bg-[var(--band)]"
+                            : "hover:bg-[var(--band)]/60"
                         }`}
                       >
-                        {STATUS_LABEL[run.status] ?? run.status}
-                      </span>
-                    </button>
-                  </li>
-                ))
+                        <span className="block text-sm leading-5">{run.topic}</span>
+                        {run.category || (run.tags ?? []).length ? (
+                          <span className="mt-0.5 block truncate text-[11px] text-[var(--muted)]">
+                            {[run.category, ...(run.tags ?? []).slice(0, 3)]
+                              .filter(Boolean)
+                              .join(", ")}
+                          </span>
+                        ) : null}
+                        <span
+                          className={`mt-0.5 block text-xs ${
+                            run.status === "research_ready"
+                              ? "text-[var(--blue)]"
+                              : run.status === "failed"
+                                ? "text-[var(--red)]"
+                                : "text-[var(--muted)]"
+                          }`}
+                        >
+                          {STATUS_LABEL[run.status] ?? run.status}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })
               )}
             </ul>
           </aside>
 
           <main className="px-6 md:px-10 py-8 min-w-0">
+            {combineMode || combinedRunIds.length >= 2 ? (
+              <section
+                aria-label="Combined research feedback"
+                className="mb-8 rounded-2xl border border-[var(--rule)] bg-[var(--field)] p-5"
+              >
+                <div className="flex flex-wrap items-baseline justify-between gap-2">
+                  <h2 className="serif text-xl">Combined research feedback</h2>
+                  <span className="text-xs text-[var(--muted)]">
+                    {combinedRunIds.length} research{" "}
+                    {combinedRunIds.length === 1 ? "run" : "runs"} selected
+                  </span>
+                </div>
+                <p className="mt-1 text-sm text-[var(--body)]">
+                  Select 2 or more research runs on the left to record one weighted editorial lesson
+                  across all of them, or accept/reject them together.
+                </p>
+                {selectedCombinedRuns.length ? (
+                  <div className="mt-3 flex flex-wrap gap-2">
+                    {selectedCombinedRuns.map((run) => (
+                      <span
+                        key={run.id}
+                        className="inline-flex items-center gap-1.5 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-3 py-1 text-xs text-[var(--ink)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => setSelectedId(run.id)}
+                          className="hover:underline"
+                        >
+                          #{run.id} {run.topic.slice(0, 36)}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Remove run #${run.id}`}
+                          onClick={() => toggleCombinedRun(run.id)}
+                          className="text-[var(--muted)] hover:text-[var(--red)]"
+                        >
+                          ×
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
+                <CategoryPicker
+                  options={researchCategoryOptions}
+                  selected={combinedCategories}
+                  onToggle={(key) => toggleListItem(setCombinedCategories, key)}
+                />
+                <textarea
+                  rows={2}
+                  value={combinedComment}
+                  onChange={(event) => setCombinedComment(event.target.value)}
+                  placeholder="Combined feedback across the selected research briefs…"
+                  className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--paper)] px-4 py-2.5 text-sm leading-6"
+                />
+                <div className="mt-3 flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => submitCombinedResearchFeedback("note")}
+                    disabled={
+                      busy ||
+                      combinedRunIds.length < 2 ||
+                      (!combinedCategories.length &&
+                        !combinedReasons.length &&
+                        !combinedComment.trim())
+                    }
+                    className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-xs text-[var(--paper)] disabled:opacity-40"
+                  >
+                    Save combined feedback
+                  </button>
+                  {combinedCanAccept ? (
+                    <button
+                      type="button"
+                      onClick={() => submitCombinedResearchFeedback("accept")}
+                      disabled={busy}
+                      className="rounded-full border border-[var(--rule)] bg-[var(--paper)] px-4 py-1.5 text-xs text-[var(--ink)] hover:border-[var(--live)] disabled:opacity-40"
+                    >
+                      Accept all &amp; draft
+                    </button>
+                  ) : null}
+                  {combinedCanReject ? (
+                    <button
+                      type="button"
+                      onClick={() => submitCombinedResearchFeedback("reject")}
+                      disabled={busy}
+                      className="rounded-full border border-[var(--rule)] bg-[var(--paper)] px-4 py-1.5 text-xs text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                    >
+                      Reject all selected
+                    </button>
+                  ) : null}
+                  {combinedRunIds.length ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCombinedRunIds([]);
+                        setCombinedNotice(null);
+                      }}
+                      className="ml-auto text-xs text-[var(--muted)] underline underline-offset-4"
+                    >
+                      Clear selection
+                    </button>
+                  ) : null}
+                </div>
+                {combinedNotice ? (
+                  <p className="mt-2 text-xs text-[var(--live)]">{combinedNotice}</p>
+                ) : null}
+              </section>
+            ) : null}
             {!detail ? (
               <section>
                 <h1 className="serif text-4xl leading-tight tracking-tight">Research desk</h1>
@@ -1826,6 +2655,7 @@ export default function App() {
                           }`}
                         >
                           Research
+                          {researchFeedbackList.length ? ` · ${researchFeedbackList.length}` : ""}
                         </button>
                         <button
                           role="tab"
@@ -1838,6 +2668,7 @@ export default function App() {
                           }`}
                         >
                           Draft
+                          {draftFeedbackList.length ? ` · ${draftFeedbackList.length}` : ""}
                         </button>
                       </div>
                     ) : null}
@@ -1879,9 +2710,92 @@ export default function App() {
                             </select>
                           ) : null}
                         </div>
-                        <div className="mt-4 max-w-[68ch] text-[17px] leading-8 text-[var(--body)] [&_a]:text-[var(--blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--blue)] [&_blockquote]:pl-4 [&_code]:font-mono [&_code]:text-sm [&_h1]:serif [&_h1]:mt-8 [&_h1]:text-3xl [&_h2]:serif [&_h2]:mt-8 [&_h2]:text-2xl [&_h3]:mt-6 [&_h3]:text-lg [&_li]:my-1 [&_ol]:my-4 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-4 [&_ul]:my-4 [&_ul]:list-disc [&_ul]:pl-6">
-                          <ReactMarkdown>{draftMarkdown}</ReactMarkdown>
-                        </div>
+                        {pendingSelection ? (
+                          <div className="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-[var(--blue)] bg-[var(--field)] px-4 py-2 text-xs">
+                            <span className="min-w-0 flex-1 truncate text-[var(--body)]">
+                              Selected: “{pendingSelection.text}”
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSectionQuote(pendingSelection.text);
+                                  if (pendingSelection.sectionId) {
+                                    setSelectedSectionId(pendingSelection.sectionId);
+                                  }
+                                  setPendingSelection(null);
+                                  document
+                                    .getElementById("sectional-feedback-panel")
+                                    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                }}
+                                className="rounded-full bg-[var(--ink)] px-3 py-1 text-[var(--paper)]"
+                              >
+                                Quote in sectional feedback
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setPendingSelection(null)}
+                                className="text-[var(--muted)] underline underline-offset-2"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          </div>
+                        ) : null}
+                        {!activeVersion && articleSections.some((sec) => sec.markdown) ? (
+                          <div className="mt-4 max-w-[68ch] space-y-2">
+                            {articleSections.map((sec) => {
+                              const isSelected = selectedSectionId === sec.id;
+                              const secMarkdown = sec.markdown.replace(/^\s*#\s+.*\n+/, "");
+                              return (
+                                <div
+                                  key={sec.id}
+                                  onMouseUp={() => handleDraftTextSelection(sec.id)}
+                                  className={`group rounded-2xl border px-4 py-2 transition-colors ${
+                                    isSelected
+                                      ? "border-[var(--blue)] bg-[var(--field)]"
+                                      : "border-transparent hover:border-[var(--rule)]"
+                                  }`}
+                                >
+                                  <div className="flex items-center justify-between gap-2">
+                                    <span className="text-[11px] text-[var(--muted)]">
+                                      § {sec.heading}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setSelectedSectionId(sec.id);
+                                        document
+                                          .getElementById("sectional-feedback-panel")
+                                          ?.scrollIntoView({
+                                            behavior: "smooth",
+                                            block: "center",
+                                          });
+                                      }}
+                                      className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-opacity ${
+                                        isSelected
+                                          ? "border-[var(--blue)] bg-[var(--blue)] text-white"
+                                          : "border-[var(--rule)] text-[var(--muted)] opacity-75 group-hover:opacity-100 hover:border-[var(--ink)] hover:text-[var(--ink)]"
+                                      }`}
+                                    >
+                                      {isSelected ? "Selected for feedback" : "Feedback on section"}
+                                    </button>
+                                  </div>
+                                  <div className="text-[17px] leading-8 text-[var(--body)] [&_a]:text-[var(--blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--blue)] [&_blockquote]:pl-4 [&_code]:font-mono [&_code]:text-sm [&_h1]:serif [&_h1]:mt-4 [&_h1]:text-3xl [&_h2]:serif [&_h2]:mt-3 [&_h2]:text-2xl [&_h3]:mt-4 [&_h3]:text-lg [&_li]:my-1 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-3 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6">
+                                    <ReactMarkdown>{secMarkdown}</ReactMarkdown>
+                                  </div>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : (
+                          <div
+                            onMouseUp={() => handleDraftTextSelection(undefined)}
+                            className="mt-4 max-w-[68ch] text-[17px] leading-8 text-[var(--body)] [&_a]:text-[var(--blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--blue)] [&_blockquote]:pl-4 [&_code]:font-mono [&_code]:text-sm [&_h1]:serif [&_h1]:mt-8 [&_h1]:text-3xl [&_h2]:serif [&_h2]:mt-8 [&_h2]:text-2xl [&_h3]:mt-6 [&_h3]:text-lg [&_li]:my-1 [&_ol]:my-4 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-4 [&_ul]:my-4 [&_ul]:list-disc [&_ul]:pl-6"
+                          >
+                            <ReactMarkdown>{draftMarkdown}</ReactMarkdown>
+                          </div>
+                        )}
                         {detail.article.summary ? (
                           <p className="mt-6 max-w-[62ch] border-t border-[var(--rule)] pt-4 text-sm text-[var(--muted)]">
                             {detail.article.summary}
@@ -1906,15 +2820,19 @@ export default function App() {
                             className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
                           >
                             <WordPressIcon size={16} />
-                            Publish to WordPress
+                            {detail.publication?.status === "published"
+                              ? "Update live WordPress post"
+                              : "Publish to WordPress"}
                           </button>
-                          <button
-                            onClick={() => publishArticle("wordpress", "draft")}
-                            disabled={busy}
-                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
-                          >
-                            Save as WordPress draft
-                          </button>
+                          {detail.publication?.status !== "published" ? (
+                            <button
+                              onClick={() => publishArticle("wordpress", "draft")}
+                              disabled={busy}
+                              className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                            >
+                              Save as WordPress draft
+                            </button>
+                          ) : null}
                           {detail.publication?.url ? (
                             <a
                               href={detail.publication.url}
@@ -1934,6 +2852,12 @@ export default function App() {
                             >
                               Connect WordPress first
                             </button>
+                          ) : null}
+                          {audio?.has_audio ? (
+                            <span className="text-xs text-[var(--muted)]">
+                              Audio narration will attach as a WordPress audio player (video is
+                              not uploaded to WordPress).
+                            </span>
                           ) : null}
                         </div>
                       </section>
@@ -1958,9 +2882,16 @@ export default function App() {
                                 className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
                               >
                                 <div className="flex items-baseline justify-between gap-3">
-                                  <p className="text-[15px] font-medium">
-                                    {index + 1}. {scene.heading}
-                                  </p>
+                                  <div className="flex flex-wrap items-center gap-2">
+                                    <p className="text-[15px] font-medium">
+                                      {index + 1}. {scene.heading}
+                                    </p>
+                                    {scene.kind ? (
+                                      <span className="rounded-full bg-[var(--band)] px-2 py-0.5 text-[10px] font-medium uppercase tracking-wide text-[var(--muted)]">
+                                        {scene.kind}
+                                      </span>
+                                    ) : null}
+                                  </div>
                                   <span className="shrink-0 text-xs text-[var(--muted)]">
                                     {Math.round(scene.duration)}s
                                   </span>
@@ -1975,6 +2906,60 @@ export default function App() {
                                     Visual: {scene.visual}
                                   </p>
                                 ) : null}
+                                {scene.kind === "quiz" && scene.question ? (
+                                  <div className="mt-2 rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-xs">
+                                    <p className="font-medium text-[var(--ink)]">
+                                      Pause &amp; predict: {scene.question}
+                                    </p>
+                                    {scene.items?.length ? (
+                                      <div className="mt-1.5 flex flex-wrap gap-1.5">
+                                        {scene.items.map((opt, optIdx) => (
+                                          <span
+                                            key={`${opt}-${optIdx}`}
+                                            className={`rounded-full px-2.5 py-0.5 ${
+                                              scene.answer_index === optIdx
+                                                ? "bg-emerald-500/15 font-medium text-emerald-700"
+                                                : "bg-[var(--band)] text-[var(--body)]"
+                                            }`}
+                                          >
+                                            {String.fromCharCode(65 + optIdx)}. {opt}
+                                            {scene.answer_index === optIdx ? " ✓" : ""}
+                                          </span>
+                                        ))}
+                                      </div>
+                                    ) : null}
+                                  </div>
+                                ) : null}
+                                {scene.kind === "graph" && scene.series?.length ? (
+                                  <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                                    <span>
+                                      Axes: {scene.x_label || "x"} vs {scene.y_label || "y"}
+                                    </span>
+                                    {scene.series.map((s, sIdx) => (
+                                      <span
+                                        key={`${s.label || sIdx}-${sIdx}`}
+                                        className="rounded bg-[var(--band)] px-2 py-0.5 text-[var(--body)]"
+                                      >
+                                        {s.label || `Series ${sIdx + 1}`} (
+                                        {s.points?.length ?? 0} pts)
+                                      </span>
+                                    ))}
+                                  </div>
+                                ) : null}
+                                {scene.kind === "numberline" && scene.values?.length ? (
+                                  <p className="mt-1.5 text-xs text-[var(--muted)]">
+                                    Values: [{scene.values.join(", ")}]
+                                    {scene.marker != null ? ` · marker ${scene.marker}` : ""}
+                                    {scene.marker_after != null
+                                      ? ` → ${scene.marker_after}`
+                                      : ""}
+                                  </p>
+                                ) : null}
+                                {scene.kind === "flow" && scene.items?.length ? (
+                                  <p className="mt-1.5 text-xs text-[var(--muted)]">
+                                    Flow: {scene.items.join(" → ")}
+                                  </p>
+                                ) : null}
                                 {scene.equations.length ? (
                                   <div className="mt-2 flex flex-wrap gap-2">
                                     {scene.equations.map((equation) => (
@@ -1985,6 +2970,22 @@ export default function App() {
                                         {equation}
                                       </code>
                                     ))}
+                                  </div>
+                                ) : null}
+                                {scene.takeaway || scene.source ? (
+                                  <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-xs">
+                                    {scene.takeaway ? (
+                                      <span className="font-medium text-[var(--blue)]">
+                                        Takeaway: {scene.takeaway}
+                                      </span>
+                                    ) : (
+                                      <span />
+                                    )}
+                                    {scene.source ? (
+                                      <span className="italic text-[var(--muted)]">
+                                        Source: {scene.source}
+                                      </span>
+                                    ) : null}
                                   </div>
                                 ) : null}
                                 <ul className="mt-2">
@@ -2032,13 +3033,71 @@ export default function App() {
                               ) : (
                                 <button
                                   onClick={() => renderVideo("final")}
-                                  disabled={busy || !storyboardScenes.length}
+                                  disabled={
+                                    busy ||
+                                    !storyboardScenes.length ||
+                                    (videoIncludeAudio &&
+                                      (!ttsVoices?.connected || !videoVoiceId))
+                                  }
                                   className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
                                 >
                                   {video?.status === "ready" ? "Re-render video" : "Render video"}
                                 </button>
                               )}
                             </div>
+                          </div>
+
+                          <div className="mt-3 flex flex-wrap items-center gap-3 border-t border-[var(--rule)] pt-3 text-xs">
+                            <label className="flex cursor-pointer items-center gap-2 text-[var(--body)]">
+                              <input
+                                type="checkbox"
+                                checked={videoIncludeAudio}
+                                onChange={(event) => {
+                                  const checked = event.target.checked;
+                                  setVideoIncludeAudio(checked);
+                                  if (checked && ttsVoices === null) {
+                                    void loadTtsVoices();
+                                  }
+                                }}
+                              />
+                              <span>Sync voice-over audio with video</span>
+                            </label>
+                            {videoIncludeAudio ? (
+                              ttsVoicesLoading ? (
+                                <span className="text-[var(--muted)]">
+                                  Loading voices from connected provider…
+                                </span>
+                              ) : ttsVoices?.connected && ttsVoices.voices.length ? (
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <select
+                                    value={videoVoiceId}
+                                    onChange={(event) => setVideoVoiceId(event.target.value)}
+                                    className="rounded-full border border-[var(--rule)] bg-[var(--field)] px-3 py-1 text-xs text-[var(--ink)]"
+                                  >
+                                    {ttsVoices.voices.map((v) => (
+                                      <option key={v.id} value={v.id}>
+                                        {v.name ? `${v.name} (${v.id})` : v.id}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <button
+                                    type="button"
+                                    onClick={() => void loadTtsVoices()}
+                                    className="text-[var(--muted)] underline underline-offset-4"
+                                  >
+                                    Refresh voices
+                                  </button>
+                                </div>
+                              ) : (
+                                <InlineError
+                                  className="w-full"
+                                  message={
+                                    ttsVoices?.error ||
+                                    "Connect a TTS provider with an available voice id in Connectors first."
+                                  }
+                                />
+                              )
+                            ) : null}
                           </div>
 
                           {videoActive ? (
@@ -2050,9 +3109,7 @@ export default function App() {
                             </div>
                           ) : null}
 
-                          {video?.error ? (
-                            <p className="mt-2 text-sm text-[var(--red)]">{video.error}</p>
-                          ) : null}
+                          {video?.error ? <InlineError message={video.error} /> : null}
 
                           {video?.has_preview && !video?.has_final ? (
                             <video
@@ -2077,14 +3134,27 @@ export default function App() {
                             />
                           ) : null}
 
-                          {video?.has_final ? (
-                            <a
-                              href={`/api/v1/runs/${detail.id}/video/file?kind=final`}
-                              download
-                              className="mt-2 inline-block text-xs text-[var(--blue)] underline underline-offset-4"
-                            >
-                              Download MP4
-                            </a>
+                          {video?.has_final || storyboardScenes.length ? (
+                            <div className="mt-2 flex flex-wrap items-center gap-4">
+                              {video?.has_final ? (
+                                <a
+                                  href={`/api/v1/runs/${detail.id}/video/file?kind=final`}
+                                  download
+                                  className="inline-block text-xs text-[var(--blue)] underline underline-offset-4"
+                                >
+                                  Download MP4
+                                </a>
+                              ) : null}
+                              {storyboardScenes.length ? (
+                                <a
+                                  href={`/api/v1/runs/${detail.id}/video/file?kind=subtitles`}
+                                  download
+                                  className="inline-block text-xs text-[var(--blue)] underline underline-offset-4"
+                                >
+                                  Download SRT subtitles
+                                </a>
+                              ) : null}
+                            </div>
                           ) : null}
                         </div>
                       </section>
@@ -2154,9 +3224,7 @@ export default function App() {
                             {audioActive ? "Synthesizing…" : "Synthesize audio"}
                           </button>
                         </div>
-                        {audio?.error ? (
-                          <p className="mt-2 text-sm text-[var(--red)]">{audio.error}</p>
-                        ) : null}
+                        {audio?.error ? <InlineError message={audio.error} /> : null}
                         {audio?.has_audio ? (
                           <div className="mt-3">
                             <audio
@@ -2207,23 +3275,31 @@ export default function App() {
                           <div className="flex flex-wrap items-center justify-between gap-2">
                             <p className="text-sm text-[var(--body)]">
                               {detail.publication
-                                ? `Publication: ${detail.publication.status} (${detail.publication.target})`
+                                ? `Publication: ${detail.publication.status} (${detail.publication.target})${
+                                    detail.publication.published_at
+                                      ? ` · ${detail.publication.published_at.slice(0, 16).replace("T", " ")}`
+                                      : ""
+                                  }`
                                 : "Not published yet."}
                             </p>
                             <div className="flex flex-wrap gap-2">
-                              <button
-                                onClick={() => publishArticle("wordpress", "draft")}
-                                disabled={busy}
-                                className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
-                              >
-                                Save WordPress draft
-                              </button>
+                              {detail.publication?.status !== "published" ? (
+                                <button
+                                  onClick={() => publishArticle("wordpress", "draft")}
+                                  disabled={busy}
+                                  className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+                                >
+                                  Save WordPress draft
+                                </button>
+                              ) : null}
                               <button
                                 onClick={() => publishArticle("wordpress", "publish")}
                                 disabled={busy}
                                 className="rounded-full bg-[var(--ink)] px-3 py-1.5 text-xs text-[var(--paper)] disabled:opacity-40"
                               >
-                                Publish live
+                                {detail.publication?.status === "published"
+                                  ? "Update live post"
+                                  : "Publish live"}
                               </button>
                             </div>
                           </div>
@@ -2240,9 +3316,7 @@ export default function App() {
                             </a>
                           ) : null}
                           {detail.publication?.error ? (
-                            <p className="mt-2 text-sm text-[var(--red)]">
-                              {detail.publication.error}
-                            </p>
+                            <InlineError message={detail.publication.error} />
                           ) : null}
                           <div className="mt-3 flex flex-wrap items-end gap-2">
                             <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
@@ -2484,7 +3558,7 @@ export default function App() {
                                 </p>
                               ) : null}
                             </div>
-                            <div className="flex shrink-0 items-start gap-2 pt-0.5">
+                            <div className="flex shrink-0 flex-wrap items-start gap-1.5 pt-0.5">
                               <button
                                 onClick={() => toggleSource(source, "accepted")}
                                 className={`rounded-full text-xs px-2.5 py-1 border ${
@@ -2505,6 +3579,20 @@ export default function App() {
                               >
                                 drop
                               </button>
+                              <button
+                                title="Drop and flag this source as inaccurate or unreliable"
+                                onClick={() =>
+                                  toggleSource(
+                                    source,
+                                    "rejected",
+                                    ["source_unreliable"],
+                                    "Source inaccurate or unreliable",
+                                  )
+                                }
+                                className="rounded-full border border-[var(--rule)] px-2.5 py-1 text-xs text-[var(--muted)] hover:border-[var(--red)] hover:text-[var(--red)]"
+                              >
+                                unreliable
+                              </button>
                             </div>
                           </li>
                         ))}
@@ -2512,10 +3600,85 @@ export default function App() {
                     </section>
 
                     {detail.article && !showResearchTab ? (
+                      <section
+                        id="sectional-feedback-panel"
+                        className="border-t border-[var(--rule)] pt-6"
+                      >
+                        <h2 className="text-sm text-[var(--muted)]">Sectional feedback</h2>
+                        <p className="mt-1 text-[15px] text-[var(--body)]">
+                          Select a section (or highlight text in the draft above), pick what is off
+                          — tone and style, incorrect info, vagueness, missed request, unreliable
+                          source — and send targeted feedback.
+                        </p>
+                        {articleSections.length ? (
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            {articleSections.map((sec, index) => (
+                              <button
+                                key={sec.id}
+                                type="button"
+                                onClick={() =>
+                                  setSelectedSectionId(selectedSectionId === sec.id ? "" : sec.id)
+                                }
+                                className={`rounded-full border px-3 py-1 text-xs ${
+                                  selectedSectionId === sec.id
+                                    ? "border-[var(--blue)] bg-[var(--blue)] text-white"
+                                    : "border-[var(--rule)] bg-[var(--field)] text-[var(--body)] hover:border-[var(--blue)]"
+                                }`}
+                              >
+                                {index + 1}. {sec.heading}
+                              </button>
+                            ))}
+                          </div>
+                        ) : null}
+                        <CategoryPicker
+                          options={draftCategoryOptions}
+                          selected={sectionCategories}
+                          onToggle={(key) => toggleListItem(setSectionCategories, key)}
+                        />
+                        <textarea
+                          rows={2}
+                          value={sectionQuote}
+                          onChange={(event) => setSectionQuote(event.target.value)}
+                          placeholder="Optional quoted passage from the draft (auto-matches its section if none selected)"
+                          className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--paper)] px-4 py-2 text-xs italic leading-5 text-[var(--body)]"
+                        />
+                        <textarea
+                          rows={2}
+                          value={sectionComment}
+                          onChange={(event) => setSectionComment(event.target.value)}
+                          placeholder="What should change in this section? (tone, factual fix, specifics, source…)"
+                          className="mt-2 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5 text-sm leading-6"
+                        />
+                        <div className="mt-2 flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={submitSectionalFeedback}
+                            disabled={
+                              busy ||
+                              (!sectionCategories.length &&
+                                !sectionComment.trim() &&
+                                !sectionQuote.trim())
+                            }
+                            className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                          >
+                            Send section feedback
+                          </button>
+                          {selectedSectionId ? (
+                            <span className="text-xs text-[var(--muted)]">
+                              Section:{" "}
+                              {articleSections.find((s) => s.id === selectedSectionId)?.heading ??
+                                selectedSectionId}
+                            </span>
+                          ) : null}
+                        </div>
+                      </section>
+                    ) : null}
+
+                    {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <h2 className="text-sm text-[var(--muted)]">Section notes</h2>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
-                          Comment on one section. The next draft learns from it.
+                          Quick one-line note on any section. The next draft learns from it.
                         </p>
                         <ul className="mt-3 space-y-2">
                           {detail.article.blocks.map((block) => (
@@ -2530,23 +3693,41 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {articleReviewable && !showResearchTab ? (
+                    {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
-                        <h2 className="text-sm text-[var(--muted)]">Your call</h2>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h2 className="text-sm text-[var(--muted)]">
+                            Stage 2 · Draft feedback
+                          </h2>
+                          {detail.draft_verdict ? (
+                            <span className="text-xs text-[var(--muted)]">
+                              Verdict: {detail.draft_verdict.verdict} (weight{" "}
+                              {Number(detail.draft_verdict.weight).toFixed(2)})
+                            </span>
+                          ) : null}
+                        </div>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
-                          Accept the draft, or reject it with a reason so the next one is better.
+                          {articleReviewable
+                            ? "Accept the draft, reject it with a reason, or save draft-stage feedback separately from your research feedback."
+                            : "Add draft-stage feedback anytime. It is stored and weighed separately from research feedback."}
                           {seoReview?.summary ? ` ${seoReview.summary}` : ""}
                         </p>
 
+                        <CategoryPicker
+                          options={draftCategoryOptions}
+                          selected={draftCategories}
+                          onToggle={(key) => toggleListItem(setDraftCategories, key)}
+                        />
+
                         {seoSuggestions.length ? (
-                          <div className="mt-4 flex flex-wrap gap-2">
+                          <div className="mt-3 flex flex-wrap gap-2">
                             {seoSuggestions.map((item) => (
                               <button
                                 key={item.label}
-                                onClick={() => toggleReason(item.label)}
+                                onClick={() => toggleDraftReason(item.label)}
                                 title={item.rationale}
                                 className={`rounded-full border px-3.5 py-1.5 text-sm ${
-                                  reasons.includes(item.label)
+                                  draftReasons.includes(item.label)
                                     ? "border-[var(--blue)] bg-[var(--blue)] text-white"
                                     : "border-[var(--rule)] text-[var(--body)] hover:border-[var(--blue)]"
                                 }`}
@@ -2559,49 +3740,89 @@ export default function App() {
 
                         <textarea
                           rows={2}
-                          value={comment}
-                          onChange={(event) => setComment(event.target.value)}
-                          placeholder="Add a note for the drafter (optional)"
+                          value={draftComment}
+                          onChange={(event) => setDraftComment(event.target.value)}
+                          placeholder="Add draft-stage feedback for the drafter (optional)"
                           className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6"
                         />
 
-                        <div className="mt-3 flex gap-3">
+                        <div className="mt-3 flex flex-wrap gap-3">
+                          {articleReviewable ? (
+                            <>
+                              <button
+                                onClick={() => decideArticle("accept")}
+                                disabled={busy}
+                                className="rounded-full bg-[var(--ink)] px-5 py-2 text-sm text-[var(--paper)] disabled:opacity-40"
+                              >
+                                Accept article
+                              </button>
+                              <button
+                                onClick={() => decideArticle("reject")}
+                                disabled={busy}
+                                className="rounded-full border border-[var(--rule)] px-5 py-2 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                              >
+                                Reject article
+                              </button>
+                            </>
+                          ) : null}
                           <button
-                            onClick={() => decideArticle("accept")}
-                            disabled={busy}
-                            className="rounded-full bg-[var(--ink)] px-5 py-2 text-sm text-[var(--paper)] disabled:opacity-40"
+                            onClick={() => saveStageFeedback("draft")}
+                            disabled={
+                              busy ||
+                              (!draftCategories.length &&
+                                !draftReasons.length &&
+                                !draftComment.trim())
+                            }
+                            className="rounded-full border border-[var(--rule)] px-4 py-2 text-sm text-[var(--body)] hover:border-[var(--ink)] hover:text-[var(--ink)] disabled:opacity-40"
                           >
-                            Accept article
-                          </button>
-                          <button
-                            onClick={() => decideArticle("reject")}
-                            disabled={busy}
-                            className="rounded-full border border-[var(--rule)] px-5 py-2 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
-                          >
-                            Reject article
+                            Save draft feedback
                           </button>
                         </div>
+
+                        <FeedbackHistory
+                          items={draftFeedbackList}
+                          emptyLabel="No draft-stage feedback recorded yet."
+                          onSelectRun={(id) => setSelectedId(id)}
+                        />
                       </section>
                     ) : null}
 
-                    {reviewable || (showResearchTab && researchRejectable) ? (
+                    {detail.brief && (!detail.article || showResearchTab) ? (
                       <section className="border-t border-[var(--rule)] pt-6">
-                        <h2 className="text-sm text-[var(--muted)]">Your call</h2>
+                        <div className="flex flex-wrap items-baseline justify-between gap-2">
+                          <h2 className="text-sm text-[var(--muted)]">
+                            Stage 1 · Research feedback
+                          </h2>
+                          {detail.research_verdict ? (
+                            <span className="text-xs text-[var(--muted)]">
+                              Verdict: {detail.research_verdict.verdict} (weight{" "}
+                              {Number(detail.research_verdict.weight).toFixed(2)})
+                            </span>
+                          ) : null}
+                        </div>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
                           {reviewable
-                            ? "Accept the brief to draft from it, or reject it with a reason so the next brief is better."
-                            : "Reject the research brief with a reason so the next one is better."}
+                            ? "Accept the brief to draft from it, reject it with a reason, or save research-stage feedback."
+                            : researchRejectable
+                              ? "Save research-stage feedback separately from draft feedback, or reject the brief to research again."
+                              : "Add research-stage feedback anytime. It stays separate from draft feedback and feeds into future research."}
                         </p>
 
-                        {detail.brief?.suggested_feedback.length ? (
-                          <div className="mt-4 flex flex-wrap gap-2">
+                        <CategoryPicker
+                          options={researchCategoryOptions}
+                          selected={researchCategories}
+                          onToggle={(key) => toggleListItem(setResearchCategories, key)}
+                        />
+
+                        {detail.brief.suggested_feedback.length ? (
+                          <div className="mt-3 flex flex-wrap gap-2">
                             {detail.brief.suggested_feedback.map((item) => (
                               <button
                                 key={item.label}
-                                onClick={() => toggleReason(item.label)}
+                                onClick={() => toggleResearchReason(item.label)}
                                 title={item.rationale}
                                 className={`rounded-full border px-3.5 py-1.5 text-sm ${
-                                  reasons.includes(item.label)
+                                  researchReasons.includes(item.label)
                                     ? "border-[var(--blue)] bg-[var(--blue)] text-white"
                                     : "border-[var(--rule)] text-[var(--body)] hover:border-[var(--blue)]"
                                 }`}
@@ -2614,13 +3835,13 @@ export default function App() {
 
                         <textarea
                           rows={2}
-                          value={comment}
-                          onChange={(event) => setComment(event.target.value)}
-                          placeholder="Note for the drafter, or why you're rejecting (optional)"
+                          value={researchComment}
+                          onChange={(event) => setResearchComment(event.target.value)}
+                          placeholder="Add research-stage feedback (angles, sources, depth)"
                           className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6"
                         />
 
-                        <div className="mt-3 flex gap-3">
+                        <div className="mt-3 flex flex-wrap gap-3">
                           {reviewable ? (
                             <button
                               onClick={() => decide("accept")}
@@ -2630,14 +3851,34 @@ export default function App() {
                               Accept research
                             </button>
                           ) : null}
+                          {reviewable || researchRejectable ? (
+                            <button
+                              onClick={() => decide("reject")}
+                              disabled={busy}
+                              className="rounded-full border border-[var(--rule)] px-5 py-2 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                            >
+                              Reject research
+                            </button>
+                          ) : null}
                           <button
-                            onClick={() => decide("reject")}
-                            disabled={busy}
-                            className="rounded-full border border-[var(--rule)] px-5 py-2 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                            onClick={() => saveStageFeedback("research")}
+                            disabled={
+                              busy ||
+                              (!researchCategories.length &&
+                                !researchReasons.length &&
+                                !researchComment.trim())
+                            }
+                            className="rounded-full border border-[var(--rule)] px-4 py-2 text-sm text-[var(--body)] hover:border-[var(--ink)] hover:text-[var(--ink)] disabled:opacity-40"
                           >
-                            Reject research
+                            Save research feedback
                           </button>
                         </div>
+
+                        <FeedbackHistory
+                          items={researchFeedbackList}
+                          emptyLabel="No research-stage feedback recorded yet."
+                          onSelectRun={(id) => setSelectedId(id)}
+                        />
                       </section>
                     ) : null}
                   </div>

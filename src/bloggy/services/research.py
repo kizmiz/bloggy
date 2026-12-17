@@ -7,6 +7,7 @@ import json
 import logging
 import mimetypes
 import os
+import re
 import threading
 import time
 import uuid
@@ -35,6 +36,7 @@ from bloggy.agents.usage import USAGE_LOCK, merge_usage
 from bloggy.core.assets import LocalAssetStore, get_asset_store
 from bloggy.core.config import Config, bloggy_home, load_config
 from bloggy.core.db import session_scope
+from bloggy.core.feedback_taxonomy import category_labels, normalize_feedback_categories
 from bloggy.core.jsonutil import jsonable
 from bloggy.core.models import DEFAULT_TENANT, Feedback
 from bloggy.core.prompts import researcher_system_prompt
@@ -58,6 +60,7 @@ from bloggy.core.repositories import (
     audio_to_dict,
     brief_to_dict,
     feedback_to_dict,
+    infer_feedback_stage,
     metric_to_dict,
     profile_to_dict,
     proposal_to_dict,
@@ -78,9 +81,13 @@ from bloggy.services.decision_weights import (
     heuristic_weight,
     weigh_decision,
 )
-from bloggy.services.export import embed_storyboard, render_article_document
+from bloggy.services.export import (
+    embed_storyboard,
+    render_article_document,
+    strip_storyboard_fence,
+)
 from bloggy.services.prompts import PromptStore
-from bloggy.video.storyboard import normalize_storyboard
+from bloggy.video.storyboard import MANIM_CREDIT, normalize_storyboard, render_srt
 
 log = logging.getLogger("bloggy.research")
 
@@ -170,6 +177,10 @@ def _prior_feedback_text(prior: dict[str, Any]) -> str:
         lines.append(f"Why: {prior['reasons']}")
     if prior.get("comment"):
         lines.append(f"Editor note: {prior['comment']}")
+    if prior.get("additional_notes"):
+        lines.append("Additional research feedback:")
+        for note in prior["additional_notes"]:
+            lines.append(f"- {note}")
     if prior.get("rejected_urls"):
         lines.append("Do not use these rejected sources: " + ", ".join(prior["rejected_urls"]))
     lines.append("Take a different angle that addresses this feedback.")
@@ -245,6 +256,130 @@ def add_block_markers(markdown: str) -> tuple[str, list[dict[str, str]]]:
         out = [f"<!-- bloggy:block={block_id} -->", *out, "<!-- /bloggy:block -->"]
         blocks = [{"id": block_id, "heading": "Article"}]
     return "\n".join(out), blocks
+
+
+_BLOCK_SPAN = re.compile(
+    r"<!--\s*bloggy:block=([a-f0-9]+)\s*-->\s*(.*?)\s*<!--\s*/bloggy:block\s*-->",
+    re.DOTALL,
+)
+_MD_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+
+
+def _plain_text(markdown: str) -> str:
+    text = _MD_LINK.sub(r"\1", markdown or "")
+    text = re.sub(r"[`*_~#>\[\]]", " ", text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def extract_article_sections(
+    markdown: str, blocks: list[dict[str, Any]] | None = None
+) -> list[dict[str, str]]:
+    """Return ordered article sections with stable id, heading, markdown and plain text."""
+    body = strip_storyboard_fence(markdown or "").strip()
+    if not body:
+        return []
+    headings_by_id = {
+        str(block.get("id")): str(block.get("heading") or "")
+        for block in (blocks or [])
+        if isinstance(block, dict) and block.get("id")
+    }
+    sections: list[dict[str, str]] = []
+    matches = list(_BLOCK_SPAN.finditer(body))
+    if matches:
+        preamble = body[: matches[0].start()].strip()
+        if preamble:
+            sections.append(
+                {
+                    "id": "lede",
+                    "heading": "Opening / Lede",
+                    "markdown": preamble,
+                    "text": _plain_text(preamble),
+                }
+            )
+        for match in matches:
+            block_id = match.group(1)
+            sec_md = match.group(2).strip()
+            heading = headings_by_id.get(block_id) or ""
+            if not heading:
+                first_line = sec_md.splitlines()[0] if sec_md else ""
+                heading = first_line[3:].strip() if first_line.startswith("## ") else "Section"
+            sections.append(
+                {
+                    "id": block_id,
+                    "heading": heading,
+                    "markdown": sec_md,
+                    "text": _plain_text(sec_md),
+                }
+            )
+        return sections
+    return [
+        {
+            "id": str((blocks or [{}])[0].get("id") or "article"),
+            "heading": str((blocks or [{}])[0].get("heading") or "Article"),
+            "markdown": body,
+            "text": _plain_text(body),
+        }
+    ]
+
+
+def _resolve_section_target(
+    article,
+    *,
+    target_id: str | None = None,
+    section: str | None = None,
+    quote: str = "",
+) -> tuple[str | None, str | None, bool]:
+    """Resolve a section id & heading from target_id, section selector, or quoted text."""
+    if article is None:
+        return target_id, None, False
+    sections = extract_article_sections(article.markdown, article.blocks)
+    by_id = {sec["id"]: sec for sec in sections}
+    clean_quote = (quote or "").strip()
+    quote_norm = re.sub(r"\s+", " ", clean_quote).casefold()
+    quote_plain = _plain_text(clean_quote).casefold()
+
+    def _contains_quote(sec: dict[str, str]) -> bool:
+        if not clean_quote:
+            return False
+        raw_norm = re.sub(r"\s+", " ", sec["markdown"]).casefold()
+        if quote_norm and quote_norm in raw_norm:
+            return True
+        if quote_plain and quote_plain in sec["text"].casefold():
+            return True
+        return False
+
+    if target_id and target_id in by_id:
+        sec = by_id[target_id]
+        return sec["id"], sec["heading"], _contains_quote(sec)
+
+    if section:
+        selector = section.strip()
+        if selector in by_id:
+            sec = by_id[selector]
+            return sec["id"], sec["heading"], _contains_quote(sec)
+        if selector.isdigit():
+            idx = int(selector) - 1
+            if 0 <= idx < len(sections):
+                sec = sections[idx]
+                return sec["id"], sec["heading"], _contains_quote(sec)
+        low = selector.casefold()
+        for sec in sections:
+            if sec["heading"].strip().casefold() == low:
+                return sec["id"], sec["heading"], _contains_quote(sec)
+        for sec in sections:
+            if low in sec["heading"].strip().casefold():
+                return sec["id"], sec["heading"], _contains_quote(sec)
+        available = ", ".join(f"{i + 1}: {s['heading']}" for i, s in enumerate(sections))
+        raise ValueError(
+            f"Section {section!r} not found. Available sections: {available or 'none'}"
+        )
+
+    if clean_quote:
+        for sec in sections:
+            if _contains_quote(sec):
+                return sec["id"], sec["heading"], True
+
+    return target_id, None, False
 
 
 class ResearchService:
@@ -418,30 +553,52 @@ class ResearchService:
         *,
         target_type: str,
         target_id: str | None,
+        source_note_override: str | None = None,
+        section_heading: str | None = None,
+        categories: list[str] | None = None,
+        quote: str = "",
     ) -> dict[str, Any]:
+        stage = infer_feedback_stage(target_type)
         context: dict[str, Any] = {
             "run_id": run.id,
             "topic": run.topic,
             "run_status": run.status,
+            "stage": stage,
         }
+        if section_heading:
+            context["section_heading"] = section_heading
+        if categories:
+            context["categories"] = list(categories)
+            context["category_labels"] = category_labels(categories)
+        if quote:
+            context["quote"] = quote
         article = ArticleRepository(session, self.tenant_id).get_for_run(run.id)
-        brief = (
-            None
-            if article is not None
-            else BriefRepository(session, self.tenant_id).get_for_run(run.id)
+        brief = BriefRepository(session, self.tenant_id).get_for_run(run.id)
+        category = (
+            (brief.category if stage == "research" and brief else "")
+            or (article.category if article else "")
+            or (brief.category if brief else "")
         )
-        category = (article.category if article else "") or (brief.category if brief else "")
         tags = list(
-            (article.tags if article else None) or (brief.tags if brief else None) or []
+            (brief.tags if stage == "research" and brief and brief.tags else None)
+            or (article.tags if article and article.tags else None)
+            or (brief.tags if brief and brief.tags else None)
+            or []
         )
         if category:
             context["category"] = category
         if tags:
             context["tags"] = tags
-        if article is not None and article.title:
-            context["article_title"] = article.title
-        elif brief is not None and brief.angle:
-            context["brief_angle"] = brief.angle
+        if stage == "research":
+            if brief is not None and brief.angle:
+                context["brief_angle"] = brief.angle
+            if brief is not None and brief.thesis:
+                context["brief_thesis"] = brief.thesis
+        else:
+            if article is not None and article.title:
+                context["article_title"] = article.title
+            elif brief is not None and brief.angle:
+                context["brief_angle"] = brief.angle
         if target_type == "source" and target_id:
             try:
                 source = SourceRepository(session, self.tenant_id).get(int(target_id))
@@ -450,11 +607,16 @@ class ResearchService:
             if source is not None:
                 from urllib.parse import urlparse
 
+                note_value = (
+                    source_note_override
+                    if source_note_override is not None
+                    else (source.note or "")
+                )
                 context["source"] = {
                     "url": source.url,
                     "domain": urlparse(source.url).netloc,
                     "title": source.title,
-                    "note": source.note or "",
+                    "note": note_value,
                 }
         return context
 
@@ -466,14 +628,27 @@ class ResearchService:
         reasons: list[str] | None,
         comment: str,
         context: dict[str, Any],
+        categories: list[str] | None = None,
+        quote: str = "",
     ) -> tuple[DecisionWeight, dict[str, Any]]:
+        raw_count = context.get("run_count", 1)
+        try:
+            run_count = max(1, int(raw_count))
+        except (TypeError, ValueError):
+            run_count = 1
+        weigh_context = dict(context)
+        if categories:
+            weigh_context["categories"] = list(categories)
+            weigh_context["category_labels"] = category_labels(categories)
+        if quote:
+            weigh_context["quote"] = quote
         try:
             weight, usage = self.weigher(
                 target_type=target_type,
                 verdict=verdict,
                 reasons=list(reasons or []),
                 comment=comment or "",
-                context=context,
+                context=weigh_context,
                 config=self.config,
             )
         except Exception as exc:  # noqa: BLE001 - weighting must not break a decision
@@ -483,11 +658,51 @@ class ResearchService:
                 verdict=verdict,
                 reasons=reasons,
                 comment=comment,
+                run_count=run_count,
+                categories=categories,
+                quote=quote,
                 error=_error_text(exc)[:300],
                 attempted_model=self.config.decision_model or None,
             )
             usage = {}
         return coerce_decision_weight(weight, usage)
+
+    def _store_feedback(
+        self,
+        session,
+        run_id: int,
+        *,
+        target_type: str,
+        target_id: str | None,
+        verdict: str,
+        weight: DecisionWeight,
+        categories: list[str] | None = None,
+        reasons: list[str] | None = None,
+        quote: str = "",
+        comment: str = "",
+        stage: str | None = None,
+        related_run_ids: list[int] | None = None,
+        extra_meta: dict[str, Any] | None = None,
+    ) -> Feedback:
+        meta = weight.to_meta()
+        if extra_meta:
+            meta.update(extra_meta)
+        return FeedbackRepository(session, self.tenant_id).create(
+            run_id,
+            target_type=target_type,
+            target_id=target_id,
+            verdict=verdict,
+            categories=categories,
+            reasons=reasons,
+            quote=quote,
+            comment=comment,
+            stage=stage,
+            related_run_ids=related_run_ids,
+            weight=weight.weight,
+            weight_source=weight.source,
+            weight_model=weight.model,
+            weight_meta=meta,
+        )
 
     def _create_feedback(
         self,
@@ -510,17 +725,15 @@ class ResearchService:
             comment=comment,
             context=context,
         )
-        row = FeedbackRepository(session, self.tenant_id).create(
+        row = self._store_feedback(
+            session,
             run.id,
             target_type=target_type,
             target_id=target_id,
             verdict=verdict,
+            weight=weight,
             reasons=reasons,
             comment=comment,
-            weight=weight.weight,
-            weight_source=weight.source,
-            weight_model=weight.model,
-            weight_meta=weight.to_meta(),
         )
         return row, usage
 
@@ -903,12 +1116,28 @@ class ResearchService:
                 if source.status == "rejected":
                     by_key.setdefault(url_key(source.url), source.url)
             rejected_urls = sorted(by_key.values())
+            additional_notes: list[str] = []
+            for fb in FeedbackRepository(session, self.tenant_id).for_run(run_id):
+                if fb.target_type != "research":
+                    continue
+                if fb.verdict == "reject" and not (len(fb.related_run_ids or []) > 1):
+                    continue
+                cats = category_labels(getattr(fb, "categories", None) or [])
+                parts = [
+                    "; ".join(cats),
+                    "; ".join(fb.reasons or []),
+                    (fb.comment or "").strip(),
+                ]
+                text = " — ".join(part for part in parts if part)
+                if text and text not in additional_notes:
+                    additional_notes.append(text)
             prior = {
                 "run_id": run_id,
                 "angle": brief.angle if brief else "",
                 "thesis": brief.thesis if brief else "",
                 "reasons": run.verdict_reason or "",
                 "comment": run.verdict_comment or "",
+                "additional_notes": additional_notes,
                 "rejected_urls": rejected_urls,
             }
             config = {k: v for k, v in old_config.items() if k != "redone_as"}
@@ -1080,7 +1309,7 @@ class ResearchService:
                 "seo_review",
             ):
                 raise InvalidState(f"Run {run_id} is {run.status}, not ready to draft")
-            if _total_cost(run.agent_usage, exclude=("refiner",)) >= cap:
+            if _total_cost(run.agent_usage, exclude=("refiner", "weigher")) >= cap:
                 RunRepository(session, self.tenant_id).update(
                     run,
                     status="research_accepted",
@@ -1108,17 +1337,81 @@ class ResearchService:
                 raise InvalidState(f"Run {run_id} has no research brief")
             brief_dict = brief_to_dict(brief)
             redraft_previous: dict[str, Any] | None = None
+            existing_blocks: dict[str, str] = {}
             run_config = dict(run.config or {})
             if run_config.get("redraft"):
                 existing_article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if existing_article is not None:
                     redraft_previous = {"markdown": existing_article.markdown}
+                    existing_blocks = {
+                        str(block.get("id")): str(block.get("heading") or "")
+                        for block in (existing_article.blocks or [])
+                        if isinstance(block, dict) and block.get("id")
+                    }
                 run_config.pop("redraft", None)
                 RunRepository(session, self.tenant_id).update(run, config=run_config)
+            all_feedback = FeedbackRepository(session, self.tenant_id).for_run(run_id)
+            research_fb: list[dict[str, Any]] = []
+            draft_fb: list[dict[str, Any]] = []
+            for fb in all_feedback:
+                stage = infer_feedback_stage(fb.target_type, getattr(fb, "stage", None))
+                cats = list(getattr(fb, "categories", None) or [])
+                quoted = (getattr(fb, "quote", "") or "").strip()
+                has_note = (
+                    bool(fb.reasons)
+                    or bool((fb.comment or "").strip())
+                    or bool(cats)
+                    or bool(quoted)
+                )
+                if not has_note:
+                    continue
+                if stage == "research" and fb.target_type == "research":
+                    res_item: dict[str, Any] = {
+                        "verdict": fb.verdict,
+                        "reasons": list(fb.reasons or []),
+                        "comment": fb.comment or "",
+                        "combined": len(fb.related_run_ids or []) > 1,
+                    }
+                    if cats:
+                        res_item["categories"] = category_labels(cats)
+                    research_fb.append(res_item)
+                elif stage == "draft" and fb.verdict != "published":
+                    item: dict[str, Any] = {
+                        "target_type": fb.target_type,
+                        "verdict": fb.verdict,
+                        "reasons": list(fb.reasons or []),
+                        "comment": fb.comment or "",
+                    }
+                    if cats:
+                        item["categories"] = category_labels(cats)
+                    if quoted:
+                        item["quote"] = quoted
+                    section_heading = (fb.weight_meta or {}).get("section_heading")
+                    if fb.target_id:
+                        item["target_id"] = fb.target_id
+                        if section_heading:
+                            item["section"] = section_heading
+                        elif fb.target_type == "section" and fb.target_id in existing_blocks:
+                            item["section"] = existing_blocks[fb.target_id]
+                    draft_fb.append(item)
+            if research_fb:
+                brief_dict["research_feedback"] = research_fb
+            if draft_fb:
+                brief_dict["draft_feedback"] = draft_fb
             if run.verdict_reason or run.verdict_comment:
                 brief_dict["editor_notes"] = {
                     "reasons": run.verdict_reason or "",
                     "comment": run.verdict_comment or "",
+                }
+            elif research_fb or draft_fb:
+                latest_fb = (draft_fb or research_fb)[-1]
+                note_reasons = [
+                    *(latest_fb.get("categories") or []),
+                    *(latest_fb.get("reasons") or []),
+                ]
+                brief_dict["editor_notes"] = {
+                    "reasons": "; ".join(note_reasons),
+                    "comment": latest_fb.get("comment") or latest_fb.get("quote") or "",
                 }
             reference_texts = [
                 ref.text[:2000]
@@ -1261,7 +1554,7 @@ class ResearchService:
                     RunRepository(session, self.tenant_id).update(run, status="drafting")
             if not blocking or round_index == rounds - 1:
                 break
-            if _total_cost(self._agent_usage(run_id), exclude=("refiner",)) >= cap:
+            if _total_cost(self._agent_usage(run_id), exclude=("refiner", "weigher")) >= cap:
                 cap_hit = True
                 with session_scope() as session:
                     run = RunRepository(session, self.tenant_id).get(run_id)
@@ -1520,48 +1813,81 @@ class ResearchService:
                         session, self.tenant_id
                     ).recent_for_learning(20, max_sources=8)
                     source_repo = SourceRepository(session, self.tenant_id)
-                    evidence: dict[int, dict[str, Any]] = {}
+                    run_ids_to_load: set[int] = set()
                     for row in feedback_rows:
-                        if row.run_id in evidence:
-                            continue
+                        run_ids_to_load.add(row.run_id)
+                        for rid in row.related_run_ids or []:
+                            run_ids_to_load.add(int(rid))
+                    evidence: dict[int, dict[str, Any]] = {}
+                    for rid in run_ids_to_load:
                         run_row = RunRepository(session, self.tenant_id).get(
-                            row.run_id, include_deleted=True
+                            rid, include_deleted=True
                         )
-                        article_row = ArticleRepository(session, self.tenant_id).get_for_run(
-                            row.run_id
+                        article_row = ArticleRepository(session, self.tenant_id).get_for_run(rid)
+                        brief_row = BriefRepository(session, self.tenant_id).get_for_run(rid)
+                        category = (
+                            (article_row.category if article_row else "")
+                            or (brief_row.category if brief_row else "")
                         )
-                        category = article_row.category if article_row else ""
-                        tags = list(article_row.tags or []) if article_row else []
-                        if not category and not tags:
-                            brief_row = BriefRepository(
-                                session, self.tenant_id
-                            ).get_for_run(row.run_id)
-                            if brief_row is not None:
-                                category = brief_row.category or ""
-                                tags = list(brief_row.tags or [])
-                        evidence[row.run_id] = {
+                        tags = list(
+                            (article_row.tags if article_row and article_row.tags else None)
+                            or (brief_row.tags if brief_row and brief_row.tags else None)
+                            or []
+                        )
+                        evidence[rid] = {
                             "topic": run_row.topic if run_row else "",
                             "category": category,
                             "tags": tags,
+                            "brief_angle": brief_row.angle if brief_row else "",
                         }
                     feedback = []
                     for row in feedback_rows:
                         meta = dict(row.weight_meta or {})
+                        stage = infer_feedback_stage(
+                            row.target_type, getattr(row, "stage", None)
+                        )
+                        related_ids = [int(rid) for rid in (row.related_run_ids or [])]
+                        is_combined = len(related_ids) > 1
+                        primary_ev = evidence.get(row.run_id, {})
+                        cats = list(getattr(row, "categories", None) or [])
+                        quoted = (getattr(row, "quote", "") or "").strip()
                         entry: dict[str, Any] = {
                             "id": row.id,
                             "run_id": row.run_id,
+                            "stage": stage,
                             "target_type": row.target_type,
                             "target_id": row.target_id,
                             "verdict": row.verdict,
+                            "categories": cats,
+                            "category_labels": category_labels(cats),
                             "reasons": row.reasons,
                             "comment": row.comment,
                             "weight": round(float(row.weight or 1.0), 3),
                             "weight_source": row.weight_source or "default",
                             "weight_basis": meta.get("rationale") or "",
                             "scope_hint": meta.get("scope") or "global",
-                            **evidence.get(row.run_id, {}),
+                            "topic": primary_ev.get("topic", ""),
+                            "category": primary_ev.get("category", ""),
+                            "tags": primary_ev.get("tags", []),
                             **_source_evidence(source_repo, row),
                         }
+                        if quoted:
+                            entry["quote"] = quoted
+                        if meta.get("section_heading"):
+                            entry["section_heading"] = meta["section_heading"]
+                        if is_combined:
+                            entry["is_combined"] = True
+                            entry["related_run_ids"] = related_ids
+                            entry["combined_runs"] = [
+                                {
+                                    "run_id": rid,
+                                    "topic": evidence.get(rid, {}).get("topic", ""),
+                                    "category": evidence.get(rid, {}).get("category", ""),
+                                    "tags": evidence.get(rid, {}).get("tags", []),
+                                    "brief_angle": evidence.get(rid, {}).get("brief_angle", ""),
+                                }
+                                for rid in related_ids
+                            ]
                         if meta.get("significance") is not None:
                             entry["significance"] = meta["significance"]
                         feedback.append(entry)
@@ -1608,46 +1934,79 @@ class ResearchService:
         run_id: int,
         verdict: str,
         *,
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
         comment: str | None = None,
     ) -> dict:
         if verdict not in ("accept", "reject"):
             raise ValueError("verdict must be 'accept' or 'reject'")
+        norm_cats = normalize_feedback_categories(categories)
+        self._refresh_config()
+        allowed = (
+            ("research_ready",)
+            if verdict == "accept"
+            else ("research_ready", "article_ready", "article_rejected")
+        )
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
-            allowed = (
-                ("research_ready",)
-                if verdict == "accept"
-                else ("research_ready", "article_ready", "article_rejected")
+            if run.status not in allowed:
+                raise InvalidState(
+                    f"Run {run_id} is {run.status}, cannot {verdict} research now"
+                )
+            context = self._feedback_context(
+                session,
+                run,
+                target_type="research",
+                target_id=None,
+                categories=norm_cats,
             )
+        weight, weight_usage = self._weigh(
+            target_type="research",
+            verdict=verdict,
+            reasons=reasons,
+            comment=comment or "",
+            context=context,
+            categories=norm_cats,
+        )
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
             if run.status not in allowed:
                 raise InvalidState(
                     f"Run {run_id} is {run.status}, cannot {verdict} research now"
                 )
             status = "research_accepted" if verdict == "accept" else "research_rejected"
+            combined_reasons = [*(reasons or [])]
+            if norm_cats and not combined_reasons:
+                combined_reasons = category_labels(norm_cats)
             RunRepository(session, self.tenant_id).update(
                 run,
                 status=status,
                 verdict=verdict,
-                verdict_reason="; ".join(reasons or []),
+                verdict_reason="; ".join(combined_reasons),
                 verdict_comment=comment or "",
             )
-            row, weight_usage = self._create_feedback(
+            row = self._store_feedback(
                 session,
-                run,
+                run.id,
                 target_type="research",
                 target_id=None,
                 verdict=verdict,
+                weight=weight,
+                categories=norm_cats,
                 reasons=reasons,
                 comment=comment or "",
+                stage="research",
             )
             EventRepository(session, self.tenant_id).append(
                 f"research.{verdict}ed",
                 entity="run",
                 entity_id=str(run_id),
                 payload={
+                    "categories": norm_cats,
                     "reasons": reasons or [],
                     "comment": comment or "",
                     "weight": round(float(row.weight or 1.0), 3),
@@ -1671,11 +2030,35 @@ class ResearchService:
         run_id: int,
         verdict: str,
         *,
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
         comment: str | None = None,
     ) -> dict:
         if verdict not in ("accept", "reject"):
             raise ValueError("verdict must be 'accept' or 'reject'")
+        norm_cats = normalize_feedback_categories(categories)
+        self._refresh_config()
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status != "article_ready":
+                raise InvalidState(f"Run {run_id} is {run.status}, not article_ready")
+            context = self._feedback_context(
+                session,
+                run,
+                target_type="article",
+                target_id=None,
+                categories=norm_cats,
+            )
+        weight, weight_usage = self._weigh(
+            target_type="article",
+            verdict=verdict,
+            reasons=reasons,
+            comment=comment or "",
+            context=context,
+            categories=norm_cats,
+        )
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -1683,27 +2066,34 @@ class ResearchService:
             if run.status != "article_ready":
                 raise InvalidState(f"Run {run_id} is {run.status}, not article_ready")
             status = "article_accepted" if verdict == "accept" else "article_rejected"
+            combined_reasons = [*(reasons or [])]
+            if norm_cats and not combined_reasons:
+                combined_reasons = category_labels(norm_cats)
             RunRepository(session, self.tenant_id).update(
                 run,
                 status=status,
                 verdict=verdict,
-                verdict_reason="; ".join(reasons or []),
+                verdict_reason="; ".join(combined_reasons),
                 verdict_comment=comment or "",
             )
-            row, weight_usage = self._create_feedback(
+            row = self._store_feedback(
                 session,
-                run,
+                run.id,
                 target_type="article",
                 target_id=None,
                 verdict=verdict,
+                weight=weight,
+                categories=norm_cats,
                 reasons=reasons,
                 comment=comment or "",
+                stage="draft",
             )
             EventRepository(session, self.tenant_id).append(
                 f"article.{verdict}ed",
                 entity="run",
                 entity_id=str(run_id),
                 payload={
+                    "categories": norm_cats,
                     "reasons": reasons or [],
                     "comment": comment or "",
                     "weight": round(float(row.weight or 1.0), 3),
@@ -1724,9 +2114,28 @@ class ResearchService:
         target_type: str,
         target_id: str | None,
         verdict: str = "note",
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
+        quote: str = "",
+        section: str | None = None,
         comment: str = "",
+        run_ids: list[int] | None = None,
     ) -> dict:
+        norm_cats = normalize_feedback_categories(categories)
+        if run_ids:
+            deduped = list(dict.fromkeys([int(rid) for rid in run_ids]))
+            if len(deduped) >= 2:
+                if target_type != "research":
+                    raise ValueError(
+                        "Combined multi-run feedback is only supported for target_type='research'"
+                    )
+                return self.submit_combined_research_feedback(
+                    deduped,
+                    verdict=verdict,
+                    categories=norm_cats,
+                    reasons=reasons,
+                    comment=comment,
+                )
         if target_type not in (
             "article",
             "section",
@@ -1737,25 +2146,86 @@ class ResearchService:
             "audio",
         ):
             raise ValueError("Unknown feedback target")
+        if verdict not in ("note", "accept", "reject"):
+            raise ValueError("verdict must be 'note', 'accept' or 'reject'")
+        clean_quote = (quote or "").strip()
+        self._refresh_config()
+        resolved_target_type = target_type
+        resolved_target_id = target_id
+        section_heading: str | None = None
+        quote_matched = False
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
-            row, weight_usage = self._create_feedback(
+            if target_type in ("article", "section") and (
+                target_id or section or clean_quote
+            ):
+                article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+                if article is not None:
+                    matched_id, matched_heading, quote_matched = _resolve_section_target(
+                        article,
+                        target_id=target_id,
+                        section=section,
+                        quote=clean_quote,
+                    )
+                    if matched_id:
+                        resolved_target_id = matched_id
+                        section_heading = matched_heading
+                        if section or quote_matched or target_type == "section":
+                            resolved_target_type = "section"
+                elif section:
+                    raise InvalidState(f"Run {run_id} has no drafted article to select a section.")
+            context = self._feedback_context(
                 session,
                 run,
-                target_type=target_type,
-                target_id=target_id,
+                target_type=resolved_target_type,
+                target_id=resolved_target_id,
+                section_heading=section_heading,
+                categories=norm_cats,
+                quote=clean_quote,
+            )
+        weight, weight_usage = self._weigh(
+            target_type=resolved_target_type,
+            verdict=verdict,
+            reasons=reasons,
+            comment=comment,
+            context=context,
+            categories=norm_cats,
+            quote=clean_quote,
+        )
+        extra_meta: dict[str, Any] = {}
+        if section_heading:
+            extra_meta["section_heading"] = section_heading
+        if clean_quote:
+            extra_meta["quote_matched"] = quote_matched
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            row = self._store_feedback(
+                session,
+                run.id,
+                target_type=resolved_target_type,
+                target_id=resolved_target_id,
                 verdict=verdict,
+                weight=weight,
+                categories=norm_cats,
                 reasons=reasons,
+                quote=clean_quote,
                 comment=comment,
+                stage=infer_feedback_stage(resolved_target_type),
+                extra_meta=extra_meta or None,
             )
             EventRepository(session, self.tenant_id).append(
                 "feedback.recorded",
                 entity="run",
                 entity_id=str(run_id),
                 payload={
-                    "target_type": target_type,
+                    "stage": row.stage,
+                    "target_type": resolved_target_type,
+                    "section_heading": section_heading,
+                    "categories": norm_cats,
                     "verdict": verdict,
                     "weight": round(float(row.weight or 1.0), 3),
                     "weight_source": row.weight_source or "default",
@@ -1766,11 +2236,202 @@ class ResearchService:
         self.refine_async(run_id, "feedback")
         return result
 
+    def submit_combined_research_feedback(
+        self,
+        run_ids: list[int],
+        *,
+        verdict: str = "note",
+        categories: list[str] | None = None,
+        reasons: list[str] | None = None,
+        comment: str = "",
+    ) -> dict:
+        """Record one combined research feedback signal across multiple research runs."""
+        unique_ids = list(dict.fromkeys(int(rid) for rid in run_ids))
+        if len(unique_ids) < 2:
+            raise ValueError("Select at least two research runs for combined feedback.")
+        if verdict not in ("note", "accept", "reject"):
+            raise ValueError("verdict must be 'note', 'accept' or 'reject'")
+        norm_cats = normalize_feedback_categories(categories)
+        clean_reasons = [r.strip() for r in (reasons or []) if r and r.strip()]
+        clean_comment = (comment or "").strip()
+        if verdict == "note" and not clean_reasons and not clean_comment and not norm_cats:
+            raise ValueError(
+                "Provide at least one category, reason or comment for combined research feedback."
+            )
+        self._refresh_config()
+        allowed = (
+            ("research_ready",)
+            if verdict == "accept"
+            else ("research_ready", "article_ready", "article_rejected")
+            if verdict == "reject"
+            else None
+        )
+        with session_scope() as session:
+            run_repo = RunRepository(session, self.tenant_id)
+            brief_repo = BriefRepository(session, self.tenant_id)
+            combined_runs: list[dict[str, Any]] = []
+            scope_categories: set[str] = set()
+            tags: set[str] = set()
+            for rid in unique_ids:
+                run = run_repo.get(rid)
+                if run is None:
+                    raise NotFound(f"Run {rid} not found")
+                brief = brief_repo.get_for_run(rid)
+                if brief is None:
+                    raise InvalidState(f"Run {rid} has no research brief yet.")
+                if allowed is not None and run.status not in allowed:
+                    raise InvalidState(
+                        f"Run {rid} is {run.status}, cannot {verdict} research now"
+                    )
+                if brief.category:
+                    scope_categories.add(brief.category)
+                for tag in brief.tags or []:
+                    if tag:
+                        tags.add(str(tag))
+                combined_runs.append(
+                    {
+                        "run_id": run.id,
+                        "topic": run.topic,
+                        "run_status": run.status,
+                        "category": brief.category or "",
+                        "tags": list(brief.tags or []),
+                        "brief_angle": brief.angle or "",
+                        "brief_thesis": brief.thesis or "",
+                    }
+                )
+            context: dict[str, Any] = {
+                "stage": "research",
+                "combined": True,
+                "run_count": len(unique_ids),
+                "run_ids": unique_ids,
+                "combined_runs": combined_runs,
+                "topic_categories": sorted(scope_categories),
+                "tags": sorted(tags),
+            }
+            if norm_cats:
+                context["categories"] = norm_cats
+                context["category_labels"] = category_labels(norm_cats)
+        weight, weight_usage = self._weigh(
+            target_type="research",
+            verdict=verdict,
+            reasons=clean_reasons,
+            comment=clean_comment,
+            context=context,
+            categories=norm_cats,
+        )
+        target_id = "runs:" + ",".join(str(rid) for rid in unique_ids)
+        with session_scope() as session:
+            run_repo = RunRepository(session, self.tenant_id)
+            brief_repo = BriefRepository(session, self.tenant_id)
+            runs_to_update = []
+            for rid in unique_ids:
+                run = run_repo.get(rid)
+                if run is None:
+                    raise NotFound(f"Run {rid} not found")
+                if brief_repo.get_for_run(rid) is None:
+                    raise InvalidState(f"Run {rid} has no research brief yet.")
+                if allowed is not None and run.status not in allowed:
+                    raise InvalidState(
+                        f"Run {rid} is {run.status}, cannot {verdict} research now"
+                    )
+                runs_to_update.append(run)
+            if verdict in ("accept", "reject"):
+                new_status = "research_accepted" if verdict == "accept" else "research_rejected"
+                display_reasons = clean_reasons or category_labels(norm_cats)
+                for run in runs_to_update:
+                    run_repo.update(
+                        run,
+                        status=new_status,
+                        verdict=verdict,
+                        verdict_reason="; ".join(display_reasons),
+                        verdict_comment=clean_comment,
+                    )
+            row = self._store_feedback(
+                session,
+                unique_ids[0],
+                target_type="research",
+                target_id=target_id,
+                verdict=verdict,
+                weight=weight,
+                categories=norm_cats,
+                reasons=clean_reasons,
+                comment=clean_comment,
+                stage="research",
+                related_run_ids=unique_ids,
+                extra_meta={"run_ids": unique_ids, "run_count": len(unique_ids)},
+            )
+            event_repo = EventRepository(session, self.tenant_id)
+            for rid in unique_ids:
+                event_type = (
+                    f"research.{verdict}ed"
+                    if verdict in ("accept", "reject")
+                    else "feedback.recorded"
+                )
+                event_repo.append(
+                    event_type,
+                    entity="run",
+                    entity_id=str(rid),
+                    payload={
+                        "stage": "research",
+                        "target_type": "research",
+                        "verdict": verdict,
+                        "categories": norm_cats,
+                        "reasons": clean_reasons,
+                        "comment": clean_comment,
+                        "combined_run_ids": unique_ids,
+                        "weight": round(float(row.weight or 1.0), 3),
+                        "weight_source": row.weight_source or "default",
+                    },
+                )
+            result = {**feedback_to_dict(row), "updated_run_ids": unique_ids}
+        self._record_weigher_usage(unique_ids[0], weight_usage)
+        self.refine_async(unique_ids[0], f"combined research {verdict}")
+        if verdict == "accept":
+            for rid in unique_ids:
+                self.start_draft_async(rid)
+        return result
+
     def update_source(
-        self, run_id: int, source_id: int, *, status: str, note: str | None = None
+        self,
+        run_id: int,
+        source_id: int,
+        *,
+        status: str,
+        note: str | None = None,
+        categories: list[str] | None = None,
     ) -> dict:
         if status not in ("proposed", "accepted", "rejected"):
             raise ValueError("status must be proposed, accepted or rejected")
+        norm_cats = normalize_feedback_categories(categories)
+        self._refresh_config()
+        context: dict[str, Any] | None = None
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            source = SourceRepository(session, self.tenant_id).get(source_id)
+            if source is None or source.run_id != run_id:
+                raise NotFound(f"Source {source_id} not found on run {run_id}")
+            if status in ("accepted", "rejected"):
+                context = self._feedback_context(
+                    session,
+                    run,
+                    target_type="source",
+                    target_id=str(source_id),
+                    source_note_override=note if note is not None else (source.note or ""),
+                    categories=norm_cats,
+                )
+        weight: DecisionWeight | None = None
+        weight_usage: dict[str, Any] = {}
+        if status in ("accepted", "rejected") and context is not None:
+            weight, weight_usage = self._weigh(
+                target_type="source",
+                verdict=status,
+                reasons=None,
+                comment=note or "",
+                context=context,
+                categories=norm_cats,
+            )
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -1782,18 +2443,22 @@ class ResearchService:
             feedback_repo = FeedbackRepository(session, self.tenant_id)
             feedback_repo.delete_for_target(run_id, "source", str(source_id))
             run_awaiting_verdict = run.status == "research_ready"
-            weight_usage: dict[str, Any] = {}
             weight_row: Feedback | None = None
-            if status in ("accepted", "rejected"):
-                weight_row, weight_usage = self._create_feedback(
+            if status in ("accepted", "rejected") and weight is not None:
+                weight_row = self._store_feedback(
                     session,
-                    run,
+                    run.id,
                     target_type="source",
                     target_id=str(source_id),
                     verdict=status,
+                    weight=weight,
+                    categories=norm_cats,
                     comment=note or "",
+                    stage="research",
                 )
             event_payload: dict[str, Any] = {"status": status, "run_id": run_id}
+            if norm_cats:
+                event_payload["categories"] = norm_cats
             if weight_row is not None:
                 event_payload["weight"] = round(float(weight_row.weight or 1.0), 3)
                 event_payload["weight_source"] = weight_row.weight_source or "default"
@@ -2034,6 +2699,7 @@ class ResearchService:
                     for ref in references
                 ],
                 "video": video_dict,
+                "manim_credit": MANIM_CREDIT,
             }
             reference_files = [
                 (Path(ref.filename).name, ref.asset_key)
@@ -2043,6 +2709,7 @@ class ResearchService:
 
         document = render_article_document(article_dict)
         storyboard = article_dict.get("storyboard") or {}
+        subtitles_srt = render_srt(storyboard)
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
             archive.writestr("article.md", document)
@@ -2054,6 +2721,8 @@ class ResearchService:
                 "metadata.json",
                 json.dumps(metadata, indent=2, ensure_ascii=False, default=str) + "\n",
             )
+            if subtitles_srt:
+                archive.writestr("video/subtitles.srt", subtitles_srt)
             if video_dict:
                 assets = (
                     ("final_key", "video/final.mp4"),
@@ -2141,11 +2810,51 @@ class ResearchService:
             int(run_data["redo_of"])
         ):
             run_data["redo_of"] = None
+        feedback_dicts = [feedback_to_dict(row) for row in feedback]
+        research_feedback = [item for item in feedback_dicts if item["stage"] == "research"]
+        draft_feedback = [item for item in feedback_dicts if item["stage"] == "draft"]
+        latest_research_verdict = next(
+            (
+                {
+                    "verdict": item["verdict"],
+                    "reasons": item["reasons"],
+                    "comment": item["comment"],
+                    "weight": item["weight"],
+                    "is_combined": item["is_combined"],
+                    "run_ids": item["run_ids"],
+                }
+                for item in reversed(research_feedback)
+                if item["target_type"] == "research" and item["verdict"] in ("accept", "reject")
+            ),
+            None,
+        )
+        latest_draft_verdict = next(
+            (
+                {
+                    "verdict": item["verdict"],
+                    "reasons": item["reasons"],
+                    "comment": item["comment"],
+                    "weight": item["weight"],
+                }
+                for item in reversed(draft_feedback)
+                if item["target_type"] == "article"
+                and item["verdict"] in ("accept", "reject", "published")
+            ),
+            None,
+        )
+        article_data = (
+            {
+                **article_to_dict(article),
+                "sections": extract_article_sections(article.markdown, article.blocks),
+            }
+            if article
+            else None
+        )
         return {
             **run_data,
             "error": clean_error_text(run.error) if run.error else None,
             "brief": brief_to_dict(brief) if brief else None,
-            "article": article_to_dict(article) if article else None,
+            "article": article_data,
             "video": video_data,
             "audio": audio_data,
             "publication": publication_data,
@@ -2162,7 +2871,11 @@ class ResearchService:
                 }
                 for row in versions
             ],
-            "feedback": [feedback_to_dict(row) for row in feedback],
+            "feedback": feedback_dicts,
+            "research_feedback": research_feedback,
+            "draft_feedback": draft_feedback,
+            "research_verdict": latest_research_verdict,
+            "draft_verdict": latest_draft_verdict,
             "sources": [source_to_dict(source) for source in sources],
             "references": [reference_to_dict(reference) for reference in references],
         }

@@ -34,31 +34,67 @@ class ResearchBrief(BaseModel):
     )
 
 
+class GraphSeries(BaseModel):
+    label: str = Field(
+        default="", description="Short curve legend label, e.g. 'MSE' or 'Student'."
+    )
+    color: Literal["cyan", "amber", "green", "red", "white"] = Field(
+        default="cyan",
+        description="Curve colour following colour-as-meaning.",
+    )
+    points: list[list[float]] = Field(
+        default_factory=list,
+        description="Ordered [x, y] coordinate pairs along the curve (at least 2 points).",
+    )
+
+
 class StoryboardScene(BaseModel):
     heading: str = Field(description="Section heading this scene illustrates")
-    narration: str = Field(description="What the voice-over says")
+    narration: str = Field(
+        description=(
+            "Spoken-word voice-over (~140 wpm, one breath per sentence, numbers written as "
+            "spoken words; never burned onto the video, exported to .srt separately)."
+        )
+    )
     visual: str = Field(description="What moves on screen")
     id: str = Field(default="", description="Leave blank; Bloggy assigns a stable id")
     equations: list[str] = Field(default_factory=list)
     duration: float = Field(
         default=0, ge=0, le=180, description="Estimated seconds; 0 lets Bloggy estimate"
     )
-    kind: Literal["statement", "equation", "steps", "compare", "bars"] = Field(
+    kind: Literal[
+        "statement",
+        "equation",
+        "steps",
+        "compare",
+        "bars",
+        "graph",
+        "numberline",
+        "quiz",
+        "flow",
+    ] = Field(
         default="statement",
         description=(
-            "Scene template: statement (one big idea), equation (LaTeX maths, up to 4 steps), "
-            "steps (3-5 short points), compare (two columns), bars (labelled values)."
+            "Scene template: graph (live axes + 1-3 plotted curves + highlight point), "
+            "numberline (dots on a number line with animated mean/median shift & outlier), "
+            "quiz (pause-and-predict question + 2-4 options + 3-2-1 countdown + reveal), "
+            "flow (3-5 token/process chips with arrows and optional per-step scores), "
+            "equation (LaTeX maths, 1-4 morphing steps), bars (labelled comparison bars), "
+            "compare (two columns), steps (3-5 points), statement (one big hook/close idea)."
         ),
     )
     items: list[str] = Field(
         default_factory=list,
-        description="Steps, compare-left points, bar labels, or annotations.",
+        description=(
+            "Steps, compare-left points, bar labels, quiz option chips, or flow node labels."
+        ),
     )
     items_right: list[str] = Field(
         default_factory=list, description="Right-column points for compare scenes."
     )
     values: list[float] = Field(
-        default_factory=list, description="Numbers for bars, same order as items."
+        default_factory=list,
+        description="Numbers for bars, data points for numberline, or per-node scores for flow.",
     )
     left_label: str = Field(default="", description="Left column label for compare scenes.")
     right_label: str = Field(default="", description="Right column label for compare scenes.")
@@ -68,9 +104,47 @@ class StoryboardScene(BaseModel):
     accent: Literal["cyan", "amber", "green", "red", "white"] = Field(
         default="cyan",
         description=(
-            "Colour with meaning: cyan observed/default, amber expected/caveat, "
-            "green the answer, red misleading, white neutral."
+            "Colour with meaning: cyan observed/student/default, amber expected/teacher/caveat, "
+            "green the answer/win, red mistake/outlier/misleading, white neutral."
         ),
+    )
+    source: str = Field(
+        default="",
+        description=(
+            "Small footer citation (e.g. 'Qwen3 Technical Report, Table 21') "
+            "or 'toy data — illustrative' for worked toy examples."
+        ),
+    )
+    x_label: str = Field(default="", description="X-axis label for graph scenes.")
+    y_label: str = Field(default="", description="Y-axis label for graph scenes.")
+    series: list[GraphSeries] = Field(
+        default_factory=list, description="1-3 curves to plot on graph scenes."
+    )
+    highlight_point: list[float] | None = Field(
+        default=None, description="Optional [x, y] coordinate to highlight on a graph."
+    )
+    highlight_label: str = Field(
+        default="", description="Short label next to highlight_point on a graph."
+    )
+    marker: float | None = Field(
+        default=None, description="Primary dashed marker value on a numberline (e.g. mean)."
+    )
+    marker_after: float | None = Field(
+        default=None,
+        description="Second marker position to animate to on a numberline (e.g. shifted mean).",
+    )
+    highlight_index: int | None = Field(
+        default=None,
+        description=(
+            "0-based index to highlight (outlier dot on numberline, or key node in flow)."
+        ),
+    )
+    question: str = Field(
+        default="", description="Pause-and-predict prompt for quiz scenes."
+    )
+    answer_index: int | None = Field(
+        default=None,
+        description="0-based index of the correct option in items for quiz scenes.",
     )
 
 

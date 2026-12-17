@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
+from bloggy.core.feedback_taxonomy import category_labels
 from bloggy.core.models import (
     DEFAULT_TENANT,
     Article,
@@ -764,6 +765,16 @@ def video_to_dict(video: Video) -> dict:
     }
 
 
+RESEARCH_TARGET_TYPES = {"research", "source"}
+
+
+def infer_feedback_stage(target_type: str, stage: str | None = None) -> str:
+    cleaned = (stage or "").strip().lower()
+    if cleaned in ("research", "draft"):
+        return cleaned
+    return "research" if (target_type or "").strip().lower() in RESEARCH_TARGET_TYPES else "draft"
+
+
 class FeedbackRepository:
     def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
         self.session = session
@@ -776,8 +787,12 @@ class FeedbackRepository:
         target_type: str,
         target_id: str | None,
         verdict: str,
+        categories: list[str] | None = None,
         reasons: list[str] | None = None,
+        quote: str = "",
         comment: str = "",
+        stage: str | None = None,
+        related_run_ids: list[int] | None = None,
         weight: float = 1.0,
         weight_source: str = "default",
         weight_model: str | None = None,
@@ -786,10 +801,14 @@ class FeedbackRepository:
         row = Feedback(
             tenant_id=self.tenant_id,
             run_id=run_id,
+            stage=infer_feedback_stage(target_type, stage),
             target_type=target_type,
             target_id=target_id,
+            related_run_ids=[int(rid) for rid in (related_run_ids or [])],
             verdict=verdict,
+            categories=list(categories or []),
             reasons=reasons or [],
+            quote=quote or "",
             comment=comment,
             weight=float(weight),
             weight_source=weight_source,
@@ -804,10 +823,18 @@ class FeedbackRepository:
     def for_run(self, run_id: int) -> list[Feedback]:
         stmt = (
             select(Feedback)
-            .where(Feedback.tenant_id == self.tenant_id, Feedback.run_id == run_id)
+            .where(
+                Feedback.tenant_id == self.tenant_id,
+                or_(Feedback.run_id == run_id, Feedback.target_id.like("runs:%")),
+            )
             .order_by(Feedback.id)
         )
-        return list(self.session.scalars(stmt))
+        rows = list(self.session.scalars(stmt))
+        return [
+            row
+            for row in rows
+            if row.run_id == run_id or run_id in (row.related_run_ids or [])
+        ]
 
     def delete_for_target(self, run_id: int, target_type: str, target_id: str) -> int:
         rows = list(
@@ -862,7 +889,14 @@ class FeedbackRepository:
         recent_quota = max(1, limit // 2)
         chosen = {row.id: row for row in rows[:recent_quota]}
         remaining = [row for row in rows if row.id not in chosen]
-        remaining.sort(key=lambda row: (float(row.weight or 0.0), row.id), reverse=True)
+        remaining.sort(
+            key=lambda row: (
+                0 if (row.weight_meta or {}).get("scope") == "run_only" else 1,
+                float(row.weight or 0.0),
+                row.id,
+            ),
+            reverse=True,
+        )
         for row in remaining:
             if len(chosen) >= limit:
                 break
@@ -1160,6 +1194,7 @@ class PublicationRepository:
         wp_post_id: int | None = None,
         url: str | None = None,
         site_url: str = "",
+        published_at=None,
     ) -> Publication:
         row = Publication(
             tenant_id=self.tenant_id,
@@ -1171,6 +1206,9 @@ class PublicationRepository:
             wp_post_id=wp_post_id,
             url=url,
             site_url=site_url or "",
+            published_at=published_at if published_at is not None else (
+                utcnow() if status == "published" else None
+            ),
         )
         self.session.add(row)
         self.session.commit()
@@ -1566,12 +1604,23 @@ def source_to_dict(source: Source) -> dict:
 
 def feedback_to_dict(row: Feedback) -> dict:
     meta = dict(row.weight_meta or {})
+    related = [int(rid) for rid in (row.related_run_ids or [])]
+    run_ids = related if related else [row.run_id]
+    cats = list(getattr(row, "categories", None) or [])
     return {
         "id": row.id,
+        "run_id": row.run_id,
+        "run_ids": run_ids,
+        "is_combined": len(run_ids) > 1,
+        "stage": infer_feedback_stage(row.target_type, getattr(row, "stage", None)),
         "target_type": row.target_type,
         "target_id": row.target_id,
+        "section_heading": meta.get("section_heading") or None,
         "verdict": row.verdict,
+        "categories": cats,
+        "category_labels": category_labels(cats),
         "reasons": row.reasons,
+        "quote": getattr(row, "quote", "") or "",
         "comment": row.comment,
         "weight": round(float(row.weight or 1.0), 3),
         "weight_source": row.weight_source or "default",

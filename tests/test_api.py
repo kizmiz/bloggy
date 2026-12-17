@@ -55,3 +55,23 @@ def test_profile_roundtrip_and_event(app_client: TestClient, auth: dict[str, str
 
     events = app_client.get("/api/v1/events/recent", headers=auth).json()["events"]
     assert [event["type"] for event in events] == ["profile.updated"]
+
+
+def test_unknown_api_route_returns_json_404_not_html(
+    app_client: TestClient, auth: dict[str, str]
+) -> None:
+    response = app_client.get("/api/v1/does-not-exist", headers=auth)
+    assert response.status_code == 404
+    assert response.headers["content-type"].startswith("application/json")
+    assert "not found" in response.json()["detail"].lower()
+
+
+def test_tts_voices_endpoint_returns_json(
+    app_client: TestClient, auth: dict[str, str]
+) -> None:
+    response = app_client.get("/api/v1/connectors/tts/voices", headers=auth)
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("application/json")
+    body = response.json()
+    assert "connected" in body
+    assert "voices" in body

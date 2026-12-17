@@ -11,6 +11,8 @@ import html
 import json
 import shutil
 import subprocess
+import tempfile
+from pathlib import Path
 from typing import Any
 
 from bloggy.providers.wordpress import WordPressError
@@ -190,5 +192,57 @@ class WordPressCliClient:
             "status": status or "draft",
         }
 
+    def upload_media(
+        self,
+        filename: str,
+        data: bytes,
+        mime_type: str,
+        *,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Import an audio file into the local WordPress Media Library via WP-CLI."""
+        if self.ssh:
+            raise WordPressError(
+                "WP-CLI audio upload over SSH is not supported; use WordPress REST mode "
+                "to attach audio."
+            )
+        safe_name = "".join(
+            ch if (ch.isalnum() or ch in "._-") else "-" for ch in (filename or "audio.mp3")
+        ).strip(".-") or "audio.mp3"
+        with tempfile.TemporaryDirectory(prefix="bloggy-wp-media-") as tmpdir:
+            file_path = Path(tmpdir) / safe_name
+            file_path.write_bytes(data)
+            args = ["media", "import", str(file_path), "--porcelain"]
+            if title:
+                args.append(f"--title={title}")
+            raw_id = self._run(*args)
+        try:
+            media_id = int(raw_id.splitlines()[-1].strip())
+        except (ValueError, IndexError) as exc:
+            raise WordPressError(
+                f"WP-CLI media import returned an unexpected id: {raw_id!r}"
+            ) from exc
+        source_url = ""
+        try:
+            source_url = self._run("post", "get", str(media_id), "--field=guid")
+        except WordPressError:
+            source_url = self._post_url(media_id) or ""
+        return {"id": media_id, "source_url": source_url}
+
     def fetch_metrics(self, post_id: int) -> dict[str, Any] | None:
+        """Read post view counts via WP-CLI when a views meta key is present."""
+        for key in ("post_views_count", "views", "_post_views_count"):
+            try:
+                raw = self._run("post", "meta", "get", str(post_id), key)
+            except WordPressError:
+                continue
+            cleaned = (raw or "").strip()
+            if cleaned.isdigit():
+                return {
+                    "post_id": post_id,
+                    "views": int(cleaned),
+                    "clicks": 0,
+                    "impressions": 0,
+                    "source": f"wp-cli:{key}",
+                }
         return None

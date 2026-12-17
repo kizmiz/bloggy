@@ -14,6 +14,25 @@ class WordPressError(RuntimeError):
         self.body = body
 
 
+def _is_meta_rejection(exc: WordPressError) -> bool:
+    """Return True when WordPress rejected the request because of protected/unregistered meta."""
+    text = str(exc)
+    if text.startswith("WordPress 400"):
+        return True
+    body = exc.body if isinstance(exc.body, dict) else {}
+    code = str(body.get("code") or "").lower()
+    message = str(body.get("message") or "").lower()
+    if text.startswith("WordPress 403") and (
+        code in ("rest_cannot_edit", "rest_cannot_create", "rest_forbidden")
+        and any(
+            token in message
+            for token in ("custom field", "meta", "_yoast", "rank_math")
+        )
+    ):
+        return True
+    return False
+
+
 def _wordpress_error_message(response: httpx.Response) -> str:
     code = ""
     message = response.text[:300]
@@ -218,7 +237,7 @@ class WordPressClient:
         try:
             response = self._request("POST", "/wp-json/wp/v2/posts", json=payload)
         except WordPressError as exc:
-            if "meta" in payload and str(exc).startswith("WordPress 400"):
+            if "meta" in payload and _is_meta_rejection(exc):
                 payload.pop("meta", None)
                 response = self._request("POST", "/wp-json/wp/v2/posts", json=payload)
             else:
@@ -272,7 +291,7 @@ class WordPressClient:
         try:
             response = self._request("POST", f"/wp-json/wp/v2/posts/{post_id}", json=payload)
         except WordPressError as exc:
-            if "meta" in payload and str(exc).startswith("WordPress 400"):
+            if "meta" in payload and _is_meta_rejection(exc):
                 payload.pop("meta", None)
                 response = self._request("POST", f"/wp-json/wp/v2/posts/{post_id}", json=payload)
             else:
@@ -283,6 +302,42 @@ class WordPressClient:
             "link": body.get("link"),
             "status": body.get("status", status or "draft"),
         }
+
+    def upload_media(
+        self,
+        filename: str,
+        data: bytes,
+        mime_type: str,
+        *,
+        title: str | None = None,
+    ) -> dict[str, Any]:
+        """Upload a media file (audio) to the WordPress Media Library via REST."""
+        safe_name = "".join(
+            ch if (ch.isalnum() or ch in "._-") else "-" for ch in (filename or "audio.mp3")
+        ).strip(".-") or "audio.mp3"
+        headers = {
+            "Content-Disposition": f'attachment; filename="{safe_name}"',
+            "Content-Type": mime_type or "audio/mpeg",
+        }
+        response = self._request(
+            "POST",
+            "/wp-json/wp/v2/media",
+            headers=headers,
+            content=data,
+        )
+        body = self._json(response)
+        media_id = int(body.get("id", 0))
+        source_url = str(body.get("source_url") or body.get("link") or "")
+        if title and media_id:
+            try:
+                self._request(
+                    "POST",
+                    f"/wp-json/wp/v2/media/{media_id}",
+                    json={"title": title},
+                )
+            except WordPressError:
+                pass
+        return {"id": media_id, "source_url": source_url}
 
     def fetch_metrics(self, post_id: int) -> dict[str, Any] | None:
         """Optional read-only stats endpoint; returns None when the site has no plugin."""

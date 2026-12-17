@@ -41,3 +41,46 @@ def disconnect_elevenlabs() -> dict[str, Any]:
     config.tts_provider = None
     save_config(config)
     return elevenlabs_status()
+
+
+def list_tts_voices(provider: str | None = None) -> dict[str, Any]:
+    """List available voice ids from the currently connected TTS provider."""
+    from bloggy.providers.tts import (
+        TTSError,
+        get_tts_provider,
+        resolve_connected_tts_provider,
+    )
+
+    config = load_config()
+    try:
+        provider_name = resolve_connected_tts_provider(config, provider)
+    except TTSError as exc:
+        return {
+            "connected": False,
+            "provider": provider or config.tts_provider or "",
+            "default_voice": config.tts_voice or "",
+            "voices": [],
+            "error": str(exc),
+        }
+    try:
+        client = get_tts_provider(provider_name, config)
+        voices = [
+            {"id": v.id, "name": v.name, "description": v.description}
+            for v in client.list_voices()
+            if (v.id or "").strip()
+        ]
+    except TTSError as exc:
+        return {
+            "connected": True,
+            "provider": provider_name,
+            "default_voice": config.tts_voice or "",
+            "voices": [],
+            "error": str(exc),
+        }
+    return {
+        "connected": True,
+        "provider": provider_name,
+        "default_voice": config.tts_voice or "",
+        "voices": voices,
+        "error": None,
+    }
