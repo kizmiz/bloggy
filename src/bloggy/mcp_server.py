@@ -453,6 +453,16 @@ def build_server() -> MCPServer:
             },
         )
 
+    @server.tool(
+        description=(
+            "Refresh WordPress stats for every live post. Changed numbers are recorded as "
+            "performance learning signals; unchanged readings are skipped."
+        )
+    )
+    def bloggy_refresh_all_metrics() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("POST", "/api/v1/metrics/refresh", timeout=300.0)
+
     @server.tool(description="Ask the managing editor for edit proposals based on performance.")
     def bloggy_generate_proposals(run_id: int) -> dict[str, Any]:
         client.ensure_daemon()

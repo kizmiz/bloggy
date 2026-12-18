@@ -1204,6 +1204,18 @@ def record_metrics(
         raise
 
 
+@router.post("/api/v1/metrics/refresh")
+def refresh_all_metrics(
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.refresh_all_metrics()
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
 @router.get("/api/v1/runs/{run_id}/proposals")
 def list_proposals(
     run_id: int,

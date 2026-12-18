@@ -665,6 +665,22 @@ class PerformanceService:
             )
             article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
             should_learn = has_publication and (views > 0 or clicks > 0 or impressions > 0)
+            learning_skipped: str | None = None
+            if not has_publication:
+                learning_skipped = "not published"
+            elif not should_learn:
+                learning_skipped = "no traffic recorded"
+            previous = PerformanceRepository(session, self.tenant_id).latest_for_run(run_id)
+            if (
+                should_learn
+                and previous is not None
+                and (previous.views, previous.clicks, previous.impressions)
+                == (views, clicks, impressions)
+            ):
+                # Repeated refreshes with identical numbers carry no new signal; don't
+                # flood the learning loop with duplicate performance notes.
+                should_learn = False
+                learning_skipped = "unchanged since last reading"
             learn_context: dict[str, Any] = {"run_id": run_id, "stage": "draft"}
             if run is not None:
                 learn_context["topic"] = run.topic
@@ -734,6 +750,8 @@ class PerformanceService:
             result["learning_recorded"] = weight is not None
             if weight is not None:
                 result["learning_weight"] = round(float(weight.weight), 3)
+            else:
+                result["learning_skipped"] = learning_skipped
         if weight is not None and weight_usage:
             self._record_weigher_usage(run_id, weight_usage)
         return result
@@ -776,6 +794,54 @@ class PerformanceService:
             source="wordpress",
             raw=stats,
         )
+
+    def refresh_all_metrics(self) -> dict:
+        """Pull WordPress stats for every live post and feed changes into the learning loop."""
+        with session_scope() as session:
+            run_ids = PublicationRepository(
+                session, self.tenant_id
+            ).published_wordpress_run_ids()
+            runs = RunRepository(session, self.tenant_id)
+            topics = {}
+            for rid in run_ids:
+                run = runs.get(rid)
+                if run is not None:
+                    topics[rid] = run.topic
+            run_ids = [rid for rid in run_ids if rid in topics]
+        results: list[dict[str, Any]] = []
+        for rid in run_ids:
+            try:
+                metric = self.refresh_metrics(rid)
+            except Exception as exc:  # noqa: BLE001 - one bad post must not stop the sweep
+                results.append(
+                    {"run_id": rid, "topic": topics[rid], "ok": False, "error": str(exc)[:300]}
+                )
+                continue
+            results.append(
+                {
+                    "run_id": rid,
+                    "topic": topics[rid],
+                    "ok": True,
+                    "views": metric.get("views", 0),
+                    "clicks": metric.get("clicks", 0),
+                    "impressions": metric.get("impressions", 0),
+                    "learning_recorded": bool(metric.get("learning_recorded")),
+                    "learning_skipped": metric.get("learning_skipped"),
+                }
+            )
+        summary = {
+            "posts": len(results),
+            "refreshed": sum(1 for r in results if r["ok"]),
+            "failed": sum(1 for r in results if not r["ok"]),
+            "learned": sum(1 for r in results if r.get("learning_recorded")),
+            "results": results,
+        }
+        with session_scope() as session:
+            EventRepository(session, self.tenant_id).append(
+                "metrics.refreshed",
+                payload={k: v for k, v in summary.items() if k != "results"},
+            )
+        return summary
 
     def metrics(self, run_id: int) -> dict:
         with session_scope() as session:

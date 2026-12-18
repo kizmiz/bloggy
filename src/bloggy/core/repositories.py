@@ -1248,6 +1248,27 @@ class PublicationRepository:
             .limit(1)
         )
 
+    def published_wordpress_run_ids(self) -> list[int]:
+        """Runs whose latest WordPress publication is a live post with a known post id."""
+        rows = self.session.scalars(
+            select(Publication)
+            .where(
+                Publication.tenant_id == self.tenant_id,
+                Publication.target == "wordpress",
+                Publication.wp_post_id.is_not(None),
+            )
+            .order_by(Publication.id.desc())
+        )
+        seen: set[int] = set()
+        live: list[int] = []
+        for row in rows:
+            if row.run_id in seen:
+                continue
+            seen.add(row.run_id)
+            if row.status == "published":
+                live.append(row.run_id)
+        return sorted(live)
+
     def update(self, publication: Publication, **fields) -> Publication:
         for key, value in fields.items():
             if hasattr(publication, key):

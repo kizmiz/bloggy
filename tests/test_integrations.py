@@ -1078,3 +1078,49 @@ def test_audio_requires_consent_and_rechecks_generated_cost(db: str, home: Path)
     consenting.start_synthesis(run_id, provider="elevenlabs", voice="v1")
     failed = _wait_audio(consenting, run_id, "failed")
     assert "cost cap" in (failed["error"] or "")
+
+
+def test_refresh_all_metrics_sweeps_live_posts_and_skips_unchanged_learning(db: str) -> None:
+    research = _research(db)
+    live_run = _drafted_run(db, research)
+    draft_run = _drafted_run(db, research)
+    wp = FakeWordPress(metrics={"views": 50, "clicks": 2, "impressions": 200})
+    config = _config()
+    config.wordpress_url = "https://site.example"
+    config.wordpress_username = "editor"
+    service = PerformanceService(
+        config=config,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: wp,
+    )
+    service.publish(live_run, target="wordpress", mode="publish")
+    service.publish(draft_run, target="wordpress", mode="draft")
+
+    first = service.refresh_all_metrics()
+    # Only the live post is swept; WordPress drafts have no traffic to learn from.
+    assert first["posts"] == 1 and first["refreshed"] == 1 and first["failed"] == 0
+    assert first["learned"] == 1
+    assert first["results"][0]["run_id"] == live_run
+
+    # Same numbers again: metrics are stored, but no duplicate learning note.
+    second = service.refresh_all_metrics()
+    assert second["refreshed"] == 1 and second["learned"] == 0
+    assert second["results"][0]["learning_skipped"] == "unchanged since last reading"
+    assert len(service.metrics(live_run)["history"]) == 2
+
+    # Traffic moved: a new learning signal is recorded.
+    wp.metrics = {"views": 80, "clicks": 3, "impressions": 260}
+    third = service.refresh_all_metrics()
+    assert third["learned"] == 1
+    perf_notes = [
+        item
+        for item in research.get_run(live_run)["draft_feedback"]
+        if item["categories"] == ["performance"]
+    ]
+    assert len(perf_notes) == 2
+
+    # A failing post is reported without stopping the sweep.
+    wp.metrics = None
+    failed = service.refresh_all_metrics()
+    assert failed["failed"] == 1 and failed["results"][0]["ok"] is False
+    assert "analytics are not available" in failed["results"][0]["error"]

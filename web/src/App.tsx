@@ -976,6 +976,20 @@ export default function App() {
   const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
   const [metricsNotice, setMetricsNotice] = useState<string | null>(null);
   const [digest, setDigest] = useState<Digest | null>(null);
+  const [metricsSweepBusy, setMetricsSweepBusy] = useState(false);
+  const [metricsSweep, setMetricsSweep] = useState<{
+    posts: number;
+    refreshed: number;
+    failed: number;
+    learned: number;
+    results: {
+      run_id: number;
+      topic: string;
+      ok: boolean;
+      error?: string;
+      learning_skipped?: string | null;
+    }[];
+  } | null>(null);
   const [runFilter, setRunFilter] = useState({ category: "", tag: "", verdict: "" });
   const [taxonomy, setTaxonomy] = useState<{
     categories: { name: string; count: number; tags: string[] }[];
@@ -1926,6 +1940,22 @@ export default function App() {
     }
   }
 
+  async function refreshAllMetrics() {
+    setMetricsSweepBusy(true);
+    setError(null);
+    try {
+      const result = await api<NonNullable<typeof metricsSweep>>("/api/v1/metrics/refresh", {
+        method: "POST",
+      });
+      setMetricsSweep(result);
+      setDigest(await api<Digest>("/api/v1/digest"));
+    } catch (exc) {
+      setError(cleanErrorText(exc));
+    } finally {
+      setMetricsSweepBusy(false);
+    }
+  }
+
   async function recordMetrics(refresh = false) {
     if (selectedId === null) return;
     const runId = selectedId;
@@ -1935,6 +1965,7 @@ export default function App() {
       const result = await api<{
         learning_recorded?: boolean;
         learning_weight?: number;
+        learning_skipped?: string | null;
       }>(`/api/v1/runs/${runId}/metrics`, {
         method: "POST",
         body: JSON.stringify({
@@ -1948,7 +1979,9 @@ export default function App() {
         setMetricsNotice(
           result?.learning_recorded
             ? `Metrics recorded as a learning signal (weight ${Number(result.learning_weight ?? 1).toFixed(2)}).`
-            : null,
+            : result?.learning_skipped
+              ? `Metrics saved; no new learning signal (${result.learning_skipped}).`
+              : null,
         );
       }
       await loadDetail(runId);
@@ -4466,6 +4499,43 @@ export default function App() {
           <p className="mt-2 text-[15px] text-[var(--body)]">
             How published articles are doing and what the managing editor suggests next.
           </p>
+          <div className="mt-4 flex flex-wrap items-center gap-3">
+            <button
+              type="button"
+              onClick={() => void refreshAllMetrics()}
+              disabled={metricsSweepBusy || !wpStatus?.connected}
+              className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--blue)] disabled:opacity-40"
+            >
+              {metricsSweepBusy ? "Refreshing WordPress stats…" : "Refresh all WordPress stats"}
+            </button>
+            {!wpStatus?.connected ? (
+              <span className="text-xs text-[var(--muted)]">
+                Connect WordPress to pull views automatically.
+              </span>
+            ) : metricsSweep ? (
+              <span className="text-xs text-[var(--muted)]">
+                {metricsSweep.posts
+                  ? `Refreshed ${metricsSweep.refreshed}/${metricsSweep.posts} live posts · ${metricsSweep.learned} new learning signal${metricsSweep.learned === 1 ? "" : "s"}${metricsSweep.failed ? ` · ${metricsSweep.failed} failed` : ""}.`
+                  : "No live WordPress posts yet."}
+              </span>
+            ) : (
+              <span className="text-xs text-[var(--muted)]">
+                Changed numbers become performance learning signals; unchanged readings are
+                skipped.
+              </span>
+            )}
+          </div>
+          {metricsSweep?.results.some((row) => !row.ok) ? (
+            <ul className="mt-2 space-y-1">
+              {metricsSweep.results
+                .filter((row) => !row.ok)
+                .map((row) => (
+                  <li key={row.run_id} className="text-xs text-[var(--red)]">
+                    #{row.run_id} {row.topic}: {row.error}
+                  </li>
+                ))}
+            </ul>
+          ) : null}
           <div className="mt-6 grid gap-4 sm:grid-cols-4">
             <div className="rounded-2xl bg-[var(--field)] p-4">
               <p className="text-xs text-[var(--muted)]">Articles tracked</p>

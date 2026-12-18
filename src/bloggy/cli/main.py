@@ -1903,6 +1903,38 @@ def publish(
         raise typer.Exit(code=1)
 
 
+@app.command("metrics-refresh")
+def metrics_refresh(ctx: typer.Context) -> None:
+    """Pull WordPress stats for every live post and feed changes into learning."""
+    data = _guard(
+        lambda: (
+            client.ensure_daemon(),
+            client.request("POST", "/api/v1/metrics/refresh", timeout=300.0),
+        )[1]
+    )
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    if not data.get("posts"):
+        typer.echo("No live WordPress posts to refresh.")
+        return
+    typer.echo(
+        f"Refreshed {data['refreshed']}/{data['posts']} posts; "
+        f"{data['learned']} new learning signal(s); {data['failed']} failed."
+    )
+    for row in data.get("results", []):
+        if row["ok"]:
+            learned = (
+                "learned" if row.get("learning_recorded") else row.get("learning_skipped") or ""
+            )
+            typer.echo(
+                f"  #{row['run_id']} {row['views']} views, {row['clicks']} clicks"
+                f"{f' ({learned})' if learned else ''}  {row['topic'][:60]}"
+            )
+        else:
+            typer.echo(f"  #{row['run_id']} failed: {row['error']}")
+
+
 @app.command()
 def metrics(
     ctx: typer.Context,
