@@ -220,6 +220,8 @@ type WordPressStatus = {
   path: string | null;
   ssh: string | null;
   has_password: boolean;
+  identity?: { username: string; roles: string[]; can_publish: boolean | null };
+  warning?: string;
 };
 type Digest = {
   totals: { articles: number; views: number; clicks: number; impressions: number };
@@ -1047,6 +1049,8 @@ export default function App() {
     path: "",
     ssh: "",
   });
+  const [wpReauth, setWpReauth] = useState(false);
+  const [wpNotice, setWpNotice] = useState<string | null>(null);
   const selectedRef = useRef<number | null>(null);
   const pairedVoiceRunRef = useRef<number | null>(null);
   selectedRef.current = selectedId;
@@ -2085,6 +2089,7 @@ export default function App() {
   async function connectWordPress() {
     setBusy(true);
     setError(null);
+    setWpNotice(null);
     try {
       const status = await api<WordPressStatus>("/api/v1/wordpress/connect", {
         method: "POST",
@@ -2092,10 +2097,43 @@ export default function App() {
       });
       setWpStatus(status);
       setWpForm((form) => ({ ...form, app_password: "" }));
+      setWpReauth(false);
+      const who = status.identity?.username || status.username;
+      setWpNotice(
+        status.warning ||
+          (who ? `Signed in to WordPress as ${who}. Publishing is ready.` : null),
+      );
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setBusy(false);
+    }
+  }
+
+  // WordPress's own "Authorize Application" page: the signed-in user approves Bloggy and
+  // WordPress shows a new Application Password to paste back here.
+  async function approveOnWordPress() {
+    const siteUrl = wpForm.url.trim() || wpStatus?.url || "";
+    if (!siteUrl) {
+      setError("Enter your WordPress site URL first.");
+      return;
+    }
+    // Open the tab synchronously so the browser doesn't treat it as a pop-up.
+    const tab = window.open("about:blank", "_blank");
+    setError(null);
+    try {
+      const info = await api<{ site: string; authorize_url: string }>(
+        `/api/v1/wordpress/authorize?url=${encodeURIComponent(siteUrl)}`,
+      );
+      setWpForm((form) => ({ ...form, url: info.site }));
+      if (tab) {
+        tab.location.href = info.authorize_url;
+      } else {
+        window.open(info.authorize_url, "_blank", "noopener");
+      }
+    } catch (exc) {
+      tab?.close();
+      setError(exc instanceof Error ? exc.message : String(exc));
     }
   }
 
@@ -4925,8 +4963,29 @@ export default function App() {
                   <p className="mt-3 text-sm text-[var(--body)]">
                     Connected via {wpStatus.mode === "cli" ? "WP-CLI" : "REST"}
                     {wpStatus.url ? ` at ${wpStatus.url}` : wpStatus.path ? ` at ${wpStatus.path}` : ""}
+                    {wpStatus.mode !== "cli" && wpStatus.username ? ` as ${wpStatus.username}` : ""}
                   </p>
+                  {wpNotice ? (
+                    <p className="mt-2 text-xs text-[var(--live)]">{wpNotice}</p>
+                  ) : null}
                   <div className="mt-4 flex items-center gap-3">
+                    {wpStatus.mode !== "cli" ? (
+                      <button
+                        onClick={() => {
+                          setWpReauth((value) => !value);
+                          setWpForm((form) => ({
+                            ...form,
+                            mode: "rest",
+                            url: form.url || wpStatus.url || "",
+                            username: form.username || wpStatus.username || "",
+                          }));
+                        }}
+                        disabled={busy}
+                        className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:text-[var(--ink)] disabled:opacity-40"
+                      >
+                        {wpReauth ? "Cancel" : "Sign in again"}
+                      </button>
+                    ) : null}
                     <button
                       onClick={disconnectWordPress}
                       disabled={busy}
@@ -4936,12 +4995,14 @@ export default function App() {
                     </button>
                   </div>
                 </>
-              ) : (
+              ) : null}
+              {!wpStatus?.connected || wpReauth ? (
                 <>
                   <p className="mt-2 text-sm leading-6 text-[var(--body)]">
-                    Use the REST API with an application password, or publish through WP-CLI
-                    (<code>wp post create</code>). You can also connect during{" "}
-                    <code>bloggy init</code>.
+                    Sign in through your site: approve Bloggy on WordPress, then paste the
+                    Application Password it shows. Works on WordPress.com and self-hosted sites.
+                    You can also publish through WP-CLI (<code>wp post create</code>) or connect
+                    during <code>bloggy init</code>.
                   </p>
                   <div className="mt-3 grid gap-3">
                     <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
@@ -4970,8 +5031,23 @@ export default function App() {
                             className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm text-[var(--ink)]"
                           />
                         </label>
+                        <div className="flex flex-wrap items-center gap-3">
+                          <button
+                            type="button"
+                            onClick={approveOnWordPress}
+                            disabled={busy || !(wpForm.url.trim() || wpStatus?.url)}
+                            className="flex items-center gap-2 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-4 py-1.5 text-sm text-[var(--ink)] hover:border-[var(--ink)] disabled:opacity-40"
+                          >
+                            <WordPressIcon size={16} />
+                            Approve Bloggy on WordPress
+                          </button>
+                          <span className="text-xs text-[var(--muted)]">
+                            Opens your site; sign in, click “Yes, I approve of this
+                            connection”, then copy the new password.
+                          </span>
+                        </div>
                         <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                          Username
+                          WordPress username or email
                           <input
                             value={wpForm.username}
                             onChange={(event) =>
@@ -4982,9 +5058,10 @@ export default function App() {
                           />
                         </label>
                         <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                          Application password
+                          Application Password (from the approval page)
                           <input
                             type="password"
+                            autoComplete="off"
                             value={wpForm.app_password}
                             onChange={(event) =>
                               setWpForm((form) => ({
@@ -5030,10 +5107,10 @@ export default function App() {
                     className="mt-4 flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
                   >
                     <WordPressIcon size={16} />
-                    Sign in to WordPress
+                    {wpForm.mode === "rest" ? "Verify and connect" : "Connect WP-CLI"}
                   </button>
                 </>
-              )}
+              ) : null}
             </section>
           </div>
         </main>

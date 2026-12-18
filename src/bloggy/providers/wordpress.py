@@ -33,6 +33,56 @@ def _is_meta_rejection(exc: WordPressError) -> bool:
     return False
 
 
+def _not_logged_in(exc: WordPressError) -> bool:
+    body = exc.body if isinstance(exc.body, dict) else {}
+    return str(body.get("code") or "") in (
+        "rest_not_logged_in",
+        "incorrect_password",
+        "invalid_username",
+        "invalid_email",
+    )
+
+
+APP_NAME = "Bloggy"
+# Stable UUID so WordPress groups every Bloggy password under one application.
+APP_ID = "6f0f3c1e-5b7a-4c2e-9d61-3b8a2f4e7c90"
+
+
+def authorize_application_url(site_url: str, *, timeout: float = 20.0) -> dict[str, str]:
+    """Return the site's "Authorize Application" page for creating a Bloggy password.
+
+    WordPress (5.6+, including WordPress.com) advertises this page in the REST index. The
+    signed-in user approves Bloggy there and WordPress shows a new Application Password.
+    """
+    from urllib.parse import urlencode
+
+    base = normalize_wordpress_url(site_url)
+    if not base:
+        raise WordPressError("WordPress site URL is empty.")
+    endpoint = ""
+    site = base
+    try:
+        response = httpx.get(f"{base}/wp-json/", timeout=timeout, follow_redirects=True)
+        if response.status_code < 400:
+            index = response.json()
+            if isinstance(index, dict):
+                site = normalize_wordpress_url(str(index.get("url") or "")) or base
+                auth = index.get("authentication") or {}
+                if isinstance(auth, dict):
+                    endpoint = str(
+                        ((auth.get("application-passwords") or {}).get("endpoints") or {}).get(
+                            "authorization"
+                        )
+                        or ""
+                    )
+    except (httpx.HTTPError, ValueError):
+        endpoint = ""
+    if not endpoint:
+        endpoint = f"{site}/wp-admin/authorize-application.php"
+    query = urlencode({"app_name": APP_NAME, "app_id": APP_ID})
+    return {"site": site, "authorize_url": f"{endpoint}?{query}"}
+
+
 def _wordpress_error_message(response: httpx.Response) -> str:
     code = ""
     message = response.text[:300]
@@ -145,8 +195,31 @@ class WordPressClient:
                 "WordPress returned a non-JSON response; check the site URL and REST API."
             ) from exc
 
-    def me(self) -> dict[str, Any]:
-        return self._json(self._request("GET", "/wp-json/wp/v2/users/me"))
+    def me(self, *, context: str | None = None) -> dict[str, Any]:
+        params = {"context": context} if context else None
+        return self._json(self._request("GET", "/wp-json/wp/v2/users/me", params=params))
+
+    def identity(self) -> dict[str, Any]:
+        """Who the credentials sign in as, and whether that user can publish.
+
+        `context=edit` returns the login name, roles and capabilities for the signed-in user;
+        some hosts restrict it, so fall back to the public profile when it is refused.
+        """
+        try:
+            info = self.me(context="edit")
+        except WordPressError as exc:
+            if str(exc).startswith(("WordPress 401", "WordPress 403")) and _not_logged_in(exc):
+                raise
+            info = self.me()
+        caps = info.get("capabilities") if isinstance(info.get("capabilities"), dict) else None
+        return {
+            "id": info.get("id"),
+            "username": str(info.get("username") or info.get("slug") or ""),
+            "name": str(info.get("name") or ""),
+            "roles": list(info.get("roles") or []),
+            "can_publish": bool(caps.get("publish_posts")) if caps is not None else None,
+            "can_edit": bool(caps.get("edit_posts")) if caps is not None else None,
+        }
 
     def _resolve_term(self, taxonomy: str, name: str) -> int | None:
         name = name.strip()

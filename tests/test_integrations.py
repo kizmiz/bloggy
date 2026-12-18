@@ -944,7 +944,12 @@ def test_integration_api_endpoints(
     connected = app_client.post(
         "/api/v1/wordpress/connect",
         headers=auth,
-        json={"url": "https://site.example", "username": "editor", "app_password": "app-pass"},
+        json={
+            "url": "https://site.example",
+            "username": "editor",
+            "app_password": "app-pass",
+            "verify": False,
+        },
     )
     assert connected.status_code == 200
     assert connected.json()["connected"] is True
@@ -1139,10 +1144,33 @@ def test_wordpress_setup_checks_wp_cli_then_prompts_path(monkeypatch) -> None:
 
 
 def test_wordpress_setup_falls_back_to_rest(monkeypatch) -> None:
+    import webbrowser
+
     import bloggy.cli.wordpress_setup as wp_setup
+    import bloggy.providers.wordpress as wp_provider
 
     stored: dict[str, str] = {}
-    answers = iter(["wordpress", "https://rest.example", "editor", "app-pass"])
+    opened: list[str] = []
+    # Publisher, site URL, username/email, then a wrong password and the real one.
+    answers = iter(
+        ["wordpress", "https://rest.example", "me@rest.example", "account-pass",
+         "me@rest.example", "abcd efgh ijkl mnop qrst uvwx"]
+    )
+
+    class FakeClient:
+        def __init__(self, url: str, username: str, password: str) -> None:
+            self.password = password
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+        def identity(self) -> dict:
+            if self.password != "abcd efgh ijkl mnop qrst uvwx":
+                raise wp_provider.WordPressError("WordPress 401: You are not currently logged in.")
+            return {"username": "editor", "can_publish": True, "can_edit": True}
 
     monkeypatch.setattr(wp_setup.shutil, "which", lambda name: None)
     monkeypatch.setattr(wp_setup, "ensure_wp_cli", lambda: None)
@@ -1151,12 +1179,24 @@ def test_wordpress_setup_falls_back_to_rest(monkeypatch) -> None:
     monkeypatch.setattr(
         wp_setup, "store_key", lambda provider, key: stored.update({provider: key}) or "file"
     )
+    monkeypatch.setattr(
+        wp_provider,
+        "authorize_application_url",
+        lambda url: {
+            "site": url,
+            "authorize_url": f"{url}/wp-admin/authorize-application.php?app_name=Bloggy",
+        },
+    )
+    monkeypatch.setattr(wp_provider, "WordPressClient", FakeClient)
+    monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
 
     result = wp_setup.setup_wordpress(_config(), interactive=True)
     assert result["mode"] == "rest"
     assert result["url"] == "https://rest.example"
+    # The login WordPress reports replaces the email the editor typed.
     assert result["username"] == "editor"
-    assert stored["wordpress"] == "app-pass"
+    assert stored["wordpress"] == "abcd efgh ijkl mnop qrst uvwx"
+    assert opened and "authorize-application.php" in opened[0]
 
 
 def test_ensure_wp_cli_falls_back_to_curl(home: Path, monkeypatch) -> None:
@@ -1290,3 +1330,140 @@ def test_refresh_all_metrics_sweeps_live_posts_and_skips_unchanged_learning(db: 
     failed = service.refresh_all_metrics()
     assert failed["failed"] == 1 and failed["results"][0]["ok"] is False
     assert "analytics are not available" in failed["results"][0]["error"]
+
+
+def test_wordpress_sign_in_verifies_publishing_and_stores_login(
+    db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from bloggy.core.config import load_config
+    from bloggy.core.secrets import get_key
+    from bloggy.providers import wordpress as wp_provider
+    from bloggy.providers.wordpress import WordPressError
+
+    # The approval page comes from the site's REST index (WordPress.com advertises it).
+    def fake_get(url, **kwargs):
+        assert url == "https://blog.example/wp-json/"
+        return httpx.Response(
+            200,
+            json={
+                "url": "https://blog.example",
+                "authentication": {
+                    "application-passwords": {
+                        "endpoints": {
+                            "authorization": "https://blog.example/wp-admin/authorize-application.php"
+                        }
+                    }
+                },
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(wp_provider.httpx, "get", fake_get)
+    service = PerformanceService(config=_config(), managing_editor=_fake_managing_editor)
+    info = service.wordpress_authorize("blog.example")
+    assert info["site"] == "https://blog.example"
+    assert info["authorize_url"].startswith(
+        "https://blog.example/wp-admin/authorize-application.php?app_name=Bloggy&app_id="
+    )
+
+    identities = {
+        "abcdefghijklmnopqrstuvwx": {
+            "username": "maniceet",
+            "roles": ["administrator"],
+            "can_publish": True,
+            "can_edit": True,
+        },
+        "draftonlyapppassword1234": {
+            "username": "contrib",
+            "roles": ["contributor"],
+            "can_publish": False,
+            "can_edit": True,
+        },
+        "subscriberapppassword123": {
+            "username": "reader",
+            "roles": ["subscriber"],
+            "can_publish": False,
+            "can_edit": False,
+        },
+    }
+
+    class FakeRest:
+        def __init__(self, url: str, username: str, password: str) -> None:
+            self.password = password.replace(" ", "")
+
+        def identity(self) -> dict:
+            if self.password not in identities:
+                raise WordPressError(
+                    "WordPress 401: You are not currently logged in.",
+                    body={"code": "rest_not_logged_in"},
+                )
+            return identities[self.password]
+
+        def close(self) -> None:
+            pass
+
+    service.wordpress_rest_client = FakeRest
+
+    # An account password (not an Application Password) is refused with guidance, unsaved.
+    with pytest.raises(ValueError, match="doesn't look like an Application Password"):
+        service.wordpress_connect(
+            "https://blog.example", "me@example.com", "my-account-pass", validate=True
+        )
+    assert get_key("wordpress") in (None, "")
+
+    # A real Application Password signs in by email and stores the WordPress login.
+    status = service.wordpress_connect(
+        "https://blog.example", "me@example.com", "abcd efgh ijkl mnop qrst uvwx", validate=True
+    )
+    assert status["connected"] is True
+    assert status["identity"]["username"] == "maniceet"
+    assert "warning" not in status
+    assert load_config().wordpress_username == "maniceet"
+
+    # A contributor can connect but is warned they can only save drafts.
+    draft_only = service.wordpress_connect(
+        "https://blog.example", "contrib", "draftonlyapppassword1234", validate=True
+    )
+    assert "only save drafts" in draft_only["warning"]
+
+    # A user who cannot write posts at all is refused.
+    with pytest.raises(ValueError, match="cannot write posts"):
+        service.wordpress_connect(
+            "https://blog.example", "reader", "subscriberapppassword123", validate=True
+        )
+
+
+def test_wordpress_identity_falls_back_when_edit_context_is_refused() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params.get("context") == "edit":
+            return httpx.Response(
+                403,
+                json={"code": "rest_forbidden_context", "message": "Sorry, not allowed."},
+            )
+        return httpx.Response(200, json={"id": 3, "slug": "author", "name": "Author"})
+
+    client = WordPressClient(
+        "https://site.example",
+        "author",
+        "xxxx",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    identity = client.identity()
+    assert identity["username"] == "author"
+    assert identity["can_publish"] is None
+
+    def logged_out(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            401, json={"code": "rest_not_logged_in", "message": "You are not logged in."}
+        )
+
+    client = WordPressClient(
+        "https://site.example",
+        "author",
+        "xxxx",
+        client=httpx.Client(transport=httpx.MockTransport(logged_out)),
+    )
+    from bloggy.providers.wordpress import WordPressError
+
+    with pytest.raises(WordPressError, match="401"):
+        client.identity()

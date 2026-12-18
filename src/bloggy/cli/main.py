@@ -9,6 +9,7 @@ import time
 import zipfile
 from pathlib import Path
 from typing import Any
+from urllib.parse import quote
 
 import typer
 
@@ -1780,9 +1781,39 @@ def wordpress_connect(
     mode: str = typer.Option("rest", "--mode", help="rest or cli (WP-CLI)."),
     path: str | None = typer.Option(None, "--path", help="WordPress files path (WP-CLI mode)."),
     ssh: str | None = typer.Option(None, "--ssh", help="SSH target (WP-CLI mode)."),
-    validate: bool = typer.Option(False, "--validate", help="Check the connection."),
+    validate: bool = typer.Option(
+        True, "--validate/--no-validate", help="Check the sign-in before saving it."
+    ),
+    browser: bool = typer.Option(
+        True, "--browser/--no-browser", help="Open the WordPress approval page."
+    ),
 ) -> None:
-    """Connect a WordPress site for publishing via REST or WP-CLI."""
+    """Connect a WordPress site for publishing via REST or WP-CLI.
+
+    In REST mode without --app-password, Bloggy opens your site's "Authorize Application"
+    page: approve Bloggy while signed in, then paste the Application Password it shows.
+    """
+    if mode == "rest" and url and not app_password:
+        info = _guard(
+            lambda: (
+                client.ensure_daemon(),
+                client.request(
+                    "GET", f"/api/v1/wordpress/authorize?url={quote(url, safe='')}"
+                ),
+            )[1]
+        )
+        authorize_url = info["authorize_url"]
+        typer.echo("Approve Bloggy on your WordPress site (sign in there if asked):")
+        typer.echo(f"  {authorize_url}")
+        if browser:
+            import webbrowser
+
+            webbrowser.open(authorize_url)
+        typer.echo("WordPress then shows a new Application Password for Bloggy.")
+        if not username:
+            username = typer.prompt("WordPress username or email")
+        app_password = typer.prompt("Application Password", hide_input=True)
+        url = info.get("site") or url
     data = _guard(
         lambda: (
             client.ensure_daemon(),
@@ -1805,7 +1836,11 @@ def wordpress_connect(
         typer.echo(json.dumps(data, indent=2))
     else:
         target = data.get("url") or data.get("path") or "-"
-        typer.echo(f"WordPress connected ({data.get('mode')}): {target}")
+        who = (data.get("identity") or {}).get("username") or data.get("username")
+        suffix = f" as {who}" if who else ""
+        typer.echo(f"WordPress connected ({data.get('mode')}): {target}{suffix}")
+        if data.get("warning"):
+            typer.echo(f"Note: {data['warning']}")
 
 
 @wordpress_app.command("status")

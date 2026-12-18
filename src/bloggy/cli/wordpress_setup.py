@@ -157,18 +157,7 @@ def setup_wordpress(
 
     if mode == "rest":
         if interactive:
-            if url is None:
-                url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
-            url = normalize_wordpress_url(url)
-            if username is None:
-                username = typer.prompt(
-                    "WordPress username", default=config.wordpress_username or ""
-                )
-            if app_password is None:
-                entered = typer.prompt(
-                    "WordPress application password", hide_input=True, default=""
-                )
-                app_password = entered.strip() or None
+            url, username, app_password = rest_sign_in(config, url, username, app_password)
         if app_password:
             store_key("wordpress", app_password)
         return {
@@ -246,16 +235,7 @@ def setup_wordpress(
         "Connect WordPress via the REST API (application password) instead?", default=True
     ):
         return {"mode": None}
-    if url is None:
-        url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
-    url = normalize_wordpress_url(url)
-    if username is None:
-        username = typer.prompt("WordPress username", default=config.wordpress_username or "")
-    if app_password is None:
-        entered = typer.prompt(
-            "WordPress application password", hide_input=True, default=""
-        )
-        app_password = entered.strip() or None
+    url, username, app_password = rest_sign_in(config, url, username, app_password)
     if app_password:
         store_key("wordpress", app_password)
     return {
@@ -266,3 +246,68 @@ def setup_wordpress(
         "path": None,
         "ssh": None,
     }
+
+
+def rest_sign_in(
+    config: Config,
+    url: str | None,
+    username: str | None,
+    app_password: str | None,
+    *,
+    attempts: int = 3,
+) -> tuple[str, str | None, str | None]:
+    """Guide the editor through WordPress's "Authorize Application" sign-in.
+
+    Opens the site's approval page, where the signed-in user approves Bloggy and WordPress
+    shows a new Application Password, then checks the password before it is saved.
+    """
+    import webbrowser
+
+    from bloggy.providers.wordpress import (
+        WordPressClient,
+        WordPressError,
+        authorize_application_url,
+    )
+
+    if url is None:
+        url = typer.prompt("WordPress site URL", default=config.wordpress_url or "")
+    url = normalize_wordpress_url(url)
+    if app_password:
+        return url, username, app_password
+    try:
+        info = authorize_application_url(url)
+        url = info["site"]
+        typer.echo("Approve Bloggy on your WordPress site (sign in there if asked):")
+        typer.echo(f"  {info['authorize_url']}")
+        webbrowser.open(info["authorize_url"])
+        typer.echo("WordPress then shows a new Application Password for Bloggy.")
+    except WordPressError as exc:
+        typer.echo(f"Could not open the approval page: {exc}")
+    for _ in range(max(1, attempts)):
+        if not username:
+            username = typer.prompt(
+                "WordPress username or email", default=config.wordpress_username or ""
+            )
+        entered = typer.prompt("Application Password", hide_input=True, default="").strip()
+        if not entered:
+            return url, username, None
+        try:
+            with WordPressClient(url, username, entered) as client:
+                identity = client.identity()
+        except WordPressError as exc:
+            typer.echo(
+                "WordPress did not accept that sign-in. Paste the Application Password from "
+                f"the approval page, not your account password. ({exc})"
+            )
+            username = None
+            continue
+        login = identity.get("username") or username
+        typer.echo(f"Signed in to WordPress as {login}.")
+        if identity.get("can_publish") is False:
+            typer.echo(
+                "This user can only save drafts; ask for the Author, Editor or Administrator "
+                "role to publish live."
+            )
+        return url, login, entered
+    typer.echo("WordPress sign-in not saved; run `bloggy wordpress connect --url ...` later.")
+    return url, username, None

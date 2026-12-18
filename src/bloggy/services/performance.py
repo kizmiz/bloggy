@@ -36,7 +36,12 @@ from bloggy.core.repositories import (
 )
 from bloggy.core.secrets import delete_key, get_key, store_key
 from bloggy.core.telemetry import span
-from bloggy.providers.wordpress import WordPressClient, WordPressError, normalize_wordpress_url
+from bloggy.providers.wordpress import (
+    WordPressClient,
+    WordPressError,
+    authorize_application_url,
+    normalize_wordpress_url,
+)
 from bloggy.providers.wordpress_cli import WordPressCliClient
 from bloggy.services.decision_weights import (
     DecisionWeight,
@@ -131,6 +136,8 @@ class PerformanceService:
         self.weigher = weigher or weigh_decision
         self._default_wordpress = wordpress_factory is None
         self.wordpress_factory = wordpress_factory or self._make_wordpress_client
+        # Builds the REST client used to verify candidate credentials (overridable in tests).
+        self.wordpress_rest_client: Callable[[str, str, str], Any] = WordPressClient
         self.assets = assets or get_asset_store(self.config)
 
     def _wordpress_client(self) -> Any:
@@ -222,9 +229,11 @@ class PerformanceService:
         app_password = (app_password or "").strip()
         if not url or not username or not app_password:
             raise ValueError("url, username and app password are required for REST mode.")
+        identity: dict[str, Any] | None = None
         if validate:
-            with WordPressClient(url, username, app_password) as client:
-                client.me()
+            identity = self._verify_wordpress_rest(url, username, app_password)
+            # Store the login WordPress reports, so an email sign-in keeps working.
+            username = identity.get("username") or username
         config.wordpress_mode = "rest"
         config.wordpress_url = url
         config.wordpress_username = username
@@ -233,7 +242,63 @@ class PerformanceService:
         save_config(config)
         store_key("wordpress", app_password)
         self.config = config
-        return self.wordpress_status()
+        status = self.wordpress_status()
+        if identity is not None:
+            status["identity"] = identity
+            if identity.get("can_publish") is False:
+                status["warning"] = (
+                    f"Signed in as {identity.get('username') or username}, but this user can "
+                    "only save drafts. Ask a site administrator for the Author, Editor or "
+                    "Administrator role to publish live."
+                )
+        return status
+
+    def wordpress_authorize(self, url: str | None = None) -> dict[str, str]:
+        """Return the site's page for approving Bloggy and creating an Application Password."""
+        target = normalize_wordpress_url(url or "") or normalize_wordpress_url(
+            load_config().wordpress_url or ""
+        )
+        if not target:
+            raise ValueError("Enter your WordPress site URL first.")
+        try:
+            return authorize_application_url(target)
+        except WordPressError as exc:
+            raise ValueError(str(exc)) from exc
+
+    def _verify_wordpress_rest(
+        self, url: str, username: str, app_password: str
+    ) -> dict[str, Any]:
+        compact = app_password.replace(" ", "")
+        try:
+            client = self.wordpress_rest_client(url, username, app_password)
+            try:
+                identity = client.identity()
+            finally:
+                close = getattr(client, "close", None)
+                if close is not None:
+                    close()
+        except WordPressError as exc:
+            if str(exc).startswith(("WordPress 401", "WordPress 403")):
+                hint = (
+                    "That doesn't look like an Application Password (they are 24 letters and "
+                    "digits, shown in groups of four). "
+                    if not (len(compact) == 24 and compact.isalnum())
+                    else ""
+                )
+                raise ValueError(
+                    "WordPress did not accept that sign-in. "
+                    + hint
+                    + "Use “Approve Bloggy on WordPress” to create an Application Password "
+                    "while signed in to your site, then paste it here with your WordPress "
+                    "username or email."
+                ) from exc
+            raise ValueError(str(exc)) from exc
+        if identity.get("can_publish") is False and identity.get("can_edit") is False:
+            raise ValueError(
+                f"Signed in as {identity.get('username') or username}, but this user cannot "
+                "write posts. Use an account with the Author, Editor or Administrator role."
+            )
+        return identity
 
     def wordpress_disconnect(self) -> dict[str, Any]:
         delete_key("wordpress")

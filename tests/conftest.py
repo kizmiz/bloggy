@@ -7,6 +7,36 @@ import pytest
 from fastapi.testclient import TestClient
 
 
+@pytest.fixture(autouse=True)
+def _isolated_keychain(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
+    """Never read or write the developer's real OS keychain from tests."""
+    import keyring
+
+    store: dict[tuple[str, str], str] = {}
+
+    def set_password(service: str, name: str, value: str) -> None:
+        store[(service, name)] = value
+
+    def get_password(service: str, name: str) -> str | None:
+        return store.get((service, name))
+
+    def delete_password(service: str, name: str) -> None:
+        store.pop((service, name), None)
+
+    monkeypatch.setattr(keyring, "set_password", set_password)
+    monkeypatch.setattr(keyring, "get_password", get_password)
+    monkeypatch.setattr(keyring, "delete_password", delete_password)
+    for env_name in (
+        "WORDPRESS_APP_PASSWORD",
+        "ELEVENLABS_API_KEY",
+        "FISH_AUDIO_API_KEY",
+        "OPENROUTER_API_KEY",
+        "TELEGRAM_BOT_TOKEN",
+    ):
+        monkeypatch.delenv(env_name, raising=False)
+    yield store
+
+
 @pytest.fixture()
 def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     target = tmp_path / "home"

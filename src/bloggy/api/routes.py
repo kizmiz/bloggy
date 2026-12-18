@@ -126,7 +126,8 @@ class WordPressConnectRequest(BaseModel):
     mode: str = "rest"
     path: str | None = None
     ssh: str | None = None
-    verify: bool = False
+    # REST credentials are checked against the site before they are saved.
+    verify: bool = True
 
 
 class PublishRequest(BaseModel):
@@ -1126,6 +1127,19 @@ def wordpress_connect(
             ssh=body.ssh,
             validate=body.verify,
         )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/wordpress/authorize")
+def wordpress_authorize(
+    url: str | None = None,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.wordpress_authorize(url)
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
