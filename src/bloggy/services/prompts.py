@@ -113,6 +113,7 @@ class PromptStore:
     def apply(self, proposal: RefinementProposal, provenance: list[int]) -> dict[str, Any] | None:
         if not proposal.operations:
             return None
+        before = self.snapshot()
         with session_scope() as session:
             repo = PromptRepository(session, self.tenant_id)
             for operation in proposal.operations:
@@ -146,22 +147,44 @@ class PromptStore:
                     fragment = repo.fragment(operation.fragment_id)
                     if fragment is not None:
                         repo.retire_fragment(fragment)
-        return self.commit(proposal.message or "Refine instructions", tag=None)
+        commit = self.commit(proposal.message or "Refine instructions", tag=None)
+        commit["changes"] = _snapshot_changes(before, self.snapshot())
+        return commit
 
     def timeline(self, limit: int = 100) -> list[dict[str, Any]]:
         with session_scope() as session:
             repo = PromptRepository(session, self.tenant_id)
-            return [
-                {
-                    "id": commit.id,
-                    "message": commit.message,
-                    "tag": commit.tag,
-                    "parent_id": commit.parent_id,
-                    "fragments": len(commit.snapshot or []),
-                    "created_at": commit.created_at.isoformat() if commit.created_at else None,
-                }
-                for commit in repo.commits(limit)
-            ]
+            commits = repo.commits(limit)
+            by_id = {commit.id: list(commit.snapshot or []) for commit in commits}
+            rows = []
+            for commit in commits:
+                snapshot = list(commit.snapshot or [])
+                if commit.parent_id is None:
+                    changes: list[dict[str, Any]] = []
+                else:
+                    parent_snapshot = by_id.get(commit.parent_id)
+                    if parent_snapshot is None:
+                        parent = repo.commit(commit.parent_id)
+                        parent_snapshot = list(parent.snapshot or []) if parent else []
+                    changes = _snapshot_changes(parent_snapshot, snapshot)
+                counts = {"added": 0, "revised": 0, "retired": 0}
+                for change in changes:
+                    counts[change["op"]] = counts.get(change["op"], 0) + 1
+                rows.append(
+                    {
+                        "id": commit.id,
+                        "message": commit.message,
+                        "tag": commit.tag,
+                        "parent_id": commit.parent_id,
+                        "fragments": len(snapshot),
+                        "added": counts["added"],
+                        "revised": counts["revised"],
+                        "retired": counts["retired"],
+                        "changes": changes,
+                        "created_at": commit.created_at.isoformat() if commit.created_at else None,
+                    }
+                )
+            return rows
 
     def checkout(self, commit_id: int) -> dict[str, Any]:
         with session_scope() as session:
@@ -212,6 +235,43 @@ class PromptStore:
                 tofile=f"commit-{b}",
             )
         )
+
+
+def _snapshot_changes(
+    left: list[dict[str, Any]], right: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Summarise what changed between two prompt snapshots as added/revised/retired."""
+    left_by_id = {int(item.get("id", 0)): item for item in left}
+    right_by_id = {int(item.get("id", 0)): item for item in right}
+    changes: list[dict[str, Any]] = []
+    for fragment_id in sorted(right_by_id):
+        item = right_by_id[fragment_id]
+        base = {
+            "id": fragment_id,
+            "agent_role": item.get("agent_role", ""),
+            "scope_type": item.get("scope_type", "global"),
+            "scope_value": item.get("scope_value", ""),
+            "text": item.get("text", ""),
+        }
+        previous = left_by_id.get(fragment_id)
+        if previous is None:
+            changes.append({"op": "added", **base})
+        elif previous.get("text", "") != item.get("text", ""):
+            changes.append({"op": "revised", **base, "previous": previous.get("text", "")})
+    for fragment_id in sorted(left_by_id):
+        if fragment_id not in right_by_id:
+            item = left_by_id[fragment_id]
+            changes.append(
+                {
+                    "op": "retired",
+                    "id": fragment_id,
+                    "agent_role": item.get("agent_role", ""),
+                    "scope_type": item.get("scope_type", "global"),
+                    "scope_value": item.get("scope_value", ""),
+                    "text": item.get("text", ""),
+                }
+            )
+    return changes
 
 
 def _snapshot_lines(snapshot: list[dict[str, Any]]) -> list[str]:

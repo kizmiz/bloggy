@@ -313,12 +313,25 @@ type CostReport = {
     agents: AgentUsage;
   }[];
 };
+type PromptChange = {
+  op: "added" | "revised" | "retired";
+  id: number;
+  agent_role: string;
+  scope_type: string;
+  scope_value: string;
+  text: string;
+  previous?: string;
+};
 type Commit = {
   id: number;
   message: string;
   tag: string | null;
   parent_id: number | null;
   fragments: number;
+  added?: number;
+  revised?: number;
+  retired?: number;
+  changes?: PromptChange[];
   created_at: string;
 };
 type Fragment = {
@@ -606,6 +619,22 @@ const STATUS_LABEL: Record<string, string> = {
 
 function eventLabel(event: EventItem): string {
   const message = event.payload?.message;
+  if (event.type === "prompt.failed") {
+    const failure = event.payload?.error;
+    return typeof failure === "string" && failure ? `Learning failed: ${failure}` : "Learning failed";
+  }
+  if (event.type === "prompt.unchanged") return "No instruction changes needed";
+  if (event.type === "prompt.refined") {
+    const parts = [
+      event.payload?.added ? `+${event.payload.added}` : "",
+      event.payload?.revised ? `~${event.payload.revised}` : "",
+      event.payload?.retired ? `−${event.payload.retired}` : "",
+    ].filter(Boolean);
+    const suffix = parts.length ? ` (${parts.join(" ")})` : "";
+    return typeof message === "string" && message
+      ? `Learned: ${message}${suffix}`
+      : `Instructions updated${suffix}`;
+  }
   if (typeof message === "string" && message) return message;
   if (event.type === "run.created") return "Run started";
   if (event.type === "research.started") return "Researching";
@@ -907,6 +936,7 @@ export default function App() {
   const [costsReport, setCostsReport] = useState<CostReport | null>(null);
   const [commits, setCommits] = useState<Commit[]>([]);
   const [fragments, setFragments] = useState<Fragment[]>([]);
+  const [expandedCommit, setExpandedCommit] = useState<number | null>(null);
   const [versionIndex, setVersionIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [profile, setProfile] = useState<Profile | null>(null);
@@ -4221,33 +4251,89 @@ export default function App() {
             <section>
               <h2 className="text-sm text-[var(--muted)]">History</h2>
               <ol className="mt-3 space-y-2">
-                {commits.map((commit) => (
-                  <li
-                    key={commit.id}
-                    className="flex items-start justify-between gap-3 rounded-2xl border border-[var(--rule)] px-4 py-2.5"
-                  >
-                    <div className="min-w-0">
-                      <p className="text-sm">
-                        <span className="text-[var(--muted)] tabular-nums">#{commit.id} </span>
-                        {commit.message}
-                        {commit.tag ? (
-                          <span className="ml-2 rounded-full bg-[var(--band)] px-2 py-0.5 text-xs">
-                            {commit.tag}
-                          </span>
-                        ) : null}
-                      </p>
-                      <p className="text-xs text-[var(--muted)]">
-                        {commit.fragments} fragments · {commit.created_at?.slice(0, 16)}
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => checkoutCommit(commit.id)}
-                      className="shrink-0 rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--body)] hover:border-[var(--blue)]"
+                {commits.map((commit) => {
+                  const changes = commit.changes ?? [];
+                  const expanded = expandedCommit === commit.id;
+                  return (
+                    <li
+                      key={commit.id}
+                      className="rounded-2xl border border-[var(--rule)] px-4 py-2.5"
                     >
-                      Checkout
-                    </button>
-                  </li>
-                ))}
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="min-w-0">
+                          <p className="text-sm">
+                            <span className="text-[var(--muted)] tabular-nums">
+                              #{commit.id}{" "}
+                            </span>
+                            {commit.message}
+                            {commit.tag ? (
+                              <span className="ml-2 rounded-full bg-[var(--band)] px-2 py-0.5 text-xs">
+                                {commit.tag}
+                              </span>
+                            ) : null}
+                          </p>
+                          <p className="text-xs text-[var(--muted)]">
+                            {commit.fragments} fragments
+                            {commit.added ? ` · +${commit.added} added` : ""}
+                            {commit.revised ? ` · ~${commit.revised} revised` : ""}
+                            {commit.retired ? ` · −${commit.retired} retired` : ""} ·{" "}
+                            {commit.created_at?.slice(0, 16)}
+                          </p>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {changes.length ? (
+                            <button
+                              onClick={() =>
+                                setExpandedCommit(expanded ? null : commit.id)
+                              }
+                              className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--body)] hover:border-[var(--blue)]"
+                            >
+                              {expanded ? "Hide changes" : "Changes"}
+                            </button>
+                          ) : null}
+                          <button
+                            onClick={() => checkoutCommit(commit.id)}
+                            className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--body)] hover:border-[var(--blue)]"
+                          >
+                            Checkout
+                          </button>
+                        </div>
+                      </div>
+                      {expanded && changes.length ? (
+                        <ul className="mt-2.5 space-y-1.5 border-t border-[var(--rule)] pt-2.5">
+                          {changes.map((change) => (
+                            <li key={`${change.op}-${change.id}`} className="text-xs leading-5">
+                              <span
+                                className={
+                                  change.op === "added"
+                                    ? "text-[var(--blue)]"
+                                    : change.op === "retired"
+                                      ? "text-[var(--muted)] line-through"
+                                      : "text-[var(--ink)]"
+                                }
+                              >
+                                {change.op === "added"
+                                  ? "+"
+                                  : change.op === "retired"
+                                    ? "−"
+                                    : "~"}{" "}
+                                #{change.id} {change.agent_role} ·{" "}
+                                {change.scope_type}
+                                {change.scope_value ? `:${change.scope_value}` : ""}
+                              </span>
+                              <p className="text-[var(--body)]">{change.text}</p>
+                              {change.op === "revised" && change.previous ? (
+                                <p className="text-[var(--muted)]">
+                                  was: {change.previous}
+                                </p>
+                              ) : null}
+                            </li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </li>
+                  );
+                })}
               </ol>
             </section>
           </div>

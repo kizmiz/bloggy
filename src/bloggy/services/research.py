@@ -1905,6 +1905,7 @@ class ResearchService:
                 self._record_agent(run_id, "refiner", usage)
                 provenance = [item["id"] for item in feedback]
                 commit = self.prompts.apply(proposal, provenance)
+                changes = list(commit.get("changes", [])) if commit else []
                 with session_scope() as session:
                     EventRepository(session, self.tenant_id).append(
                         "prompt.refined" if commit else "prompt.unchanged",
@@ -1915,6 +1916,10 @@ class ResearchService:
                             "commit": commit["id"] if commit else None,
                             "message": proposal.message,
                             "operations": len(proposal.operations),
+                            "changes": changes[:20],
+                            "added": sum(1 for c in changes if c["op"] == "added"),
+                            "revised": sum(1 for c in changes if c["op"] == "revised"),
+                            "retired": sum(1 for c in changes if c["op"] == "retired"),
                         },
                     )
         except Exception as exc:  # noqa: BLE001 - learning must not break the run

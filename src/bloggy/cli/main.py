@@ -1309,7 +1309,28 @@ def prompts_timeline(ctx: typer.Context) -> None:
         return
     for commit in data.get("commits", []):
         tag = f" [{commit['tag']}]" if commit.get("tag") else ""
-        typer.echo(f"#{commit['id']:<4}{tag} {commit['message']} ({commit['fragments']} fragments)")
+        delta = []
+        if commit.get("added"):
+            delta.append(f"+{commit['added']}")
+        if commit.get("revised"):
+            delta.append(f"~{commit['revised']}")
+        if commit.get("retired"):
+            delta.append(f"-{commit['retired']}")
+        suffix = f" {' '.join(delta)}" if delta else ""
+        typer.echo(
+            f"#{commit['id']:<4}{tag} {commit['message']} "
+            f"({commit['fragments']} fragments{suffix})"
+        )
+        for change in commit.get("changes", []):
+            scope = change["scope_type"] + (
+                f":{change['scope_value']}" if change.get("scope_value") else ""
+            )
+            typer.echo(
+                f"       {change['op']} #{change['id']} [{scope}] "
+                f"{change['agent_role']}: {change['text']}"
+            )
+            if change["op"] == "revised" and change.get("previous"):
+                typer.echo(f"         was: {change['previous']}")
 
 
 @prompts_app.command("diff")

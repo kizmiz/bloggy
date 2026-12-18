@@ -216,10 +216,67 @@ def test_feedback_refines_prompt_and_checkout(db: str) -> None:
     assert len(timeline) == 2
     fragments = service.prompts.snapshot()
     assert fragments and fragments[0]["text"] == "Open with a direct answer."
+    refined = timeline[0]
+    assert refined["added"] == 1 and refined["revised"] == 0 and refined["retired"] == 0
+    assert refined["changes"] == [
+        {
+            "op": "added",
+            "id": fragments[0]["id"],
+            "agent_role": "drafter",
+            "scope_type": "global",
+            "scope_value": "",
+            "text": "Open with a direct answer.",
+        }
+    ]
+    assert timeline[1]["changes"] == []
+
+    with session_scope() as session:
+        from bloggy.core.repositories import EventRepository
+
+        refined_event = next(
+            event
+            for event in EventRepository(session).latest()
+            if event.type == "prompt.refined"
+        )
+        assert refined_event.payload["added"] == 1
+        assert refined_event.payload["changes"][0]["op"] == "added"
+        assert refined_event.payload["changes"][0]["text"] == "Open with a direct answer."
 
     initial = timeline[-1]["id"]
     service.prompts.checkout(initial)
     assert service.prompts.snapshot() == []
+    after_checkout = service.prompts.timeline()[0]
+    assert after_checkout["retired"] == 1
+    assert after_checkout["changes"][0]["op"] == "retired"
+    assert after_checkout["changes"][0]["text"] == "Open with a direct answer."
+
+
+def test_prompt_snapshot_changes_detects_added_revised_retired() -> None:
+    from bloggy.services.prompts import _snapshot_changes
+
+    left = [
+        {"id": 1, "agent_role": "drafter", "scope_type": "global", "scope_value": "", "text": "a"},
+        {"id": 2, "agent_role": "seo", "scope_type": "global", "scope_value": "", "text": "b"},
+    ]
+    right = [
+        {"id": 1, "agent_role": "drafter", "scope_type": "global", "scope_value": "", "text": "a2"},
+        {
+            "id": 3,
+            "agent_role": "drafter",
+            "scope_type": "category",
+            "scope_value": "ml",
+            "text": "c",
+        },
+    ]
+    changes = _snapshot_changes(left, right)
+    assert [(c["op"], c["id"]) for c in changes] == [
+        ("revised", 1),
+        ("added", 3),
+        ("retired", 2),
+    ]
+    assert changes[0]["previous"] == "a" and changes[0]["text"] == "a2"
+    assert changes[1]["scope_type"] == "category" and changes[1]["scope_value"] == "ml"
+    assert changes[2]["text"] == "b"
 
 
 def test_storyboard_fence_and_frontmatter_export(db: str) -> None:
