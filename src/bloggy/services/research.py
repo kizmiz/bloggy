@@ -2677,7 +2677,7 @@ class ResearchService:
             return render_article_document(article_to_dict(article))
 
     def export_bundle(self, run_id: int) -> bytes:
-        """Build a zip bundle with the article, storyboard, metadata and video assets."""
+        """Build a zip bundle with the article, storyboard, metadata, narration and video."""
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -2686,6 +2686,24 @@ class ResearchService:
             if article is None:
                 raise NotFound(f"Run {run_id} has no article yet")
             video = VideoRepository(session, self.tenant_id).latest_ready_for_run(run_id)
+            ready_audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(run_id)
+            audio_meta: dict[str, Any] | None = None
+            audio_file: tuple[str, str] | None = None
+            audio_script = ""
+            if ready_audio is not None and ready_audio.audio_key:
+                fmt = ready_audio.format or "mp3"
+                audio_name = f"audio/narration.{fmt}"
+                audio_file = (audio_name, ready_audio.audio_key)
+                audio_script = ready_audio.script or ""
+                audio_meta = {
+                    "file": audio_name,
+                    "script_file": "audio/script.txt" if audio_script else None,
+                    "provider": ready_audio.provider,
+                    "voice": ready_audio.voice,
+                    "format": fmt,
+                    "duration_s": ready_audio.duration_s,
+                    "chars": ready_audio.chars,
+                }
             references = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
             article_dict = article_to_dict(article)
             video_dict = video_to_dict(video) if video else None
@@ -2704,6 +2722,7 @@ class ResearchService:
                     for ref in references
                 ],
                 "video": video_dict,
+                "audio": audio_meta,
                 "manim_credit": MANIM_CREDIT,
             }
             reference_files = [
@@ -2728,9 +2747,18 @@ class ResearchService:
             )
             if subtitles_srt:
                 archive.writestr("video/subtitles.srt", subtitles_srt)
+            if audio_file and self.assets.exists(audio_file[1]):
+                # Voice alone: the article narration, ready to embed on top of a post or to
+                # use as a standalone download.
+                with self.assets.open(audio_file[1]) as handle:
+                    archive.writestr(audio_file[0], handle.read())
+                if audio_script:
+                    archive.writestr("audio/script.txt", audio_script.rstrip() + "\n")
             if video_dict:
                 assets = (
                     ("final_key", "video/final.mp4"),
+                    # Voice with video: the scene-synced voice-over muxed into final.mp4.
+                    ("audio_key", "video/voiceover.mp3"),
                     ("preview_key", "video/preview.mp4"),
                     ("thumbnail_key", "video/thumbnail.png"),
                     ("source_key", "video/scene.py"),

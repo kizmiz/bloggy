@@ -3570,7 +3570,36 @@ export default function App() {
 
                     {detail.article && !showResearchTab ? (
                       <section className="border-t border-[var(--rule)] pt-6">
-                        <h2 className="text-sm text-[var(--muted)]">Publish and performance</h2>
+                        <div className="flex flex-wrap items-baseline justify-between gap-3">
+                          <h2 className="text-sm text-[var(--muted)]">Publish and performance</h2>
+                          <span className="flex flex-wrap items-center gap-3 text-xs">
+                            <a
+                              href={`/api/v1/runs/${detail.id}/export`}
+                              download={`bloggy-run-${detail.id}.md`}
+                              className="text-[var(--blue)] underline underline-offset-4"
+                            >
+                              Download Markdown
+                            </a>
+                            <a
+                              href={`/api/v1/runs/${detail.id}/export/bundle`}
+                              download={`bloggy-run-${detail.id}.zip`}
+                              title={[
+                                "Article, storyboard and metadata",
+                                audio?.has_audio ? "narration audio + script" : "",
+                                video?.has_final
+                                  ? `video${video.has_audio ? " with voice-over" : ""}`
+                                  : "",
+                              ]
+                                .filter(Boolean)
+                                .join(", ")}
+                              className="text-[var(--blue)] underline underline-offset-4"
+                            >
+                              Download bundle (.zip
+                              {audio?.has_audio ? " · audio" : ""}
+                              {video?.has_final ? " · video" : ""})
+                            </a>
+                          </span>
+                        </div>
                         <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5">
                           <span className="flex items-center gap-2 text-sm text-[var(--body)]">
                             <WordPressIcon size={20} />

@@ -840,3 +840,43 @@ def test_video_auto_audio_falls_back_to_silent_when_pairing_impossible(
     assert wait_video(service, run_id, "ready")["has_audio"] is False
     with pytest.raises(InvalidState, match="consent"):
         service.start_render(run_id, include_audio=True, voice_id="narrator")
+
+
+def test_export_bundle_includes_narration_audio_and_script(db: str, home: Path) -> None:
+    from bloggy.core.repositories import ArticleRepository, AudioRepository
+
+    assets = LocalAssetStore(home / "assets")
+    service = ResearchService(
+        config=_config(),
+        search_factory=lambda config: FakeSearch(),
+        researcher=fake_researcher_factory(),
+        drafter=fake_drafter_factory(),
+        seo=fake_seo_factory(),
+        refiner=fake_refiner_factory(),
+        assets=assets,
+    )
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+
+    # No narration yet: no audio folder, metadata says so.
+    with zipfile.ZipFile(BytesIO(service.export_bundle(run["id"])), "r") as archive:
+        assert not any(name.startswith("audio/") for name in archive.namelist())
+        assert json.loads(archive.read("metadata.json"))["audio"] is None
+
+    key = f"runs/{run['id']}/audio/narration.mp3"
+    assets.put(key, b"narration-bytes")
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run["id"])
+        repo = AudioRepository(session)
+        track = repo.create(
+            run["id"], article.id, provider="elevenlabs", voice="narrator", script="Hello there."
+        )
+        repo.update(track, status="ready", audio_key=key, duration_s=2.5)
+
+    with zipfile.ZipFile(BytesIO(service.export_bundle(run["id"])), "r") as archive:
+        assert archive.read("audio/narration.mp3") == b"narration-bytes"
+        assert archive.read("audio/script.txt").decode() == "Hello there.\n"
+        audio_meta = json.loads(archive.read("metadata.json"))["audio"]
+        assert audio_meta["file"] == "audio/narration.mp3"
+        assert audio_meta["voice"] == "narrator"
+        assert audio_meta["duration_s"] == 2.5
