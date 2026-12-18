@@ -33,7 +33,9 @@ Decision weights:
 - A recent burst of low-weight source toggles/notes should not outweigh an older high-weight
   rejection. Judge the substance and weight, not just how many rows agree.
 - scope_hint in a decision is advice for global/category/tag/run_only. Never turn a run_only
-  lesson into an instruction.
+  decision into an instruction on its own; it may only corroborate a change that other
+  non-run_only decisions already justify. A bare rejection or approval with no reasons,
+  categories or comment is not a lesson — do not invent one from it.
 
 Rules:
 - Bloggy has a two-stage editorial process: `stage: "research"` covers brief/source decisions

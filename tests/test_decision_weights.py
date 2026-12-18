@@ -77,6 +77,44 @@ def test_heuristic_weights_rank_decisions_by_importance() -> None:
         assert result.source == "heuristic"
         assert result.significance is not None
         assert result.rationale
+    # Reasoned decisions may teach a durable lesson; bare ones stay run-specific.
+    assert article_reject.scope == "global"
+    assert research_reject.scope == "global"
+    assert section_note.scope == "global"
+    assert source_toggle.scope == "run_only"
+    assert blank_note.scope == "run_only"
+
+
+def test_heuristic_scope_keeps_bare_decisions_run_only() -> None:
+    bare_article_reject = heuristic_weight(target_type="article", verdict="reject")
+    bare_research_reject = heuristic_weight(target_type="research", verdict="reject")
+    bare_source_toggle = heuristic_weight(target_type="source", verdict="accepted")
+    blank_scene_note = heuristic_weight(target_type="scene", verdict="note", comment="   ")
+    categorized_source = heuristic_weight(
+        target_type="source",
+        verdict="rejected",
+        categories=["source_unreliable"],
+    )
+    quoted_section = heuristic_weight(
+        target_type="section",
+        verdict="note",
+        quote="A cited claim.",
+    )
+    for result in (
+        bare_article_reject,
+        bare_research_reject,
+        bare_source_toggle,
+        blank_scene_note,
+    ):
+        assert result.scope == "run_only"
+        assert result.scope_confidence == 0.6
+        assert "run_only" in result.rationale
+    for result in (categorized_source, quoted_section):
+        assert result.scope == "global"
+        assert "global" in result.rationale
+    meta = bare_research_reject.to_meta()
+    assert meta["scope"] == "run_only"
+    assert meta["scope_confidence"] == 0.6
 
 
 def test_weight_from_signals_is_bounded_and_monotonic() -> None:
@@ -135,6 +173,7 @@ def test_weigh_decision_uses_model_response_and_usage(monkeypatch) -> None:
     assert captured["api_key"] == "sk-or-test"
     assert "Slow lede" in captured["request"].state
     assert set(captured["request"].questions) == {"significance", "persistence", "scope"}
+    assert "run_only" in captured["request"].questions["scope"].instructions
     assert weight.source == "openrouter"
     assert weight.model == "liquid/d1.3"
     assert weight.significance == 3.6
@@ -411,6 +450,10 @@ def test_service_weights_feedback_tracks_usage_and_sends_weights_to_refiner(db: 
     assert article_entries[0]["weight_basis"]
     assert article_entries[0]["scope_hint"] == "global"
     assert source_entries and source_entries[0]["weight"] < article_entries[0]["weight"]
+    section_entries = [entry for entry in entries if entry["target_type"] == "section"]
+    assert section_entries
+    assert section_entries[0]["scope_hint"] == "global"
+    assert section_entries[0]["scope_confidence"] == 0.6
 
 
 def test_service_survives_weigher_exception(db: str) -> None:

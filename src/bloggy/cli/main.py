@@ -34,6 +34,17 @@ def _json(ctx: typer.Context) -> bool:
     return bool((ctx.obj or {}).get("json"))
 
 
+def _scope_note(weight_meta: dict[str, Any] | None) -> str:
+    scope = (weight_meta or {}).get("scope") or "global"
+    labels = {
+        "global": "global lesson",
+        "category": "category lesson",
+        "tag": "tag lesson",
+        "run_only": "this run only",
+    }
+    return labels.get(scope, str(scope))
+
+
 def _guard(fn):  # type: ignore[no-untyped-def]
     try:
         return fn()
@@ -830,7 +841,7 @@ def _print_run(data: dict[str, Any]) -> None:
             typer.echo(
                 f"  [{item.get('id')}] {stage_tag}{target} {item.get('verdict')}"
                 f"{section_tag}{combined_tag}{cat_tag} "
-                f"(weight {weight:.2f}, {origin})"
+                f"(weight {weight:.2f}, {origin} · {_scope_note(item.get('weight_meta'))})"
                 + quote_tag
                 + (f": {note}" if note else "")
             )
@@ -1190,7 +1201,8 @@ def feedback(
         cats = data.get("category_labels") or []
         cat_text = f" [{', '.join(cats)}]" if cats else ""
         typer.echo(
-            f"Feedback recorded on {loc}{cat_text} (weight {float(weight):.2f}, {basis})."
+            f"Feedback recorded on {loc}{cat_text} "
+            f"(weight {float(weight):.2f}, {basis} · {_scope_note(data.get('weight_meta'))})."
         )
 
 
@@ -1232,7 +1244,7 @@ def research_feedback_combined(
         joined = ", ".join(f"#{rid}" for rid in data.get("run_ids") or run_ids)
         typer.echo(
             f"Combined research {verdict} recorded across {joined} "
-            f"(weight {float(weight):.2f}, {basis})."
+            f"(weight {float(weight):.2f}, {basis} · {_scope_note(data.get('weight_meta'))})."
         )
 
 

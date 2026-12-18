@@ -664,6 +664,31 @@ function eventLabel(event: EventItem): string {
   return event.type;
 }
 
+const SCOPE_INFO: Record<string, { label: string; title: string }> = {
+  global: {
+    label: "global lesson",
+    title: "Applies across all topics and categories.",
+  },
+  category: {
+    label: "category lesson",
+    title: "Applies mainly within this article's category.",
+  },
+  tag: {
+    label: "tag lesson",
+    title: "Applies mainly to this topic or tag.",
+  },
+  run_only: {
+    label: "this run only",
+    title:
+      "Stays specific to this run; the refiner will not turn it into a learned instruction.",
+  },
+};
+
+function scopeLabel(scope?: string): string {
+  const key = scope || "global";
+  return SCOPE_INFO[key]?.label ?? key;
+}
+
 function FeedbackHistory({
   items,
   emptyLabel,
@@ -683,6 +708,8 @@ function FeedbackHistory({
           ? `${item.weight_source}: ${item.weight_model}`
           : item.weight_source;
         const rationale = item.weight_meta?.rationale || "";
+        const scope = item.weight_meta?.scope || "global";
+        const scopeInfo = SCOPE_INFO[scope] ?? { label: scope, title: "" };
         return (
           <li
             key={item.id}
@@ -714,13 +741,24 @@ function FeedbackHistory({
                   </span>
                 ) : null}
               </div>
-              <span
-                title={rationale}
-                className="text-[11px] tabular-nums text-[var(--muted)]"
-              >
-                weight {Number(item.weight ?? 1).toFixed(2)} · {basis}
-                {item.weight_meta?.scope ? ` · ${item.weight_meta.scope}` : ""}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  title={scopeInfo.title}
+                  className={
+                    scope === "run_only"
+                      ? "rounded-full border border-[var(--rule)] bg-[var(--paper)] px-2 py-0.5 text-[11px] text-[var(--muted)]"
+                      : "rounded-full bg-[var(--band)] px-2 py-0.5 text-[11px] text-[var(--ink)]"
+                  }
+                >
+                  {scopeInfo.label}
+                </span>
+                <span
+                  title={rationale}
+                  className="text-[11px] tabular-nums text-[var(--muted)]"
+                >
+                  weight {Number(item.weight ?? 1).toFixed(2)} · {basis}
+                </span>
+              </div>
             </div>
             {(item.category_labels ?? []).length ? (
               <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -1570,7 +1608,7 @@ export default function App() {
       setCombinedReasons([]);
       setCombinedComment("");
       setCombinedNotice(
-        `Saved combined research ${verdict} across ${result.run_ids.map((id) => `#${id}`).join(", ")} (weight ${Number(result.weight).toFixed(2)}, ${result.weight_source}).`,
+        `Saved combined research ${verdict} across ${result.run_ids.map((id) => `#${id}`).join(", ")} (weight ${Number(result.weight).toFixed(2)}, ${result.weight_source} · ${scopeLabel(result.weight_meta?.scope)}).`,
       );
       await loadRuns();
       if (selectedId !== null && targetIds.includes(selectedId)) {

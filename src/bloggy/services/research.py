@@ -1890,6 +1890,8 @@ class ResearchService:
                             ]
                         if meta.get("significance") is not None:
                             entry["significance"] = meta["significance"]
+                        if meta.get("scope_confidence") is not None:
+                            entry["scope_confidence"] = meta["scope_confidence"]
                         feedback.append(entry)
                     known_scopes = self._known_scopes(session)
                     profile = ProfileRepository(session, self.tenant_id).get()

@@ -185,6 +185,29 @@ def _heuristic_profile(
     return sig, pers, label
 
 
+def _heuristic_scope(
+    *,
+    reasons: list[str] | None,
+    comment: str,
+    categories: list[str] | None,
+    quote: str,
+) -> tuple[str, str]:
+    """Pick a conservative scope hint and its reason when no decision model is available.
+
+    A decision with no reasons, categories, quote or comment gives the refiner nothing durable
+    to learn from, so it stays run-specific instead of becoming a permanent instruction.
+    """
+    has_detail = (
+        bool(reasons)
+        or bool((comment or "").strip())
+        or bool([c for c in (categories or []) if c in CATEGORY_BY_KEY])
+        or bool((quote or "").strip())
+    )
+    if not has_detail:
+        return "run_only", "No stated reason, so it stays specific to this run."
+    return "global", "Reasoned decision; a durable lesson may apply to future runs."
+
+
 def heuristic_weight(
     *,
     target_type: str,
@@ -207,10 +230,17 @@ def heuristic_weight(
         categories=categories,
         quote=quote,
     )
+    scope, scope_reason = _heuristic_scope(
+        reasons=reasons,
+        comment=comment,
+        categories=categories,
+        quote=quote,
+    )
     weight = weight_from_signals(significance, 1.0, persistence)
     rationale = (
         f"Heuristic: {target_type} {verdict} — {label} "
-        f"(significance {significance:.1f}/4, persistence {persistence:.2f})."
+        f"(significance {significance:.1f}/4, persistence {persistence:.2f}, scope {scope}). "
+        f"{scope_reason}"
     )
     if note:
         rationale = f"{rationale} {note}"
@@ -223,7 +253,8 @@ def heuristic_weight(
         significance=significance,
         confidence=1.0,
         persistence=persistence,
-        scope="global",
+        scope=scope,
+        scope_confidence=0.6,
         rationale=rationale,
         error=error,
         attempted_model=attempted_model,
@@ -322,7 +353,8 @@ def _build_request(
         "scope": ChoiceQuestion(
             instructions=(
                 "What is the broadest prompt scope where a lesson from this decision "
-                "should apply?"
+                "should apply? A decision with no reasons, categories, quote or comment "
+                "gives nothing durable to learn, so choose run_only for it."
             ),
             criteria={
                 "global": "Across all topics and categories.",
