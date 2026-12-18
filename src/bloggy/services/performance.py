@@ -25,6 +25,7 @@ from bloggy.core.repositories import (
     EventRepository,
     FeedbackRepository,
     PerformanceRepository,
+    PromptRepository,
     ProposalRepository,
     PublicationRepository,
     RunRepository,
@@ -1012,6 +1013,43 @@ class PerformanceService:
                 for key, weights in category_totals.items()
             ]
             by_category.sort(key=lambda item: (-item["count"], item["key"]))
+            prompt_repo = PromptRepository(session, self.tenant_id)
+            active_fragments = prompt_repo.fragments(active_only=True)
+            active_fragments.sort(
+                key=lambda row: (
+                    row.updated_at.timestamp() if row.updated_at else 0.0,
+                    row.id,
+                ),
+                reverse=True,
+            )
+            learned_fragments = [
+                {
+                    "id": fragment.id,
+                    "agent_role": fragment.agent_role,
+                    "scope_type": fragment.scope_type,
+                    "scope_value": fragment.scope_value,
+                    "text": fragment.text,
+                    "version": prompt_repo.latest_version(fragment.id),
+                    "updated_at": (
+                        fragment.updated_at.isoformat() if fragment.updated_at else None
+                    ),
+                }
+                for fragment in active_fragments[:10]
+            ]
+            latest_commit = prompt_repo.latest_commit()
+            last_commit = (
+                {
+                    "id": latest_commit.id,
+                    "message": latest_commit.message,
+                    "created_at": (
+                        latest_commit.created_at.isoformat()
+                        if latest_commit.created_at
+                        else None
+                    ),
+                }
+                if latest_commit and learned_fragments
+                else None
+            )
             return {
                 "totals": {
                     "articles": len(rows),
@@ -1023,7 +1061,13 @@ class PerformanceService:
                 "pending_proposals": [
                     proposal_to_dict(row) for row in proposals
                 ],
-                "learning": {"recent": learning_signals, "by_category": by_category},
+                "learning": {
+                    "recent": learning_signals,
+                    "by_category": by_category,
+                    "fragments": learned_fragments,
+                    "fragment_count": len(active_fragments),
+                    "last_commit": last_commit,
+                },
             }
 
     def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:

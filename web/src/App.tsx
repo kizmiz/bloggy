@@ -248,6 +248,17 @@ type Digest = {
       weight_source: string;
     }[];
     by_category?: { key: string; label: string; count: number; avg_weight: number }[];
+    fragments?: {
+      id: number;
+      agent_role: string;
+      scope_type: string;
+      scope_value: string;
+      text: string;
+      version: number;
+      updated_at: string | null;
+    }[];
+    fragment_count?: number;
+    last_commit?: { id: number; message: string; created_at: string | null } | null;
   };
 };
 type Article = {
@@ -4451,6 +4462,44 @@ export default function App() {
                 </span>
               ))}
             </div>
+          ) : null}
+
+          {digest?.learning?.fragments?.length ? (
+            <>
+              <div className="mt-8 flex flex-wrap items-baseline justify-between gap-2">
+                <h2 className="text-sm text-[var(--muted)]">
+                  Learned instructions ({digest.learning.fragment_count ?? digest.learning.fragments.length} active)
+                </h2>
+                {digest.learning.last_commit ? (
+                  <p className="text-xs text-[var(--muted)]">
+                    Last change: {digest.learning.last_commit.message} ·{" "}
+                    {digest.learning.last_commit.created_at?.slice(0, 16)}
+                  </p>
+                ) : null}
+              </div>
+              <ul className="mt-3 space-y-2">
+                {digest.learning.fragments.map((fragment) => (
+                  <li
+                    key={fragment.id}
+                    className="rounded-2xl border border-[var(--rule)] px-4 py-2.5"
+                  >
+                    <p className="text-xs text-[var(--muted)]">
+                      {fragment.agent_role} · {fragment.scope_type}
+                      {fragment.scope_value ? `:${fragment.scope_value}` : ""} · v
+                      {fragment.version}
+                    </p>
+                    <p className="mt-1 text-sm leading-6 text-[var(--body)]">{fragment.text}</p>
+                  </li>
+                ))}
+              </ul>
+              <button
+                type="button"
+                onClick={() => setTab("prompts")}
+                className="mt-3 text-xs text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+              >
+                Open prompt history and diffs
+              </button>
+            </>
           ) : null}
 
           <h2 className="mt-8 text-sm text-[var(--muted)]">Pending edit proposals</h2>

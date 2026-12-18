@@ -17,7 +17,9 @@ from fakes import (
 from bloggy.agents.schemas import (
     EditProposalBatch,
     EditProposalItem,
+    FragmentOperation,
     NarrationScript,
+    RefinementProposal,
 )
 from bloggy.core.assets import LocalAssetStore
 from bloggy.core.config import Config, Defaults
@@ -30,6 +32,7 @@ from bloggy.providers.tts import (
 from bloggy.providers.wordpress import WordPressClient
 from bloggy.services.audio import AudioService
 from bloggy.services.performance import PerformanceService
+from bloggy.services.prompts import PromptStore
 from bloggy.services.research import InvalidState, ResearchService
 from bloggy.services.telegram import TelegramService
 from bloggy.services.training import build_dataset
@@ -340,6 +343,40 @@ def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
     assert perf["count"] >= 2
     assert perf["avg_weight"] > 0
     assert by_category == sorted(by_category, key=lambda c: (-c["count"], c["key"]))
+
+
+def test_digest_surfaces_active_learned_fragments(db: str) -> None:
+    store = PromptStore()
+    store.ensure_initial()
+    empty = PerformanceService(config=_config()).digest()
+    assert empty["learning"]["fragments"] == []
+    assert empty["learning"]["fragment_count"] == 0
+    assert empty["learning"]["last_commit"] is None
+
+    proposal = RefinementProposal(
+        message="Answer first in the lede",
+        operations=[
+            FragmentOperation(
+                op="add",
+                scope_type="category",
+                scope_value="ml",
+                agent_role="drafter",
+                text="Open with a direct answer before any preamble.",
+                rationale="Editor rejected a slow lede.",
+            )
+        ],
+    )
+    store.apply(proposal, provenance=[1])
+    digest = PerformanceService(config=_config()).digest()
+    fragments = digest["learning"]["fragments"]
+    assert digest["learning"]["fragment_count"] == 1
+    assert len(fragments) == 1
+    assert fragments[0]["agent_role"] == "drafter"
+    assert fragments[0]["scope_type"] == "category"
+    assert fragments[0]["scope_value"] == "ml"
+    assert fragments[0]["text"] == "Open with a direct answer before any preamble."
+    assert fragments[0]["version"] == 1
+    assert digest["learning"]["last_commit"]["message"] == "Answer first in the lede"
 
 
 def test_metrics_learning_signal_requires_publication_and_nonzero_numbers(db: str) -> None:

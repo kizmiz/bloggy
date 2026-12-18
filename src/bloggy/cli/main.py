@@ -2061,6 +2061,19 @@ def digest(ctx: typer.Context) -> None:
             f"weight {float(signal.get('weight') or 0):.2f}"
             f"{f' [{labels}]' if labels else ''} {note[:90]}"
         )
+    fragments = learning.get("fragments") or []
+    if fragments:
+        last = learning.get("last_commit") or {}
+        total = learning.get("fragment_count") or len(fragments)
+        header = f"Learned instructions ({total} active"
+        if last.get("message"):
+            header += f"; last change: {last['message']}"
+        typer.echo(header + "):")
+        for fragment in fragments[:8]:
+            scope = fragment["scope_type"] + (
+                f":{fragment['scope_value']}" if fragment.get("scope_value") else ""
+            )
+            typer.echo(f"  [{scope}] {fragment['agent_role']}: {fragment['text']}")
 
 
 @telegram_app.command("link")
