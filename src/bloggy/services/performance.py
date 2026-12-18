@@ -138,6 +138,7 @@ class PerformanceService:
         self.wordpress_factory = wordpress_factory or self._make_wordpress_client
         # Builds the REST client used to verify candidate credentials (overridable in tests).
         self.wordpress_rest_client: Callable[[str, str, str], Any] = WordPressClient
+        self._wp_check_cache: tuple[Any, float, dict[str, Any]] | None = None
         self.assets = assets or get_asset_store(self.config)
 
     def _wordpress_client(self) -> Any:
@@ -188,6 +189,70 @@ class PerformanceService:
             "ssh": None,
             "has_password": bool(get_key("wordpress")),
         }
+
+    WORDPRESS_CHECK_TTL_S = 300.0
+
+    def wordpress_check(self, *, refresh: bool = False) -> dict[str, Any]:
+        """Test the saved WordPress sign-in before the editor clicks Publish.
+
+        Returns `ok`, `can_publish` (None when the host hides capabilities), the signed-in
+        user and a plain-language `problem` when publishing would fail. Results are cached
+        for a few minutes so the publish panel can ask on every visit.
+        """
+        import time
+
+        status = self.wordpress_status()
+        key = (status.get("mode"), status.get("url"), status.get("username"), status.get("path"))
+        cached = getattr(self, "_wp_check_cache", None)
+        if (
+            not refresh
+            and cached is not None
+            and cached[0] == key
+            and time.monotonic() - cached[1] < self.WORDPRESS_CHECK_TTL_S
+        ):
+            return cached[2]
+        result: dict[str, Any] = {
+            "connected": bool(status.get("connected")),
+            "mode": status.get("mode"),
+            "url": status.get("url"),
+            "ok": False,
+            "can_publish": None,
+            "username": status.get("username"),
+            "problem": None,
+        }
+        if not status.get("connected"):
+            result["problem"] = "WordPress is not connected yet."
+        else:
+            try:
+                client = self._wordpress_client()
+                try:
+                    if hasattr(client, "identity"):
+                        identity = client.identity()
+                        result["username"] = identity.get("username") or result["username"]
+                        result["can_publish"] = identity.get("can_publish")
+                        if identity.get("can_publish") is False:
+                            result["problem"] = (
+                                f"{result['username']} can only save drafts on this site. "
+                                "Ask for the Author, Editor or Administrator role to publish live."
+                            )
+                    else:
+                        client.me()
+                        result["can_publish"] = True
+                    result["ok"] = True
+                finally:
+                    close = getattr(client, "close", None)
+                    if close is not None:
+                        close()
+            except (WordPressError, InvalidState) as exc:
+                text = str(exc)
+                result["problem"] = (
+                    "WordPress rejected the saved sign-in. Sign in again with "
+                    "“Approve Bloggy on WordPress”."
+                    if text.startswith(("WordPress 401", "WordPress 403"))
+                    else text.split(" WordPress did not accept")[0]
+                )
+        self._wp_check_cache = (key, time.monotonic(), result)
+        return result
 
     def wordpress_connect(
         self,
@@ -242,6 +307,7 @@ class PerformanceService:
         save_config(config)
         store_key("wordpress", app_password)
         self.config = config
+        self._wp_check_cache = None
         status = self.wordpress_status()
         if identity is not None:
             status["identity"] = identity
@@ -301,6 +367,7 @@ class PerformanceService:
         return identity
 
     def wordpress_disconnect(self) -> dict[str, Any]:
+        self._wp_check_cache = None
         delete_key("wordpress")
         config = load_config()
         config.wordpress_url = None
@@ -485,6 +552,8 @@ class PerformanceService:
             else:
                 result = client.publish(title, content, status=wp_status, **fields)
         except (WordPressError, InvalidState, Exception) as exc:  # noqa: BLE001
+            # The pre-publish check may have cached "ok"; let the panel re-test.
+            self._wp_check_cache = None
             with session_scope() as session:
                 pub = PublicationRepository(session, self.tenant_id).create(
                     run_id,

@@ -463,6 +463,16 @@ def build_server() -> MCPServer:
             json_body={"format": format, "status": status},
         )
 
+    @server.tool(
+        description=(
+            "Check that the saved WordPress sign-in works and can publish live before "
+            "publishing. Returns ok, can_publish, username and a plain-language problem."
+        )
+    )
+    def bloggy_wordpress_check() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", "/api/v1/wordpress/check?refresh=true", timeout=90.0)
+
     @server.tool(description="Publish an article to WordPress or mark it published manually.")
     def bloggy_publish(
         run_id: int,

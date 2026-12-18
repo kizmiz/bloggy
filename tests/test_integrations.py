@@ -1467,3 +1467,62 @@ def test_wordpress_identity_falls_back_when_edit_context_is_refused() -> None:
 
     with pytest.raises(WordPressError, match="401"):
         client.identity()
+
+
+def test_wordpress_check_reports_readiness_before_publishing(db: str) -> None:
+    from bloggy.core.config import load_config, save_config
+    from bloggy.core.secrets import store_key
+    from bloggy.providers.wordpress import WordPressError
+
+    state = {"mode": "ok", "calls": 0}
+
+    class FakeRest:
+        def identity(self) -> dict:
+            state["calls"] += 1
+            if state["mode"] == "rejected":
+                raise WordPressError(
+                    "WordPress 401: You are not currently logged in.",
+                    body={"code": "rest_not_logged_in"},
+                )
+            return {
+                "username": "maniceet",
+                "can_publish": state["mode"] == "ok",
+                "can_edit": True,
+            }
+
+        def close(self) -> None:
+            pass
+
+    service = PerformanceService(
+        config=_config(),
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: FakeRest(),
+    )
+
+    # Not connected: a plain-language problem, no network call.
+    first = service.wordpress_check()
+    assert first["ok"] is False and "not connected" in first["problem"]
+    assert state["calls"] == 0
+
+    config = load_config()
+    config.wordpress_url = "https://blog.example"
+    config.wordpress_username = "maniceet"
+    save_config(config)
+    store_key("wordpress", "abcd efgh ijkl mnop qrst uvwx")
+
+    ready = service.wordpress_check(refresh=True)
+    assert ready["ok"] is True and ready["can_publish"] is True and ready["problem"] is None
+    assert ready["username"] == "maniceet"
+    # Cached: the publish panel can ask on every visit without re-testing the site.
+    assert service.wordpress_check() == ready
+    assert state["calls"] == 1
+
+    state["mode"] = "draft_only"
+    draft_only = service.wordpress_check(refresh=True)
+    assert draft_only["ok"] is True and draft_only["can_publish"] is False
+    assert "only save drafts" in draft_only["problem"]
+
+    state["mode"] = "rejected"
+    rejected = service.wordpress_check(refresh=True)
+    assert rejected["ok"] is False
+    assert "Sign in again" in rejected["problem"]

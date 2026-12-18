@@ -1050,6 +1050,14 @@ export default function App() {
     ssh: "",
   });
   const [wpReauth, setWpReauth] = useState(false);
+  const [wpCheck, setWpCheck] = useState<{
+    ok: boolean;
+    can_publish: boolean | null;
+    username: string | null;
+    problem: string | null;
+    url: string | null;
+  } | null>(null);
+  const [wpChecking, setWpChecking] = useState(false);
   const [wpNotice, setWpNotice] = useState<string | null>(null);
   const selectedRef = useRef<number | null>(null);
   const pairedVoiceRunRef = useRef<number | null>(null);
@@ -1936,6 +1944,26 @@ export default function App() {
     }
   }
 
+  // Test the saved WordPress sign-in before the editor clicks Publish (server caches briefly).
+  const loadWpCheck = useCallback(async (refresh = false) => {
+    setWpChecking(true);
+    try {
+      setWpCheck(
+        await api(`/api/v1/wordpress/check${refresh ? "?refresh=true" : ""}`),
+      );
+    } catch {
+      setWpCheck(null);
+    } finally {
+      setWpChecking(false);
+    }
+  }, []);
+  const hasArticle = Boolean(detail?.article);
+  const wpConnected = Boolean(wpStatus?.connected);
+  useEffect(() => {
+    if (hasArticle && wpConnected) void loadWpCheck();
+    if (!wpConnected) setWpCheck(null);
+  }, [hasArticle, wpConnected, selectedId, loadWpCheck]);
+
   async function publishArticle(
     target: "wordpress" | "manual",
     mode: "draft" | "publish" | "manual",
@@ -1985,6 +2013,7 @@ export default function App() {
           setPublishNotice({ text: bits.join(" "), url: result?.url ?? null });
         }
       }
+      if (result?.status === "failed" && target === "wordpress") void loadWpCheck(true);
       await loadDetail(runId);
       await loadRuns();
     } catch (exc) {
@@ -2098,6 +2127,7 @@ export default function App() {
       setWpStatus(status);
       setWpForm((form) => ({ ...form, app_password: "" }));
       setWpReauth(false);
+      void loadWpCheck(true);
       const who = status.identity?.username || status.username;
       setWpNotice(
         status.warning ||
@@ -2335,6 +2365,42 @@ export default function App() {
   const videoActive = ["queued", "rendering", "preview_ready"].includes(video?.status ?? "");
   const audio = detail?.audio ?? null;
   const audioActive = ["queued", "synthesizing", "scripting"].includes(audio?.status ?? "");
+  const wpBlocked = Boolean(wpCheck && (!wpCheck.ok || wpCheck.can_publish === false));
+  const wpReadiness = wpStatus?.connected ? (
+    <span className="flex flex-wrap items-center gap-2 text-xs">
+      {wpChecking && !wpCheck ? (
+        <span className="text-[var(--muted)]">Checking WordPress sign-in…</span>
+      ) : wpCheck && !wpBlocked ? (
+        <span className="text-[var(--live)]">
+          Ready to publish{wpCheck.username ? ` as ${wpCheck.username}` : ""}
+        </span>
+      ) : wpCheck ? (
+        <>
+          <span className="text-[var(--red)]">{wpCheck.problem}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setWpReauth(true);
+              setTab("connectors");
+            }}
+            className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+          >
+            Sign in again
+          </button>
+        </>
+      ) : null}
+      {wpCheck ? (
+        <button
+          type="button"
+          onClick={() => void loadWpCheck(true)}
+          disabled={wpChecking}
+          className="text-[var(--muted)] underline underline-offset-2 hover:text-[var(--ink)] disabled:opacity-40"
+        >
+          {wpChecking ? "Checking…" : "Re-check"}
+        </button>
+      ) : null}
+    </span>
+  ) : null;
   const videoVoiceoverReady =
     video?.status === "ready" && Boolean(video?.has_audio);
   const narrationHint =
@@ -3187,7 +3253,8 @@ export default function App() {
                         <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-[var(--rule)] pt-4">
                           <button
                             onClick={() => publishArticle("wordpress", "publish")}
-                            disabled={busy}
+                            disabled={busy || wpBlocked}
+                            title={wpBlocked ? wpCheck?.problem ?? undefined : undefined}
                             className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
                           >
                             <WordPressIcon size={16} />
@@ -3223,7 +3290,9 @@ export default function App() {
                             >
                               Connect WordPress first
                             </button>
-                          ) : null}
+                          ) : (
+                            wpReadiness
+                          )}
                           {audio?.has_audio ? (
                             <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--body)]">
                               <input
@@ -3751,6 +3820,7 @@ export default function App() {
                           >
                             Manage in Connectors
                           </button>
+                          {wpReadiness ? <div className="w-full">{wpReadiness}</div> : null}
                         </div>
                         <div className="mt-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
                           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -3775,7 +3845,8 @@ export default function App() {
                               ) : null}
                               <button
                                 onClick={() => publishArticle("wordpress", "publish")}
-                                disabled={busy}
+                                disabled={busy || wpBlocked}
+                                title={wpBlocked ? wpCheck?.problem ?? undefined : undefined}
                                 className="rounded-full bg-[var(--ink)] px-3 py-1.5 text-xs text-[var(--paper)] disabled:opacity-40"
                               >
                                 {wpLive

@@ -1844,8 +1844,31 @@ def wordpress_connect(
 
 
 @wordpress_app.command("status")
-def wordpress_status(ctx: typer.Context) -> None:
+def wordpress_status(
+    ctx: typer.Context,
+    check: bool = typer.Option(
+        False, "--check", help="Test the saved sign-in and whether it can publish live."
+    ),
+) -> None:
     """Show WordPress connection status."""
+    if check:
+        result = _guard(
+            lambda: (
+                client.ensure_daemon(),
+                client.request("GET", "/api/v1/wordpress/check?refresh=true", timeout=90.0),
+            )[1]
+        )
+        if _json(ctx):
+            typer.echo(json.dumps(result, indent=2))
+        elif result.get("ok") and not result.get("problem"):
+            typer.echo(
+                f"WordPress ready to publish at {result.get('url') or '-'}"
+                f" as {result.get('username') or '-'}."
+            )
+        else:
+            typer.echo(f"WordPress not ready: {result.get('problem') or 'unknown problem'}")
+            raise typer.Exit(code=1)
+        return
     data = _guard(
         lambda: (client.ensure_daemon(), client.request("GET", "/api/v1/wordpress/status"))[1]
     )

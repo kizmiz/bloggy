@@ -1132,6 +1132,15 @@ def wordpress_connect(
         raise
 
 
+@router.get("/api/v1/wordpress/check")
+def wordpress_check(
+    refresh: bool = False,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.wordpress_check(refresh=refresh)
+
+
 @router.get("/api/v1/wordpress/authorize")
 def wordpress_authorize(
     url: str | None = None,
