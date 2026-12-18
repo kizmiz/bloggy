@@ -22,6 +22,7 @@ from bloggy.core.repositories import (
     JobRepository,
     ProfileRepository,
     RunRepository,
+    VideoRepository,
     audio_to_dict,
     profile_to_dict,
 )
@@ -296,10 +297,20 @@ class AudioService:
     def file_path(self, run_id: int) -> tuple[str, str]:
         with session_scope() as session:
             audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(run_id)
-            if audio is None or not audio.audio_key:
+            key = audio.audio_key if audio is not None else None
+            fmt = audio.format if audio is not None else "mp3"
+            if key is None:
+                # No standalone narration, but a video render may carry its synced
+                # voice-over: that track is the run's downloadable audio.
+                rows = VideoRepository(session, self.tenant_id).list_for_run(run_id)
+                for row in rows:
+                    candidate = row.audio_key or f"videos/{run_id}/{row.id}/audio.mp3"
+                    if self.assets.exists(candidate):
+                        key = candidate
+                        fmt = "mp3"
+                        break
+            if key is None:
                 raise NotFound(f"No audio for run {run_id}")
-            key = audio.audio_key
-            fmt = audio.format
         if not self.assets.exists(key):
             raise NotFound(f"No audio file for run {run_id}")
         media_type = "audio/mpeg" if fmt == "mp3" else "audio/wav"

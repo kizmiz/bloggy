@@ -33,7 +33,7 @@ from bloggy.providers.wordpress import WordPressClient
 from bloggy.services.audio import AudioService
 from bloggy.services.performance import PerformanceService
 from bloggy.services.prompts import PromptStore
-from bloggy.services.research import InvalidState, ResearchService
+from bloggy.services.research import InvalidState, NotFound, ResearchService
 from bloggy.services.telegram import TelegramService
 from bloggy.services.training import build_dataset
 from bloggy.services.video import VideoService
@@ -172,6 +172,43 @@ def test_audio_service_generates_script_synthesizes_and_records_cost(db: str, ho
     assert detail["audio"]["status"] == "ready"
     assert "audio" in detail["agent_usage"]
     assert "narrator" in detail["agent_usage"]
+
+
+def test_audio_file_falls_back_to_video_voiceover_without_narration(db: str, home: Path) -> None:
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import ArticleRepository, VideoRepository
+
+    run_id = _drafted_run(db)
+    assets = LocalAssetStore(home / "assets")
+    service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=assets,
+    )
+
+    # No narration track at all: only a video render with its synced voice-over.
+    with pytest.raises(NotFound):
+        service.file_path(run_id)
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        assert article is not None
+        repo = VideoRepository(session)
+        video = repo.create(run_id, article.id, quality="final", scene_count=1)
+        repo.update(video, status="ready", audio_key=f"videos/{run_id}/{video.id}/audio.mp3")
+        video_id = video.id
+    assets.put(f"videos/{run_id}/{video_id}/audio.mp3", b"synced-voiceover")
+
+    path, media_type = service.file_path(run_id)
+    assert media_type == "audio/mpeg"
+    assert Path(path).read_bytes() == b"synced-voiceover"
+
+    # A ready narration track still wins over the video voice-over.
+    service.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    ready = _wait_audio(service, run_id, "ready")
+    assert ready["has_audio"] is True
+    path, _ = service.file_path(run_id)
+    assert Path(path).read_bytes() == b"ID3fake-audio"
 
 
 def test_audio_script_can_be_generated_and_edited_before_synthesis(db: str, home: Path) -> None:

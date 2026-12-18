@@ -2301,19 +2301,31 @@ export default function App() {
       <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
         {audioActive
           ? "Narration is still being produced; publish after it is ready to put the audio player on top of the post."
-          : "No narration yet. Add a voice-over to publish this as an audio-on-top article."}
+          : video?.has_audio
+            ? "No standalone narration yet, but the video render carries its synced voice-over."
+            : "No narration yet. Add a voice-over to publish this as an audio-on-top article."}
         {!audioActive ? (
-          <button
-            type="button"
-            onClick={() =>
-              document
-                .getElementById("audio-narration")
-                ?.scrollIntoView({ behavior: "smooth", block: "start" })
-            }
-            className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
-          >
-            Add narration
-          </button>
+          video?.has_audio ? (
+            <a
+              href={`/api/v1/runs/${detail.id}/audio/file`}
+              download
+              className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+            >
+              Download voice-over (.mp3)
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() =>
+                document
+                  .getElementById("audio-narration")
+                  ?.scrollIntoView({ behavior: "smooth", block: "start" })
+              }
+              className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+            >
+              Add narration
+            </button>
+          )
         ) : null}
       </span>
     ) : null;
