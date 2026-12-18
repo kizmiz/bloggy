@@ -1751,6 +1751,22 @@ export default function App() {
     }
   }
 
+  // Voice and video go hand in hand: once a run has narration, default the video render
+  // to the synced voice-over with the same voice (once per run, so the editor can opt out).
+  const narrationVoice = detail?.audio?.has_audio ? detail.audio.voice : "";
+  const pairedVoiceRunRef = useRef<number | null>(null);
+  useEffect(() => {
+    if (selectedId === null || !narrationVoice) return;
+    if (pairedVoiceRunRef.current === selectedId) return;
+    pairedVoiceRunRef.current = selectedId;
+    setVideoIncludeAudio(true);
+    setVideoVoiceId(narrationVoice);
+    if (!ttsVoices || !ttsVoices.connected || !ttsVoices.voices.length) {
+      void loadTtsVoices();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [selectedId, narrationVoice]);
+
   async function renderVideo(quality: "draft" | "final" = "final") {
     if (selectedId === null) return;
     setBusy(true);
@@ -2195,6 +2211,27 @@ export default function App() {
   const videoActive = ["queued", "rendering", "preview_ready"].includes(video?.status ?? "");
   const audio = detail?.audio ?? null;
   const audioActive = ["queued", "synthesizing", "scripting"].includes(audio?.status ?? "");
+  const narrationHint =
+    detail?.article && !audio?.has_audio ? (
+      <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+        {audioActive
+          ? "Narration is still being produced; publish after it is ready to put the audio player on top of the post."
+          : "No narration yet. Add a voice-over to publish this as an audio-on-top article."}
+        {!audioActive ? (
+          <button
+            type="button"
+            onClick={() =>
+              document
+                .getElementById("audio-narration")
+                ?.scrollIntoView({ behavior: "smooth", block: "start" })
+            }
+            className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+          >
+            Add narration
+          </button>
+        ) : null}
+      </span>
+    ) : null;
   const runCategories = taxonomy
     ? taxonomy.categories.map((category) => category.name)
     : Array.from(
@@ -3042,7 +3079,9 @@ export default function App() {
                                 never uploaded to WordPress)
                               </span>
                             </label>
-                          ) : null}
+                          ) : (
+                            narrationHint
+                          )}
                           {publishNotice ? (
                             <span className="text-xs text-[var(--live)]">
                               {publishNotice.text}
@@ -3339,6 +3378,13 @@ export default function App() {
                             <p className="mt-2 text-xs text-[var(--live)]">
                               This render includes the synced voice-over narration.
                             </p>
+                          ) : video?.has_final && !videoActive ? (
+                            <p className="mt-2 text-xs text-[var(--muted)]">
+                              This render is silent.
+                              {audio?.has_audio
+                                ? " Tick “Sync voice-over” and re-render to pair it with the article narration."
+                                : " Tick “Sync voice-over” and re-render to add narration."}
+                            </p>
                           ) : null}
 
                           {video?.has_preview && !video?.has_final ? (
@@ -3391,7 +3437,10 @@ export default function App() {
                     ) : null}
 
                     {detail.article && !showResearchTab ? (
-                      <section className="border-t border-[var(--rule)] pt-6">
+                      <section
+                        id="audio-narration"
+                        className="scroll-mt-6 border-t border-[var(--rule)] pt-6"
+                      >
                         <div className="flex items-baseline justify-between gap-4">
                           <h2 className="text-sm text-[var(--muted)]">Audio narration</h2>
                           {audio ? (
@@ -3594,6 +3643,8 @@ export default function App() {
                                 never uploaded to WordPress)
                               </span>
                             </label>
+                          ) : narrationHint ? (
+                            <div className="mt-3">{narrationHint}</div>
                           ) : null}
                           {publishNotice ? (
                             <p className="mt-2 text-xs text-[var(--live)]">
