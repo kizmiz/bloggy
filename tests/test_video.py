@@ -759,3 +759,84 @@ def test_video_with_audio_syncs_scene_timings_muxes_and_updates_srt(
     srt_text = Path(srt_path).read_text(encoding="utf-8")
     assert "00:00:03,000 -->" in srt_text
     assert "00:00:07,200" in srt_text
+
+
+def _ready_narration(run_id: int, voice: str) -> None:
+    from bloggy.core.repositories import ArticleRepository, AudioRepository
+
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        repo = AudioRepository(session)
+        track = repo.create(
+            run_id, article.id, provider="elevenlabs", voice=voice, script="Hello."
+        )
+        repo.update(track, status="ready", audio_key=f"runs/{run_id}/audio/narration.mp3")
+
+
+def test_video_auto_audio_pairs_with_ready_narration_voice(db: str, home: Path) -> None:
+    run_id = _drafted_run(db)
+    assets = LocalAssetStore(home / "assets")
+    cfg = _config()
+    cfg.tts_provider = "elevenlabs"
+    cfg.voice_consent = True
+    provider = _FakeSyncTTS(
+        voices=[Voice(id="default-voice", name="Default"), Voice(id="narrator", name="N")]
+    )
+    cfg.tts_voice = "default-voice"
+
+    def fake_builder(clips, total_s, out: Path) -> Path:  # noqa: ANN001
+        out.write_bytes(b"synced")
+        return out
+
+    def fake_muxer(video_path: Path, audio_path: Path, out: Path) -> Path:
+        out.write_bytes(video_path.read_bytes() + b"+audio")
+        return out
+
+    service = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=assets,
+        tts_factory=lambda name, c: provider,
+        audio_builder=fake_builder,
+        audio_muxer=fake_muxer,
+    )
+
+    # No narration yet: auto renders silently without touching TTS.
+    silent = service.start_render(run_id, include_audio=None)
+    assert silent["include_audio"] is False
+    assert silent["audio_auto"] is True
+    assert silent["audio_skipped_reason"] is None
+    assert wait_video(service, run_id, "ready")["has_audio"] is False
+    assert provider.calls == []
+
+    # With ready article narration, auto pairs the video with that same voice
+    # (not the configured default voice).
+    _ready_narration(run_id, "narrator")
+    paired = service.start_render(run_id, include_audio=None)
+    assert paired["include_audio"] is True
+    assert paired["voice_id"] == "narrator"
+    done = wait_video(service, run_id, "ready")
+    assert done["has_audio"] is True
+    assert provider.calls and all(call[1] == "narrator" for call in provider.calls)
+
+
+def test_video_auto_audio_falls_back_to_silent_when_pairing_impossible(
+    db: str, home: Path
+) -> None:
+    run_id = _drafted_run(db)
+    _ready_narration(run_id, "narrator")
+    cfg = _config()
+    cfg.tts_provider = "elevenlabs"
+    cfg.voice_consent = False  # consent missing: explicit audio would raise
+    service = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=LocalAssetStore(home / "assets"),
+        tts_factory=lambda name, c: _FakeSyncTTS(voices=[Voice(id="narrator", name="N")]),
+    )
+    started = service.start_render(run_id, include_audio=None)
+    assert started["include_audio"] is False
+    assert "consent" in (started["audio_skipped_reason"] or "")
+    assert wait_video(service, run_id, "ready")["has_audio"] is False
+    with pytest.raises(InvalidState, match="consent"):
+        service.start_render(run_id, include_audio=True, voice_id="narrator")

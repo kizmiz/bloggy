@@ -313,11 +313,31 @@ def build_server() -> MCPServer:
             "POST", "/api/v1/prompts/checkout", json_body={"commit_id": commit_id}
         )
 
-    @server.tool(description="Start rendering the article storyboard as a Manim video.")
-    def bloggy_render_video(run_id: int, quality: str = "final") -> dict[str, Any]:
+    @server.tool(
+        description=(
+            "Start rendering the article storyboard as a Manim video. include_audio defaults "
+            "to auto: when the run already has ready narration, the video gets a synced "
+            "voice-over in that same voice (voice and video go together). Pass false for a "
+            "silent render, or true with voice_id to choose the voice."
+        )
+    )
+    def bloggy_render_video(
+        run_id: int,
+        quality: str = "final",
+        include_audio: bool | None = None,
+        voice_id: str | None = None,
+        tts_provider: str | None = None,
+    ) -> dict[str, Any]:
         client.ensure_daemon()
         return client.request(
-            "POST", f"/api/v1/runs/{run_id}/video", json_body={"quality": quality}
+            "POST",
+            f"/api/v1/runs/{run_id}/video",
+            json_body={
+                "quality": quality,
+                "include_audio": include_audio,
+                "voice_id": voice_id,
+                "tts_provider": tts_provider,
+            },
         )
 
     @server.tool(description="Get the latest video render state for a run.")

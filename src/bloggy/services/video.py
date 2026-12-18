@@ -93,10 +93,17 @@ class VideoService:
         run_id: int,
         quality: str = "final",
         *,
-        include_audio: bool = False,
+        include_audio: bool | None = False,
         tts_provider: str | None = None,
         voice_id: str | None = None,
     ) -> dict:
+        """Queue a render.
+
+        ``include_audio=None`` means auto: voice and video go hand in hand, so when the run
+        already has ready article narration the render syncs a voice-over in that same voice.
+        If pairing is not possible (no TTS connected, no consent, over the cost cap), auto mode
+        falls back to a silent render and reports why in ``audio_skipped_reason``.
+        """
         if self._config_is_default:
             self.config = load_config()
         if quality not in ("draft", "final"):
@@ -114,8 +121,12 @@ class VideoService:
             storyboard = validate_storyboard(
                 article.storyboard or {}, fallback_title=article.title
             )
-            latest_audio = AudioRepository(session, self.tenant_id).latest_for_run(run_id)
+            audio_repo = AudioRepository(session, self.tenant_id)
+            latest_audio = audio_repo.latest_for_run(run_id)
             latest_audio_voice = latest_audio.voice if latest_audio else ""
+            ready_audio = audio_repo.latest_ready_for_run(run_id)
+            narration_voice = (ready_audio.voice or "").strip() if ready_audio else ""
+            narration_provider = (ready_audio.provider or "").strip() if ready_audio else ""
             spent = sum(
                 float((val or {}).get("cost_usd") or 0)
                 for agent, val in (run.agent_usage or {}).items()
@@ -126,51 +137,67 @@ class VideoService:
             if active is not None:
                 raise InvalidState(f"Video {active.id} is already rendering for this run.")
 
+        auto_audio = include_audio is None
+        audio_skipped_reason: str | None = None
+        if auto_audio:
+            include_audio = bool(narration_voice)
+            if include_audio and not tts_provider and narration_provider:
+                tts_provider = narration_provider
+            if include_audio and not (voice_id or "").strip():
+                voice_id = narration_voice
         if include_audio:
             try:
-                resolved_provider = resolve_connected_tts_provider(
-                    self.config,
-                    tts_provider,
-                    require_key=not self._custom_tts_factory,
+                try:
+                    resolved_provider = resolve_connected_tts_provider(
+                        self.config,
+                        tts_provider,
+                        require_key=not self._custom_tts_factory,
+                    )
+                except TTSError as exc:
+                    raise InvalidState(str(exc)) from exc
+                capability = capabilities_for(resolved_provider)
+                if capability.cloning and not self.config.voice_consent:
+                    raise InvalidState(
+                        "Voice synthesis needs explicit consent before attaching audio to video. "
+                        "Run `bloggy init --voice-consent` or enable voice consent in Connectors."
+                    )
+                candidate_voice = (
+                    (voice_id or "").strip()
+                    or (self.config.tts_voice or "").strip()
+                    or (latest_audio_voice or "").strip()
                 )
-            except TTSError as exc:
-                raise InvalidState(str(exc)) from exc
-            capability = capabilities_for(resolved_provider)
-            if capability.cloning and not self.config.voice_consent:
-                raise InvalidState(
-                    "Voice synthesis needs explicit consent before attaching audio to video. "
-                    "Run `bloggy init --voice-consent` or enable voice consent in Connectors."
+                try:
+                    _, matched_voice, _ = verify_tts_voice(
+                        resolved_provider,
+                        candidate_voice,
+                        config=self.config,
+                        provider_factory=self.tts_factory,
+                    )
+                except TTSError as exc:
+                    raise InvalidState(str(exc)) from exc
+                resolved_voice = matched_voice.id
+                total_chars = sum(
+                    len(clean_narration_for_tts(scene.get("narration") or ""))
+                    for scene in storyboard["scenes"]
                 )
-            candidate_voice = (
-                (voice_id or "").strip()
-                or (self.config.tts_voice or "").strip()
-                or (latest_audio_voice or "").strip()
-            )
-            try:
-                _, matched_voice, _ = verify_tts_voice(
-                    resolved_provider,
-                    candidate_voice,
-                    config=self.config,
-                    provider_factory=self.tts_factory,
-                )
-            except TTSError as exc:
-                raise InvalidState(str(exc)) from exc
-            resolved_voice = matched_voice.id
-            total_chars = sum(
-                len(clean_narration_for_tts(scene.get("narration") or ""))
-                for scene in storyboard["scenes"]
-            )
-            if total_chars <= 0:
-                raise ValueError(
-                    "Cannot attach audio to video: storyboard scenes have no narration text."
-                )
-            estimated_cost = total_chars * capability.per_char_cost
-            cap = self.config.defaults.cost_cap_usd
-            if spent + estimated_cost > cap:
-                raise InvalidState(
-                    f"Estimated synced narration ${estimated_cost:.2f} would exceed the "
-                    f"${cap:.2f} cost cap (spent ${spent:.2f})."
-                )
+                if total_chars <= 0:
+                    raise ValueError(
+                        "Cannot attach audio to video: storyboard scenes have no narration text."
+                    )
+                estimated_cost = total_chars * capability.per_char_cost
+                cap = self.config.defaults.cost_cap_usd
+                if spent + estimated_cost > cap:
+                    raise InvalidState(
+                        f"Estimated synced narration ${estimated_cost:.2f} would exceed the "
+                        f"${cap:.2f} cost cap (spent ${spent:.2f})."
+                    )
+            except (InvalidState, ValueError) as exc:
+                if not auto_audio:
+                    raise
+                include_audio = False
+                resolved_provider = None
+                resolved_voice = None
+                audio_skipped_reason = str(exc)
 
         with session_scope() as session:
             article_repo = ArticleRepository(session, self.tenant_id)
@@ -214,6 +241,8 @@ class VideoService:
                 **video_to_dict(video),
                 "include_audio": bool(include_audio),
                 "voice_id": resolved_voice,
+                "audio_auto": auto_audio,
+                "audio_skipped_reason": audio_skipped_reason,
             }
             video_id, job_id = video.id, job.id
         audio_opts = (

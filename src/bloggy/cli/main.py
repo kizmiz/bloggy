@@ -635,10 +635,13 @@ def video(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
     quality: str = typer.Option("final", "--quality", help="draft or final."),
-    with_audio: bool = typer.Option(
-        False,
+    with_audio: bool | None = typer.Option(
+        None,
         "--with-audio/--no-audio",
-        help="Synthesize synced scene narration and mux it into the video.",
+        help=(
+            "Synthesize synced scene narration and mux it into the video. Default: auto, "
+            "which pairs the video with the run's narration voice when one is ready."
+        ),
     ),
     voice: str | None = typer.Option(
         None,
@@ -669,7 +672,14 @@ def video(
     if _json(ctx):
         typer.echo(json.dumps(data, indent=2))
         return
-    typer.echo(f"Video #{data['id']} queued for run #{run_id} ({quality}).")
+    audio_note = (
+        f", voice-over {data['voice_id']}"
+        if data.get("include_audio")
+        else ", silent"
+    )
+    typer.echo(f"Video #{data['id']} queued for run #{run_id} ({quality}{audio_note}).")
+    if data.get("audio_skipped_reason"):
+        typer.echo(f"  Narration not paired: {data['audio_skipped_reason']}")
     if not wait:
         return
     last_progress = -1

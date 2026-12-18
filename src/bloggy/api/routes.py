@@ -92,7 +92,8 @@ class SourceUpdate(BaseModel):
 
 class VideoRenderRequest(BaseModel):
     quality: str = "final"
-    include_audio: bool = False
+    # None = auto: pair the render with the run's narration voice when one is ready.
+    include_audio: bool | None = None
     tts_provider: str | None = None
     voice_id: str | None = None
 
@@ -505,7 +506,7 @@ def render_video(
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     quality = (body.quality if body else "final") or "final"
-    include_audio = bool(body.include_audio) if body else False
+    include_audio = body.include_audio if body else None
     tts_provider = body.tts_provider if body else None
     voice_id = body.voice_id if body else None
     try:
