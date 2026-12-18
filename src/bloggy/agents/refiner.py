@@ -12,7 +12,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import RefinementProposal
-from bloggy.agents.settings import anthropic_model_settings
+from bloggy.agents.settings import agent_output, anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.secrets import get_key
@@ -105,7 +105,7 @@ def run_refiner(
     client = AsyncAnthropic(api_key=key, max_retries=0)
     agent = Agent(
         model=AnthropicModel(config.model, provider=AnthropicProvider(anthropic_client=client)),
-        output_type=RefinementProposal,
+        output_type=agent_output(RefinementProposal),
         system_prompt=REFINER_CORE,
         name="refiner",
         model_settings=anthropic_model_settings(timeout=60.0),

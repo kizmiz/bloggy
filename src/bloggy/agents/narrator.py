@@ -10,7 +10,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import NarrationScript
-from bloggy.agents.settings import anthropic_model_settings
+from bloggy.agents.settings import agent_output, anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.secrets import get_key
@@ -65,7 +65,7 @@ def run_narrator(
 
     agent = Agent(
         model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
-        output_type=NarrationScript,
+        output_type=agent_output(NarrationScript),
         system_prompt=system_prompt or narrator_system_prompt(profile),
         name="narrator",
         model_settings=anthropic_model_settings(),

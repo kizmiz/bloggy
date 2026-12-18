@@ -202,11 +202,58 @@ def test_audio_file_falls_back_to_video_voiceover_without_narration(db: str, hom
     path, media_type = service.file_path(run_id)
     assert media_type == "audio/mpeg"
     assert Path(path).read_bytes() == b"synced-voiceover"
+    info = service.get_audio(run_id)
+    assert info["download_format"] == "mp3"
+    assert info["download_source"] == "video"
 
-    # A ready narration track still wins over the video voice-over.
+    # A newer ready render without its audio file falls through to the older one, while a
+    # cancelled render never serves a voice-over.
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        repo = VideoRepository(session)
+        cancelled = repo.create(run_id, article.id, quality="final", scene_count=1)
+        cancelled_key = f"videos/{run_id}/{cancelled.id}/audio.mp3"
+        repo.update(cancelled, status="cancelled", audio_key=cancelled_key)
+        assets.put(cancelled_key, b"cancelled-voiceover")
+    path, _ = service.file_path(run_id)
+    assert Path(path).read_bytes() == b"synced-voiceover"
+    with session_scope() as session:
+        repo = VideoRepository(session)
+        silent = repo.create(run_id, article.id, quality="final", scene_count=1)
+        repo.update(silent, status="ready")
+    path, _ = service.file_path(run_id)
+    assert Path(path).read_bytes() == b"synced-voiceover"
+
+    # A legacy ready render (empty audio_key) is found by probing its asset path.
+    with session_scope() as session:
+        legacy = VideoRepository(session).create(run_id, article.id, quality="final", scene_count=1)
+        legacy_id = legacy.id
+    # Remove the explicit key on the first row and rely on the legacy path lookup.
+    with session_scope() as session:
+        first = VideoRepository(session).get(video_id)
+        assert first is not None
+        VideoRepository(session).update(first, audio_key="")
+    path, _ = service.file_path(run_id)
+    assert Path(path).read_bytes() == b"synced-voiceover"
+    assert legacy_id > video_id
+
+    # A ready narration track still wins over the video voice-over, and reports its format
+    # even when a newer failed attempt used a different format.
     service.start_synthesis(run_id, provider="elevenlabs", voice="v1")
     ready = _wait_audio(service, run_id, "ready")
     assert ready["has_audio"] is True
+    with session_scope() as session:
+        from bloggy.core.repositories import AudioRepository
+
+        article = ArticleRepository(session).get_for_run(run_id)
+        repo = AudioRepository(session)
+        failed = repo.create(
+            run_id, article.id, provider="elevenlabs", voice="v1", fmt="wav"
+        )
+        repo.update(failed, status="failed", error="boom")
+    info = service.get_audio(run_id)
+    assert info["download_format"] == "mp3"
+    assert info["download_source"] == "narration"
     path, _ = service.file_path(run_id)
     assert Path(path).read_bytes() == b"ID3fake-audio"
 
@@ -481,6 +528,44 @@ def test_metrics_learning_ignores_draft_and_failed_publications_and_small_change
         if item["categories"] == ["performance"]
     ]
     assert len(notes) == 2
+
+
+def test_metrics_learning_baseline_is_last_learned_reading(db: str) -> None:
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import ArticleRepository, PublicationRepository
+    from bloggy.services.performance import _metric_change_is_meaningful
+
+    # Boundary checks: at-threshold learns, one unit below does not.
+    assert _metric_change_is_meaningful((100, 0, 0), (125, 0, 0)) is True
+    assert _metric_change_is_meaningful((100, 0, 0), (124, 0, 0)) is False
+    assert _metric_change_is_meaningful((4, 0, 0), (9, 0, 0)) is True
+    assert _metric_change_is_meaningful((4, 0, 0), (8, 0, 0)) is False
+    assert _metric_change_is_meaningful((100, 0, 0), (100, 0, 0)) is False
+
+    research = _research(db)
+    service = PerformanceService(config=_config(), managing_editor=_fake_managing_editor)
+    run_id = _drafted_run(db, research)
+
+    # Metrics recorded while the post was only a draft do not become a learning baseline.
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        assert article is not None
+        PublicationRepository(session).create(
+            run_id, article.id, target="wordpress", mode="draft", status="draft"
+        )
+    draft_reading = service.record_metrics(run_id, views=40, clicks=1, impressions=100)
+    assert draft_reading["learning_skipped"] == "not published"
+    service.publish(run_id, target="manual", mode="manual", url="https://example.com/p")
+    first_live = service.record_metrics(run_id, views=44, clicks=1, impressions=100)
+    assert first_live["learning_recorded"] is True
+
+    # Steady growth is measured against the last learned reading (44), not the last stored
+    # row: 50 -> 55 is only +5 against 50, but +11 against 44 (>= 25% of 44) and learns.
+    small = service.record_metrics(run_id, views=50, clicks=1, impressions=100)
+    assert small["learning_recorded"] is False
+    assert small["learning_skipped"] == "change since last reading is too small to learn from"
+    cumulative = service.record_metrics(run_id, views=55, clicks=1, impressions=100)
+    assert cumulative["learning_recorded"] is True
 
 
 def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(

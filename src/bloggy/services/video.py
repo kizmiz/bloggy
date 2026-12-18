@@ -297,16 +297,8 @@ class VideoService:
 
     def latest(self, run_id: int) -> dict | None:
         with session_scope() as session:
-            repo = VideoRepository(session, self.tenant_id)
-            video = repo.latest_for_run(run_id)
-            if video is None:
-                return None
-            if not video.audio_key:
-                # Renders made before audio_key existed still have their synced track on disk.
-                legacy_key = self._key(run_id, video.id, "audio.mp3")
-                if self.assets.exists(legacy_key):
-                    repo.update(video, audio_key=legacy_key)
-            return video_to_dict(video)
+            video = VideoRepository(session, self.tenant_id).latest_for_run(run_id)
+            return video_to_dict(video) if video else None
 
     def get_video(self, run_id: int) -> dict:
         return {"video": self.latest(run_id)}
@@ -380,6 +372,18 @@ class VideoService:
                     payload={"video_id": video.id, "error": video.error},
                 )
             return len(videos)
+
+    def backfill_legacy_audio(self) -> int:
+        """Link ready renders made before audio_key existed to their synced track on disk."""
+        updated = 0
+        with session_scope() as session:
+            repo = VideoRepository(session, self.tenant_id)
+            for video in repo.ready_without_audio_key():
+                legacy_key = self._key(video.run_id, video.id, "audio.mp3")
+                if self.assets.exists(legacy_key):
+                    repo.update(video, audio_key=legacy_key)
+                    updated += 1
+        return updated
 
     # ---- worker ---------------------------------------------------------
 

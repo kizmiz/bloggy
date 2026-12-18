@@ -483,6 +483,27 @@ def test_list_runs_rejects_unknown_verdict(db: str) -> None:
         service.list_runs(verdict="accepted")
 
 
+def test_list_runs_active_view_moves_rejected_runs_out(db: str) -> None:
+    service = _service()
+    kept = service.create_run("kept topic")
+    service.execute(kept["id"])
+    rejected = service.create_run("rejected topic")
+    service.execute(rejected["id"])
+    drafted = service.create_run("rejected draft", direct_draft=True)
+    service.execute(drafted["id"])
+    service.decide_research(rejected["id"], "reject", reasons=["Too generic"])
+    service.decide_article(drafted["id"], "reject", reasons=["Slow lede"])
+
+    active_ids = {row["id"] for row in service.list_runs(verdict="active")}
+    rejected_ids = {row["id"] for row in service.list_runs(verdict="reject")}
+    all_ids = {row["id"] for row in service.list_runs()}
+    assert kept["id"] in active_ids
+    assert rejected["id"] not in active_ids and drafted["id"] not in active_ids
+    assert {rejected["id"], drafted["id"]} <= rejected_ids
+    assert kept["id"] not in rejected_ids
+    assert {kept["id"], rejected["id"], drafted["id"]} <= all_ids
+
+
 def test_list_runs_api_rejects_bad_verdict(app_client, auth: dict[str, str]) -> None:
     response = app_client.get("/api/v1/runs?verdict=accepted", headers=auth)
     assert response.status_code == 400

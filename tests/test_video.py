@@ -963,6 +963,11 @@ def test_export_bundle_includes_video_voiceover_and_backfills_legacy_audio_key(
         row = repo.latest_ready_for_run(run_id)
         assert row is not None
         repo.update(row, audio_key="")
+    assert video_service.latest(run_id)["has_audio"] is False
+    # Daemon startup backfills the link once; read paths do not probe the asset store.
+    assert video_service.backfill_legacy_audio() == 1
+    assert video_service.backfill_legacy_audio() == 0
+    assert video_service.latest(run_id)["has_audio"] is True
 
     research = ResearchService(
         config=_config(),
@@ -978,4 +983,3 @@ def test_export_bundle_includes_video_voiceover_and_backfills_legacy_audio_key(
         metadata = json.loads(archive.read("metadata.json"))
         assert metadata["video"]["has_audio"] is True
         assert metadata["video"]["audio_key"]
-    assert video_service.latest(run_id)["has_audio"] is True

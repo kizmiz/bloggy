@@ -48,3 +48,21 @@ def test_anthropic_output_schemas_put_required_fields_first() -> None:
                     assert not seen_optional, f"{model.__name__}: {name} required after optional"
                 else:
                     seen_optional = True
+
+
+def test_agents_use_non_strict_tool_output_for_large_schemas() -> None:
+    """Anthropic rejects strict output schemas with many optional fields (bare 400)."""
+    import inspect
+
+    from pydantic_ai import ToolOutput
+
+    from bloggy.agents import drafter, managing_editor, narrator, refiner, researcher, seo
+    from bloggy.agents.schemas import ArticleDraft
+    from bloggy.agents.settings import agent_output
+
+    spec = agent_output(ArticleDraft)
+    assert isinstance(spec, ToolOutput)
+    assert spec.strict is False
+    for module in (drafter, managing_editor, narrator, refiner, researcher, seo):
+        source = inspect.getsource(module)
+        assert "output_type=agent_output(" in source, module.__name__

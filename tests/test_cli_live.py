@@ -260,7 +260,9 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     assert all(run["id"] != second_id for run in live.json("list")["runs"])
 
 
-def test_live_mcp_export_tools(live: LiveCli, tmp_path: Path) -> None:
+def test_live_mcp_export_tools(
+    live: LiveCli, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     import asyncio
 
     from bloggy.mcp_server import build_server
@@ -285,14 +287,36 @@ def test_live_mcp_export_tools(live: LiveCli, tmp_path: Path) -> None:
     )
     assert written["bytes"] > 0 and md_path.read_text().startswith("---\n")
 
+    # Narration is included in the bundle: audio track and script travel with the article.
+    live.cli("audio-script", str(run_id), "--generate")
+    audio = live.json("audio", str(run_id), "--voice", "v1", "--wait")
+    assert audio["status"] == "ready"
+
     # Bundle export: extracted folder and .zip file, both with the full asset set.
     bundle_dir = tmp_path / "mcp-bundle"
     bundle = asyncio.run(
         call("bloggy_export_bundle", {"run_id": run_id, "out_path": str(bundle_dir)})
     )
     assert "article.md" in bundle["files"] and (bundle_dir / "article.md").exists()
+    assert "audio/narration.mp3" in bundle["files"]
+    assert "audio/script.txt" in bundle["files"]
     zip_path = tmp_path / "mcp-bundle.zip"
     zipped = asyncio.run(
         call("bloggy_export_bundle", {"run_id": run_id, "out_path": str(zip_path)})
     )
     assert zip_path.read_bytes().startswith(b"PK") and zipped["files"] is None
+
+    # Default out_path writes relative to the server's working directory.
+    default_dir = tmp_path / "mcp-cwd"
+    default_dir.mkdir()
+    monkeypatch.chdir(default_dir)
+    default_bundle = asyncio.run(call("bloggy_export_bundle", {"run_id": run_id}))
+    expected = default_dir / f"bloggy-run-{run_id}-bundle"
+    assert Path(default_bundle["path"]).resolve() == expected.resolve()
+    assert (expected / "article.md").exists()
+
+    # A run without an article errors instead of writing an empty bundle.
+    from mcp.server.mcpserver.exceptions import UnexpectedToolError
+
+    with pytest.raises(UnexpectedToolError):
+        asyncio.run(server.call_tool("bloggy_export_bundle", {"run_id": 999999}))

@@ -56,13 +56,9 @@ METRIC_LEARNING_MIN_ABSOLUTE = 5
 
 
 def _metric_change_is_meaningful(
-    previous: Any, views: int, clicks: int, impressions: int
+    baseline: tuple[int, int, int], reading: tuple[int, int, int]
 ) -> bool:
-    for before, after in (
-        (previous.views, views),
-        (previous.clicks, clicks),
-        (previous.impressions, impressions),
-    ):
+    for before, after in zip(baseline, reading, strict=True):
         delta = abs(after - before)
         threshold = max(
             METRIC_LEARNING_MIN_ABSOLUTE, before * METRIC_LEARNING_MIN_RELATIVE
@@ -693,17 +689,33 @@ class PerformanceService:
             elif not should_learn:
                 learning_skipped = "no traffic recorded"
             previous = PerformanceRepository(session, self.tenant_id).latest_for_run(run_id)
+            reading = (views, clicks, impressions)
+            # Measure growth against the last reading that actually produced a learning note.
+            # Every sweep stores a row, so comparing with the latest stored row would keep
+            # moving the baseline and let slow steady growth never reach the threshold.
+            baseline: tuple[int, int, int] | None = None
+            perf_notes = [
+                row
+                for row in FeedbackRepository(session, self.tenant_id).for_run(run_id)
+                if row.verdict == "note" and "performance" in (row.categories or [])
+            ]
+            if perf_notes:
+                snapshot = (max(perf_notes, key=lambda row: row.id or 0).weight_meta or {}).get(
+                    "metrics"
+                )
+                if isinstance(snapshot, dict):
+                    baseline = (
+                        int(snapshot.get("views") or 0),
+                        int(snapshot.get("clicks") or 0),
+                        int(snapshot.get("impressions") or 0),
+                    )
             if should_learn and previous is not None:
-                if (previous.views, previous.clicks, previous.impressions) == (
-                    views,
-                    clicks,
-                    impressions,
-                ):
+                if (previous.views, previous.clicks, previous.impressions) == reading:
                     # Repeated refreshes with identical numbers carry no new signal; don't
                     # flood the learning loop with duplicate performance notes.
                     should_learn = False
                     learning_skipped = "unchanged since last reading"
-                elif not _metric_change_is_meaningful(previous, views, clicks, impressions):
+                elif baseline is not None and not _metric_change_is_meaningful(baseline, reading):
                     should_learn = False
                     learning_skipped = "change since last reading is too small to learn from"
             learn_context: dict[str, Any] = {"run_id": run_id, "stage": "draft"}
@@ -750,7 +762,14 @@ class PerformanceService:
                     weight=weight.weight,
                     weight_source=weight.source,
                     weight_model=weight.model,
-                    weight_meta=weight.to_meta(),
+                    weight_meta={
+                        **weight.to_meta(),
+                        "metrics": {
+                            "views": views,
+                            "clicks": clicks,
+                            "impressions": impressions,
+                        },
+                    },
                 )
                 EventRepository(session, self.tenant_id).append(
                     "feedback.recorded",

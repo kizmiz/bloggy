@@ -11,7 +11,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import EditProposalBatch
-from bloggy.agents.settings import anthropic_model_settings
+from bloggy.agents.settings import agent_output, anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.secrets import get_key
@@ -53,7 +53,7 @@ def run_managing_editor(
 
     agent = Agent(
         model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
-        output_type=EditProposalBatch,
+        output_type=agent_output(EditProposalBatch),
         system_prompt=system_prompt or MANAGING_EDITOR_CORE,
         name="managing_editor",
         model_settings=anthropic_model_settings(),

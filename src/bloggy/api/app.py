@@ -212,6 +212,7 @@ def create_app() -> FastAPI:
     video_service = VideoService()
     app.state.video_service = video_service
     video_service.recover_incomplete()
+    video_service.backfill_legacy_audio()
     audio_service = AudioService()
     app.state.audio_service = audio_service
     audio_service.recover_incomplete()

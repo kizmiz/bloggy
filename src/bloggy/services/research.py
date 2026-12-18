@@ -2498,8 +2498,8 @@ class ResearchService:
             article_repo = ArticleRepository(session, self.tenant_id)
             brief_repo = BriefRepository(session, self.tenant_id)
             verdict_key = (verdict or "").strip().lower()
-            if verdict_key and verdict_key not in ("accept", "reject", "published"):
-                raise ValueError("verdict must be accept, reject or published")
+            if verdict_key and verdict_key not in ("accept", "reject", "published", "active"):
+                raise ValueError("verdict must be active, accept, reject or published")
             has_filter = bool(category or tag or verdict_key)
             rows: list[dict] = []
             cat_key = (category or "").strip().casefold()
@@ -2542,6 +2542,10 @@ class ResearchService:
                         continue
                     if verdict_key:
                         if verdict_key == "published" and not published:
+                            continue
+                        # Active work: everything still in play. Rejected briefs and drafts
+                        # move to the Rejected view instead of cluttering the working list.
+                        if verdict_key == "active" and (run.verdict or "") == "reject":
                             continue
                         if (
                             verdict_key in ("accept", "reject")
@@ -2713,7 +2717,7 @@ class ResearchService:
                 }
             references = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
             article_dict = article_to_dict(article)
-            video_dict = self._video_dict(video_repo, run_id, video)
+            video_dict = video_to_dict(video) if video else None
             metadata = {
                 "run_id": run.id,
                 "topic": run.topic,
@@ -2804,16 +2808,6 @@ class ResearchService:
             )
             return {"deleted": True, "run_id": run_id}
 
-    def _video_dict(self, video_repo, run_id: int, video) -> dict | None:  # type: ignore[no-untyped-def]
-        if video is None:
-            return None
-        if not video.audio_key:
-            # Renders made before audio_key existed still have their synced track on disk.
-            legacy_key = f"videos/{run_id}/{video.id}/audio.mp3"
-            if self.assets.exists(legacy_key):
-                video_repo.update(video, audio_key=legacy_key)
-        return video_to_dict(video)
-
     def detail(self, session, run) -> dict:
         brief = BriefRepository(session, self.tenant_id).get_for_run(run.id)
         sources = SourceRepository(session, self.tenant_id).list_for_run(run.id)
@@ -2823,15 +2817,14 @@ class ResearchService:
         feedback = FeedbackRepository(session, self.tenant_id).for_run(run.id)
         video_repo = VideoRepository(session, self.tenant_id)
         video = video_repo.latest_for_run(run.id)
-        video_data = self._video_dict(video_repo, run.id, video)
+        video_data = video_to_dict(video) if video else None
         if video is not None and not (video.final_key or video.preview_key) and video.status in (
             "failed",
             "cancelled",
         ):
             fallback = video_repo.latest_ready_for_run(run.id)
             if fallback is not None:
-                fallback_data = self._video_dict(video_repo, run.id, fallback)
-                video_data = {**(fallback_data or {}), "error": video.error}
+                video_data = {**video_to_dict(fallback), "error": video.error}
         audio_repo = AudioRepository(session, self.tenant_id)
         audio = audio_repo.latest_for_run(run.id)
         audio_data = audio_to_dict(audio) if audio else None

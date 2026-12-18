@@ -47,7 +47,7 @@ def build_server() -> MCPServer:
     @server.tool(
         description=(
             "List recent runs, optionally filtered by status, category, tag or verdict "
-            "(accept, reject, published)."
+            "(active = not rejected, accept, reject, published)."
         )
     )
     def bloggy_list_runs(
@@ -396,7 +396,7 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         info = client.request("GET", f"/api/v1/runs/{run_id}/audio")
         track = info.get("audio") or {}
-        fmt = str(track.get("format") or "mp3").lower()
+        fmt = str(info.get("download_format") or track.get("format") or "mp3").lower()
         target = _Path(out_path) if out_path else _Path(f"bloggy-run-{run_id}-audio.{fmt}")
         data = client.request_bytes("GET", f"/api/v1/runs/{run_id}/audio/file")
         target.write_bytes(data)

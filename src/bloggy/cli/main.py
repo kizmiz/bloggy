@@ -470,7 +470,9 @@ def list_runs(
     status: str | None = typer.Option(None, help="Filter by status."),
     category: str | None = typer.Option(None, help="Filter by category."),
     tag: str | None = typer.Option(None, help="Filter by tag."),
-    verdict: str | None = typer.Option(None, help="Filter by verdict: accept, reject, published."),
+    verdict: str | None = typer.Option(
+        None, help="Filter by verdict: active (not rejected), accept, reject, published."
+    ),
     limit: int = typer.Option(20),
 ) -> None:
     """List runs."""
@@ -1675,7 +1677,7 @@ def audio_download(
 
     info = _guard(fetch_info)
     track = info.get("audio") or {}
-    fmt = str(track.get("format") or "mp3").lower()
+    fmt = str(info.get("download_format") or track.get("format") or "mp3").lower()
     target = out or Path(f"bloggy-run-{run_id}-audio.{fmt}")
     data = _guard(fetch_bytes)
     target.write_bytes(data)

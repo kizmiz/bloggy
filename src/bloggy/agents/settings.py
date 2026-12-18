@@ -2,7 +2,21 @@
 
 from __future__ import annotations
 
+from typing import Any
+
+from pydantic_ai import ToolOutput
 from pydantic_ai.models.anthropic import AnthropicModelSettings
+
+
+def agent_output(output_cls: type[Any]) -> ToolOutput[Any]:
+    """Structured output as a non-strict tool.
+
+    pydantic-ai marks an output tool `strict` when its schema is under its own optional-field
+    limit, but the Anthropic API rejects strict schemas with many optional fields with a bare
+    400 "Invalid request" (the drafter's storyboard scene has 22). Non-strict output keeps the
+    same schema and pydantic still validates the result, retrying on mismatch.
+    """
+    return ToolOutput(output_cls, strict=False)
 
 
 def anthropic_model_settings(timeout: float | None = 180.0) -> AnthropicModelSettings:

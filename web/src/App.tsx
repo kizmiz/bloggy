@@ -1028,7 +1028,8 @@ export default function App() {
       learning_skipped?: string | null;
     }[];
   } | null>(null);
-  const [runFilter, setRunFilter] = useState({ category: "", tag: "", verdict: "" });
+  // Default to active work: rejected briefs and drafts live in their own Rejected view.
+  const [runFilter, setRunFilter] = useState({ category: "", tag: "", verdict: "active" });
   const [taxonomy, setTaxonomy] = useState<{
     categories: { name: string; count: number; tags: string[] }[];
     tags: { name: string; count: number }[];
@@ -2296,24 +2297,18 @@ export default function App() {
   const videoActive = ["queued", "rendering", "preview_ready"].includes(video?.status ?? "");
   const audio = detail?.audio ?? null;
   const audioActive = ["queued", "synthesizing", "scripting"].includes(audio?.status ?? "");
+  const videoVoiceoverReady =
+    video?.status === "ready" && Boolean(video?.has_audio);
   const narrationHint =
     detail?.article && !audio?.has_audio ? (
       <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
         {audioActive
           ? "Narration is still being produced; publish after it is ready to put the audio player on top of the post."
-          : video?.has_audio
-            ? "No standalone narration yet, but the video render carries its synced voice-over."
+          : videoVoiceoverReady
+            ? "No standalone narration yet. The video voice-over can be downloaded, but publishing only attaches standalone narration."
             : "No narration yet. Add a voice-over to publish this as an audio-on-top article."}
         {!audioActive ? (
-          video?.has_audio ? (
-            <a
-              href={`/api/v1/runs/${detail.id}/audio/file`}
-              download
-              className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
-            >
-              Download voice-over (.mp3)
-            </a>
-          ) : (
+          <>
             <button
               type="button"
               onClick={() =>
@@ -2325,7 +2320,16 @@ export default function App() {
             >
               Add narration
             </button>
-          )
+            {videoVoiceoverReady ? (
+              <a
+                href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}`}
+                download
+                className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+              >
+                Download voice-over (.mp3)
+              </a>
+            ) : null}
+          </>
         ) : null}
       </span>
     ) : null;
@@ -2571,19 +2575,38 @@ export default function App() {
                   </option>
                 ))}
               </select>
-              <select
-                aria-label="Filter by verdict"
-                value={runFilter.verdict}
-                onChange={(event) =>
-                  setRunFilter((filter) => ({ ...filter, verdict: event.target.value }))
-                }
-                className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-2.5 py-1.5 text-xs text-[var(--body)]"
-              >
-                <option value="">All verdicts</option>
-                <option value="accept">Accepted</option>
-                <option value="reject">Rejected</option>
-                <option value="published">Published</option>
-              </select>
+            </div>
+            <div
+              role="tablist"
+              aria-label="Run views"
+              className="mt-3 flex flex-wrap gap-1 border-b border-[var(--rule)]"
+            >
+              {(
+                [
+                  ["active", "Active"],
+                  ["reject", "Rejected"],
+                  ["published", "Published"],
+                  ["", "All"],
+                ] as const
+              ).map(([value, label]) => {
+                const selected = runFilter.verdict === value;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setRunFilter((filter) => ({ ...filter, verdict: value }))}
+                    className={`-mb-px border-b-2 px-2.5 py-1.5 text-xs ${
+                      selected
+                        ? "border-[var(--ink)] font-medium text-[var(--ink)]"
+                        : "border-transparent text-[var(--muted)] hover:text-[var(--ink)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
             <ul className="mt-4 space-y-2">
               {filteredRuns.length === 0 ? (

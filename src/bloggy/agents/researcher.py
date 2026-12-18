@@ -10,7 +10,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import ResearchBrief
-from bloggy.agents.settings import anthropic_model_settings
+from bloggy.agents.settings import agent_output, anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.prompts import researcher_system_prompt, researcher_user_prompt
@@ -53,7 +53,7 @@ def run_researcher(
         user_prompt = [user_prompt, *attachments]
     agent = Agent(
         model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
-        output_type=ResearchBrief,
+        output_type=agent_output(ResearchBrief),
         system_prompt=system_prompt,
         name="researcher",
         model_settings=anthropic_model_settings(),

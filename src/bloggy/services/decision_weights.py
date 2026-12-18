@@ -209,7 +209,7 @@ def _heuristic_scope(
     )
     if not has_detail:
         return "run_only", "No stated reason, so it stays specific to this run."
-    return "global", "Editor gave a reason; a durable lesson may apply to future runs."
+    return "global", "Decision has stated detail; a durable lesson may apply to future runs."
 
 
 def heuristic_weight(

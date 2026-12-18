@@ -673,6 +673,18 @@ class VideoRepository:
             )
         )
 
+    def ready_without_audio_key(self) -> list[Video]:
+        """Ready renders whose audio_key is still empty (made before the column existed)."""
+        return list(
+            self.session.scalars(
+                select(Video).where(
+                    Video.tenant_id == self.tenant_id,
+                    Video.status == "ready",
+                    or_(Video.audio_key == "", Video.audio_key.is_(None)),
+                )
+            )
+        )
+
     def latest_ready_for_run(self, run_id: int) -> Video | None:
         return self.session.scalar(
             select(Video)

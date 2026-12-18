@@ -11,7 +11,7 @@ from pydantic_ai.providers.anthropic import AnthropicProvider
 
 from bloggy.agents.errors import clean_provider_error
 from bloggy.agents.schemas import ArticleDraft
-from bloggy.agents.settings import anthropic_model_settings
+from bloggy.agents.settings import agent_output, anthropic_model_settings
 from bloggy.agents.usage import usage_to_dict
 from bloggy.core.config import Config
 from bloggy.core.secrets import get_key
@@ -176,7 +176,7 @@ def run_drafter(
 
     agent = Agent(
         model=AnthropicModel(config.model, provider=AnthropicProvider(api_key=key)),
-        output_type=ArticleDraft,
+        output_type=agent_output(ArticleDraft),
         system_prompt=system_prompt or drafter_system_prompt(profile),
         name="drafter",
         model_settings=anthropic_model_settings(timeout=300.0),

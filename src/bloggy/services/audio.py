@@ -71,6 +71,24 @@ class AudioService:
 
     # ---- public API -----------------------------------------------------
 
+    def _downloadable(
+        self, session, run_id: int
+    ) -> tuple[str | None, str | None, str | None]:
+        """Return (asset key, format, source) for the run's downloadable audio file."""
+        audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(run_id)
+        if audio is not None and audio.audio_key:
+            return audio.audio_key, audio.format or "mp3", "narration"
+        # No standalone narration, but a ready video render may carry its synced
+        # voice-over: that track is the run's downloadable audio.
+        rows = VideoRepository(session, self.tenant_id).list_for_run(run_id)
+        for row in rows:
+            if row.status != "ready":
+                continue
+            candidate = row.audio_key or f"videos/{run_id}/{row.id}/audio.mp3"
+            if self.assets.exists(candidate):
+                return candidate, "mp3", "video"
+        return None, None, None
+
     def get_audio(self, run_id: int) -> dict:
         with session_scope() as session:
             repo = AudioRepository(session, self.tenant_id)
@@ -93,6 +111,11 @@ class AudioService:
                 if audio
                 else (self.config.tts_provider or "elevenlabs")
             )
+            if latest is not None and latest.get("has_audio"):
+                download_format: str | None = latest.get("format") or "mp3"
+                download_source: str | None = "narration"
+            else:
+                _, download_format, download_source = self._downloadable(session, run_id)
         try:
             capability = capabilities_for(provider)
             per_char = capability.per_char_cost
@@ -102,6 +125,8 @@ class AudioService:
             formats = ["mp3"]
         return {
             "audio": latest,
+            "download_format": download_format,
+            "download_source": download_source,
             "per_char_cost": per_char,
             "formats": formats,
             "cost_cap_usd": self.config.defaults.cost_cap_usd,
@@ -296,21 +321,9 @@ class AudioService:
 
     def file_path(self, run_id: int) -> tuple[str, str]:
         with session_scope() as session:
-            audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(run_id)
-            key = audio.audio_key if audio is not None else None
-            fmt = audio.format if audio is not None else "mp3"
-            if key is None:
-                # No standalone narration, but a video render may carry its synced
-                # voice-over: that track is the run's downloadable audio.
-                rows = VideoRepository(session, self.tenant_id).list_for_run(run_id)
-                for row in rows:
-                    candidate = row.audio_key or f"videos/{run_id}/{row.id}/audio.mp3"
-                    if self.assets.exists(candidate):
-                        key = candidate
-                        fmt = "mp3"
-                        break
-            if key is None:
-                raise NotFound(f"No audio for run {run_id}")
+            key, fmt, _ = self._downloadable(session, run_id)
+        if key is None:
+            raise NotFound(f"No audio for run {run_id}")
         if not self.assets.exists(key):
             raise NotFound(f"No audio file for run {run_id}")
         media_type = "audio/mpeg" if fmt == "mp3" else "audio/wav"
