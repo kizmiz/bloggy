@@ -187,6 +187,7 @@ def _heuristic_profile(
 
 def _heuristic_scope(
     *,
+    verdict: str,
     reasons: list[str] | None,
     comment: str,
     categories: list[str] | None,
@@ -196,7 +197,10 @@ def _heuristic_scope(
 
     A decision with no reasons, categories, quote or comment gives the refiner nothing durable
     to learn from, so it stays run-specific instead of becoming a permanent instruction.
+    Publishing is the exception: shipping an article is itself a durable approval signal.
     """
+    if (verdict or "").strip().lower() == "published":
+        return "global", "Publishing is a durable approval signal."
     has_detail = (
         bool(reasons)
         or bool((comment or "").strip())
@@ -205,7 +209,7 @@ def _heuristic_scope(
     )
     if not has_detail:
         return "run_only", "No stated reason, so it stays specific to this run."
-    return "global", "Reasoned decision; a durable lesson may apply to future runs."
+    return "global", "Editor gave a reason; a durable lesson may apply to future runs."
 
 
 def heuristic_weight(
@@ -231,6 +235,7 @@ def heuristic_weight(
         quote=quote,
     )
     scope, scope_reason = _heuristic_scope(
+        verdict=verdict,
         reasons=reasons,
         comment=comment,
         categories=categories,

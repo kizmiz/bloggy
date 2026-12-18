@@ -1047,6 +1047,7 @@ export default function App() {
     ssh: "",
   });
   const selectedRef = useRef<number | null>(null);
+  const pairedVoiceRunRef = useRef<number | null>(null);
   selectedRef.current = selectedId;
   const lastEventIdRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
@@ -1282,6 +1283,11 @@ export default function App() {
     setPendingSelection(null);
     setPublishNotice(null);
     setMetricsNotice(null);
+    // Video voice pairing is per-run: clear the previous run's choice so the pairing
+    // effect applies this run's narration voice once its detail loads.
+    pairedVoiceRunRef.current = null;
+    setVideoIncludeAudio(false);
+    setVideoVoiceId("");
   }, [selectedId]);
 
   // Block ids are regenerated on every redraft: drop any selection that no longer
@@ -1805,8 +1811,10 @@ export default function App() {
 
   // Voice and video go hand in hand: once a run has narration, default the video render
   // to the synced voice-over with the same voice (once per run, so the editor can opt out).
-  const narrationVoice = detail?.audio?.has_audio ? detail.audio.voice : "";
-  const pairedVoiceRunRef = useRef<number | null>(null);
+  // Only trust detail that belongs to the selected run; a stale detail from the previous
+  // selection would otherwise pair this run with the wrong voice.
+  const narrationVoice =
+    detail && detail.id === selectedId && detail.audio?.has_audio ? detail.audio.voice : "";
   useEffect(() => {
     if (selectedId === null || !narrationVoice) return;
     if (pairedVoiceRunRef.current === selectedId) return;
@@ -1928,6 +1936,7 @@ export default function App() {
     mode: "draft" | "publish" | "manual",
   ) {
     if (selectedId === null) return;
+    const runId = selectedId;
     const attachAudio = target === "wordpress" && Boolean(detail?.audio?.has_audio) && publishIncludeAudio;
     setBusy(true);
     setError(null);
@@ -1938,7 +1947,7 @@ export default function App() {
           learning_weight?: number | null;
           learning_source?: string | null;
         }
-      >(`/api/v1/runs/${selectedId}/publish`, {
+      >(`/api/v1/runs/${runId}/publish`, {
         method: "POST",
         body: JSON.stringify({
           target,
@@ -1947,32 +1956,36 @@ export default function App() {
           include_audio: attachAudio,
         }),
       });
-      if (result?.status === "failed") {
-        setError(result.error || "Publishing to WordPress failed.");
-        setPublishNotice(null);
-      } else {
-        const bits: string[] = [];
-        if (target === "manual") {
-          bits.push("Marked as published.");
-        } else if (result?.status === "draft") {
-          bits.push(wpLive ? "Live post updated as a draft state." : "WordPress draft saved.");
+      if (selectedRef.current === runId) {
+        if (result?.status === "failed") {
+          setError(result.error || "Publishing to WordPress failed.");
+          setPublishNotice(null);
         } else {
-          bits.push(wpLive ? "Live post updated." : "Published live to WordPress.");
+          const bits: string[] = [];
+          if (target === "manual") {
+            bits.push("Marked as published.");
+          } else if (result?.status === "draft") {
+            bits.push(wpLive ? "Live post updated as a draft state." : "WordPress draft saved.");
+          } else {
+            bits.push(wpLive ? "Live post updated." : "Published live to WordPress.");
+          }
+          if (result?.audio_attached) {
+            bits.push("Audio player attached at the top of the post.");
+          }
+          if (result?.learning_weight != null) {
+            bits.push(
+              `Publishing recorded as a learning signal (weight ${Number(result.learning_weight).toFixed(2)}, ${result.learning_source}).`,
+            );
+          }
+          setPublishNotice({ text: bits.join(" "), url: result?.url ?? null });
         }
-        if (result?.audio_attached) {
-          bits.push("Audio player attached at the top of the post.");
-        }
-        if (result?.learning_weight != null) {
-          bits.push(
-            `Publishing recorded as a learning signal (weight ${Number(result.learning_weight).toFixed(2)}, ${result.learning_source}).`,
-          );
-        }
-        setPublishNotice({ text: bits.join(" "), url: result?.url ?? null });
       }
-      await loadDetail(selectedId);
+      await loadDetail(runId);
       await loadRuns();
     } catch (exc) {
-      setError(exc instanceof Error ? exc.message : String(exc));
+      if (selectedRef.current === runId) {
+        setError(exc instanceof Error ? exc.message : String(exc));
+      }
     } finally {
       setBusy(false);
     }
@@ -2183,11 +2196,12 @@ export default function App() {
 
   function toggleCombinedRun(runId: number) {
     setCombinedNotice(null);
+    const selected = combinedRunIds.includes(runId);
     setCombinedRunIds((previous) =>
-      previous.includes(runId) ? previous.filter((id) => id !== runId) : [...previous, runId],
+      selected ? previous.filter((id) => id !== runId) : [...previous, runId],
     );
     setCombinedRunSnapshots((previous) => {
-      if (runId in previous) {
+      if (selected) {
         const next = { ...previous };
         delete next[runId];
         return next;
@@ -2490,6 +2504,7 @@ export default function App() {
                       const next = !prev;
                       if (!next) {
                         setCombinedRunIds([]);
+                        setCombinedRunSnapshots({});
                         setCombinedNotice(null);
                       }
                       return next;

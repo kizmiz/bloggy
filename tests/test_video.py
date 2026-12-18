@@ -864,7 +864,6 @@ def test_export_bundle_includes_narration_audio_and_script(db: str, home: Path) 
         assert json.loads(archive.read("metadata.json"))["audio"] is None
 
     key = f"runs/{run['id']}/audio/narration.mp3"
-    assets.put(key, b"narration-bytes")
     with session_scope() as session:
         article = ArticleRepository(session).get_for_run(run["id"])
         repo = AudioRepository(session)
@@ -873,6 +872,12 @@ def test_export_bundle_includes_narration_audio_and_script(db: str, home: Path) 
         )
         repo.update(track, status="ready", audio_key=key, duration_s=2.5)
 
+    # Asset missing from the store: metadata must not point at files absent from the zip.
+    with zipfile.ZipFile(BytesIO(service.export_bundle(run["id"])), "r") as archive:
+        assert not any(name.startswith("audio/") for name in archive.namelist())
+        assert json.loads(archive.read("metadata.json"))["audio"] is None
+
+    assets.put(key, b"narration-bytes")
     with zipfile.ZipFile(BytesIO(service.export_bundle(run["id"])), "r") as archive:
         assert archive.read("audio/narration.mp3") == b"narration-bytes"
         assert archive.read("audio/script.txt").decode() == "Hello there.\n"
@@ -880,3 +885,97 @@ def test_export_bundle_includes_narration_audio_and_script(db: str, home: Path) 
         assert audio_meta["file"] == "audio/narration.mp3"
         assert audio_meta["voice"] == "narrator"
         assert audio_meta["duration_s"] == 2.5
+
+
+def test_video_auto_audio_falls_back_to_silent_on_tts_transport_error(
+    db: str, home: Path
+) -> None:
+    run_id = _drafted_run(db)
+    _ready_narration(run_id, "narrator")
+    cfg = _config()
+    cfg.tts_provider = "elevenlabs"
+    cfg.voice_consent = True
+
+    class _UnreachableTTS:
+        name = "elevenlabs"
+        capabilities = capabilities_for("elevenlabs")
+
+        def list_voices(self) -> list[Voice]:
+            raise ConnectionError("ElevenLabs unreachable")
+
+        def synthesize(self, script: str, voice: str, fmt: str = "mp3") -> TTSResult:
+            raise ConnectionError("ElevenLabs unreachable")
+
+    service = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=LocalAssetStore(home / "assets"),
+        tts_factory=lambda name, c: _UnreachableTTS(),
+    )
+    started = service.start_render(run_id, include_audio=None)
+    assert started["include_audio"] is False
+    assert started["audio_auto"] is True
+    assert "unreachable" in (started["audio_skipped_reason"] or "")
+    assert wait_video(service, run_id, "ready")["has_audio"] is False
+    # An explicit request still surfaces the provider failure.
+    with pytest.raises(ConnectionError, match="unreachable"):
+        service.start_render(run_id, include_audio=True, voice_id="narrator")
+
+
+def test_export_bundle_includes_video_voiceover_and_backfills_legacy_audio_key(
+    db: str, home: Path
+) -> None:
+    from bloggy.core.repositories import VideoRepository
+
+    run_id = _drafted_run(db)
+    assets = LocalAssetStore(home / "assets")
+    cfg = _config()
+    cfg.tts_provider = "elevenlabs"
+    cfg.voice_consent = True
+    provider = _FakeSyncTTS(
+        voices=[Voice(id="voice-42", name="Host")],
+        durations=[4.2, 6.8],
+    )
+
+    def fake_builder(clips, total_s, out: Path) -> Path:  # noqa: ANN001
+        out.write_bytes(b"synced-mp3-track")
+        return out
+
+    def fake_muxer(video_path: Path, audio_path: Path, out: Path) -> Path:
+        out.write_bytes(video_path.read_bytes() + b"+audio")
+        return out
+
+    video_service = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=assets,
+        tts_factory=lambda name, c: provider,
+        audio_builder=fake_builder,
+        audio_muxer=fake_muxer,
+    )
+    video_service.start_render(run_id, quality="final", include_audio=True, voice_id="voice-42")
+    done = wait_video(video_service, run_id, "ready")
+    assert done["has_audio"] is True
+
+    # Simulate a render made before the audio_key column existed.
+    with session_scope() as session:
+        repo = VideoRepository(session)
+        row = repo.latest_ready_for_run(run_id)
+        assert row is not None
+        repo.update(row, audio_key="")
+
+    research = ResearchService(
+        config=_config(),
+        search_factory=lambda config: FakeSearch(),
+        researcher=fake_researcher_factory(),
+        drafter=fake_drafter_factory(),
+        seo=fake_seo_factory(),
+        refiner=fake_refiner_factory(),
+        assets=assets,
+    )
+    with zipfile.ZipFile(BytesIO(research.export_bundle(run_id)), "r") as archive:
+        assert archive.read("video/voiceover.mp3") == b"synced-mp3-track"
+        metadata = json.loads(archive.read("metadata.json"))
+        assert metadata["video"]["has_audio"] is True
+        assert metadata["video"]["audio_key"]
+    assert video_service.latest(run_id)["has_audio"] is True

@@ -2687,12 +2687,17 @@ class ResearchService:
             article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
             if article is None:
                 raise NotFound(f"Run {run_id} has no article yet")
-            video = VideoRepository(session, self.tenant_id).latest_ready_for_run(run_id)
+            video_repo = VideoRepository(session, self.tenant_id)
+            video = video_repo.latest_ready_for_run(run_id)
             ready_audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(run_id)
             audio_meta: dict[str, Any] | None = None
             audio_file: tuple[str, str] | None = None
             audio_script = ""
-            if ready_audio is not None and ready_audio.audio_key:
+            if (
+                ready_audio is not None
+                and ready_audio.audio_key
+                and self.assets.exists(ready_audio.audio_key)
+            ):
                 fmt = ready_audio.format or "mp3"
                 audio_name = f"audio/narration.{fmt}"
                 audio_file = (audio_name, ready_audio.audio_key)
@@ -2708,7 +2713,7 @@ class ResearchService:
                 }
             references = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
             article_dict = article_to_dict(article)
-            video_dict = video_to_dict(video) if video else None
+            video_dict = self._video_dict(video_repo, run_id, video)
             metadata = {
                 "run_id": run.id,
                 "topic": run.topic,
@@ -2749,7 +2754,7 @@ class ResearchService:
             )
             if subtitles_srt:
                 archive.writestr("video/subtitles.srt", subtitles_srt)
-            if audio_file and self.assets.exists(audio_file[1]):
+            if audio_file:
                 # Voice alone: the article narration, ready to embed on top of a post or to
                 # use as a standalone download.
                 with self.assets.open(audio_file[1]) as handle:
@@ -2799,6 +2804,16 @@ class ResearchService:
             )
             return {"deleted": True, "run_id": run_id}
 
+    def _video_dict(self, video_repo, run_id: int, video) -> dict | None:  # type: ignore[no-untyped-def]
+        if video is None:
+            return None
+        if not video.audio_key:
+            # Renders made before audio_key existed still have their synced track on disk.
+            legacy_key = f"videos/{run_id}/{video.id}/audio.mp3"
+            if self.assets.exists(legacy_key):
+                video_repo.update(video, audio_key=legacy_key)
+        return video_to_dict(video)
+
     def detail(self, session, run) -> dict:
         brief = BriefRepository(session, self.tenant_id).get_for_run(run.id)
         sources = SourceRepository(session, self.tenant_id).list_for_run(run.id)
@@ -2808,14 +2823,15 @@ class ResearchService:
         feedback = FeedbackRepository(session, self.tenant_id).for_run(run.id)
         video_repo = VideoRepository(session, self.tenant_id)
         video = video_repo.latest_for_run(run.id)
-        video_data = video_to_dict(video) if video else None
+        video_data = self._video_dict(video_repo, run.id, video)
         if video is not None and not (video.final_key or video.preview_key) and video.status in (
             "failed",
             "cancelled",
         ):
             fallback = video_repo.latest_ready_for_run(run.id)
             if fallback is not None:
-                video_data = {**video_to_dict(fallback), "error": video.error}
+                fallback_data = self._video_dict(video_repo, run.id, fallback)
+                video_data = {**(fallback_data or {}), "error": video.error}
         audio_repo = AudioRepository(session, self.tenant_id)
         audio = audio_repo.latest_for_run(run.id)
         audio_data = audio_to_dict(audio) if audio else None

@@ -1921,7 +1921,15 @@ def metrics_refresh(ctx: typer.Context) -> None:
     data = _guard(
         lambda: (
             client.ensure_daemon(),
-            client.request("POST", "/api/v1/metrics/refresh", timeout=300.0),
+            client.request(
+                "POST",
+                "/api/v1/metrics/refresh",
+                timeout=300.0,
+                timeout_error=(
+                    "Refresh is still running on the daemon; run `bloggy digest` shortly "
+                    "to see the results."
+                ),
+            ),
         )[1]
     )
     if _json(ctx):

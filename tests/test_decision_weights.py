@@ -115,6 +115,15 @@ def test_heuristic_scope_keeps_bare_decisions_run_only() -> None:
     meta = bare_research_reject.to_meta()
     assert meta["scope"] == "run_only"
     assert meta["scope_confidence"] == 0.6
+    # Publishing is a durable approval even though its reason label is system-generated.
+    published = heuristic_weight(
+        target_type="article",
+        verdict="published",
+        reasons=["wordpress publish"],
+        comment="https://example.com/post",
+    )
+    assert published.scope == "global"
+    assert "Publishing is a durable approval" in published.rationale
 
 
 def test_weight_from_signals_is_bounded_and_monotonic() -> None:

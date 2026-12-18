@@ -305,7 +305,7 @@ def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
     assert refreshed["views"] == 120
     assert refreshed["ctr"] == 0.008
     assert refreshed["learning_recorded"] is True
-    manual = service.record_metrics(run_id, views=130, clicks=5, impressions=500)
+    manual = service.record_metrics(run_id, views=180, clicks=8, impressions=700)
     assert manual["source"] == "manual"
     assert manual["learning_recorded"] is True
     assert len(service.metrics(run_id)["history"]) == 2
@@ -325,7 +325,7 @@ def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
     ]
     assert len(perf_notes) == 2
     assert any("120 views" in item["comment"] for item in perf_notes)
-    assert any("130 views" in item["comment"] for item in perf_notes)
+    assert any("180 views" in item["comment"] for item in perf_notes)
     assert all(item["verdict"] == "note" and item["stage"] == "draft" for item in perf_notes)
     assert all(item["weight"] > 0 for item in perf_notes)
     digest = service.digest()
@@ -400,6 +400,50 @@ def test_metrics_learning_signal_requires_publication_and_nonzero_numbers(db: st
     assert not [
         item for item in detail["draft_feedback"] if item["categories"] == ["performance"]
     ]
+
+
+def test_metrics_learning_ignores_draft_and_failed_publications_and_small_changes(
+    db: str,
+) -> None:
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import ArticleRepository, PublicationRepository
+
+    research = _research(db)
+    service = PerformanceService(config=_config(), managing_editor=_fake_managing_editor)
+
+    for status, mode in (("draft", "draft"), ("failed", "publish")):
+        run_id = _drafted_run(db, research)
+        with session_scope() as session:
+            article = ArticleRepository(session).get_for_run(run_id)
+            assert article is not None
+            PublicationRepository(session).create(
+                run_id, article.id, target="wordpress", mode=mode, status=status
+            )
+        result = service.record_metrics(run_id, views=40, clicks=1, impressions=100)
+        assert result["learning_recorded"] is False
+        assert result["learning_skipped"] == "not published"
+
+    live_run = _drafted_run(db, research)
+    service.publish(live_run, target="manual", mode="manual", url="https://example.com/live")
+    first = service.record_metrics(live_run, views=100, clicks=5, impressions=500)
+    assert first["learning_recorded"] is True
+
+    # Slow counter creep: readings are stored but do not flood the refiner with notes.
+    small = service.record_metrics(live_run, views=105, clicks=5, impressions=505)
+    assert small["learning_recorded"] is False
+    assert small["learning_skipped"] == "change since last reading is too small to learn from"
+    smaller = service.record_metrics(live_run, views=108, clicks=5, impressions=508)
+    assert smaller["learning_recorded"] is False
+
+    # A meaningful jump (60% views) is a new learning signal.
+    jump = service.record_metrics(live_run, views=160, clicks=5, impressions=508)
+    assert jump["learning_recorded"] is True
+    notes = [
+        item
+        for item in research.get_run(live_run)["draft_feedback"]
+        if item["categories"] == ["performance"]
+    ]
+    assert len(notes) == 2
 
 
 def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(

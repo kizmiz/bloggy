@@ -1248,6 +1248,21 @@ class PublicationRepository:
             .limit(1)
         )
 
+    def has_published_for_run(self, run_id: int) -> bool:
+        """True when the run has a live publication (not a draft or failed attempt)."""
+        return (
+            self.session.scalar(
+                select(Publication.id)
+                .where(
+                    Publication.tenant_id == self.tenant_id,
+                    Publication.run_id == run_id,
+                    Publication.status == "published",
+                )
+                .limit(1)
+            )
+            is not None
+        )
+
     def published_wordpress_run_ids(self) -> list[int]:
         """Runs whose latest WordPress publication is a live post with a known post id."""
         rows = self.session.scalars(

@@ -110,6 +110,7 @@ def request(
     *,
     json_body: dict | None = None,
     timeout: float = 30.0,
+    timeout_error: str | None = None,
 ) -> Any:
     token = ensure_token()
     try:
@@ -122,7 +123,8 @@ def request(
         )
     except httpx.ReadTimeout as exc:
         raise ApiError(
-            "The daemon is still working; check `bloggy show <id>` in a moment."
+            timeout_error
+            or "The daemon is still working; check `bloggy show <id>` in a moment."
         ) from exc
     except httpx.HTTPError as exc:
         raise DaemonUnavailable(f"Cannot reach the Bloggy daemon: {exc}") from exc

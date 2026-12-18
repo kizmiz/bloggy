@@ -461,7 +461,15 @@ def build_server() -> MCPServer:
     )
     def bloggy_refresh_all_metrics() -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("POST", "/api/v1/metrics/refresh", timeout=300.0)
+        return client.request(
+            "POST",
+            "/api/v1/metrics/refresh",
+            timeout=300.0,
+            timeout_error=(
+                "Refresh is still running on the daemon; call bloggy_digest shortly "
+                "to see the results."
+            ),
+        )
 
     @server.tool(description="Ask the managing editor for edit proposals based on performance.")
     def bloggy_generate_proposals(run_id: int) -> dict[str, Any]:

@@ -191,13 +191,13 @@ class VideoService:
                         f"Estimated synced narration ${estimated_cost:.2f} would exceed the "
                         f"${cap:.2f} cost cap (spent ${spent:.2f})."
                     )
-            except (InvalidState, ValueError) as exc:
+            except Exception as exc:  # noqa: BLE001 - auto pairing must not break a silent render
                 if not auto_audio:
                     raise
                 include_audio = False
                 resolved_provider = None
                 resolved_voice = None
-                audio_skipped_reason = str(exc)
+                audio_skipped_reason = str(exc) or exc.__class__.__name__
 
         with session_scope() as session:
             article_repo = ArticleRepository(session, self.tenant_id)
@@ -297,8 +297,16 @@ class VideoService:
 
     def latest(self, run_id: int) -> dict | None:
         with session_scope() as session:
-            video = VideoRepository(session, self.tenant_id).latest_for_run(run_id)
-            return video_to_dict(video) if video else None
+            repo = VideoRepository(session, self.tenant_id)
+            video = repo.latest_for_run(run_id)
+            if video is None:
+                return None
+            if not video.audio_key:
+                # Renders made before audio_key existed still have their synced track on disk.
+                legacy_key = self._key(run_id, video.id, "audio.mp3")
+                if self.assets.exists(legacy_key):
+                    repo.update(video, audio_key=legacy_key)
+            return video_to_dict(video)
 
     def get_video(self, run_id: int) -> dict:
         return {"video": self.latest(run_id)}

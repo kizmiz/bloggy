@@ -82,6 +82,9 @@ class AudioService:
                         **latest,
                         "has_audio": True,
                         "ready_id": ready.id,
+                        # The downloadable file comes from the ready track, so report its
+                        # format rather than the pending/failed row's.
+                        "format": ready.format or latest.get("format"),
                         "duration_s": ready.duration_s,
                     }
             provider = (

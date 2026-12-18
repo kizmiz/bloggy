@@ -49,6 +49,28 @@ from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
 log = logging.getLogger("bloggy.performance")
 
+# Cumulative view counters creep up on every sweep. Only a meaningful jump is worth a new
+# performance learning note; small deltas stay stored as metrics but do not feed the refiner.
+METRIC_LEARNING_MIN_RELATIVE = 0.25
+METRIC_LEARNING_MIN_ABSOLUTE = 5
+
+
+def _metric_change_is_meaningful(
+    previous: Any, views: int, clicks: int, impressions: int
+) -> bool:
+    for before, after in (
+        (previous.views, views),
+        (previous.clicks, clicks),
+        (previous.impressions, impressions),
+    ):
+        delta = abs(after - before)
+        threshold = max(
+            METRIC_LEARNING_MIN_ABSOLUTE, before * METRIC_LEARNING_MIN_RELATIVE
+        )
+        if delta and delta >= threshold:
+            return True
+    return False
+
 
 def _site_host(url: str | None) -> str:
     if not url:
@@ -658,11 +680,11 @@ class PerformanceService:
             if ctr is None and impressions > 0:
                 ctr = round(clicks / impressions, 4)
             # Published articles only: metrics are a dense learning signal for
-            # what resonated, so feed them back into the editorial loop.
-            has_publication = (
-                PublicationRepository(session, self.tenant_id).latest_for_run(run_id)
-                is not None
-            )
+            # what resonated, so feed them back into the editorial loop. Draft and
+            # failed WordPress attempts are not live posts.
+            has_publication = PublicationRepository(
+                session, self.tenant_id
+            ).has_published_for_run(run_id)
             article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
             should_learn = has_publication and (views > 0 or clicks > 0 or impressions > 0)
             learning_skipped: str | None = None
@@ -671,16 +693,19 @@ class PerformanceService:
             elif not should_learn:
                 learning_skipped = "no traffic recorded"
             previous = PerformanceRepository(session, self.tenant_id).latest_for_run(run_id)
-            if (
-                should_learn
-                and previous is not None
-                and (previous.views, previous.clicks, previous.impressions)
-                == (views, clicks, impressions)
-            ):
-                # Repeated refreshes with identical numbers carry no new signal; don't
-                # flood the learning loop with duplicate performance notes.
-                should_learn = False
-                learning_skipped = "unchanged since last reading"
+            if should_learn and previous is not None:
+                if (previous.views, previous.clicks, previous.impressions) == (
+                    views,
+                    clicks,
+                    impressions,
+                ):
+                    # Repeated refreshes with identical numbers carry no new signal; don't
+                    # flood the learning loop with duplicate performance notes.
+                    should_learn = False
+                    learning_skipped = "unchanged since last reading"
+                elif not _metric_change_is_meaningful(previous, views, clicks, impressions):
+                    should_learn = False
+                    learning_skipped = "change since last reading is too small to learn from"
             learn_context: dict[str, Any] = {"run_id": run_id, "stage": "draft"}
             if run is not None:
                 learn_context["topic"] = run.topic
