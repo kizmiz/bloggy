@@ -364,6 +364,29 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("GET", f"/api/v1/runs/{run_id}/audio")
 
+    @server.tool(
+        description=(
+            "Download the ready narration audio for a run to a local file. "
+            "Returns the saved path, byte count and format."
+        )
+    )
+    def bloggy_download_audio(run_id: int, out_path: str | None = None) -> dict[str, Any]:
+        from pathlib import Path as _Path
+
+        client.ensure_daemon()
+        info = client.request("GET", f"/api/v1/runs/{run_id}/audio")
+        track = info.get("audio") or {}
+        fmt = str(track.get("format") or "mp3").lower()
+        target = _Path(out_path) if out_path else _Path(f"bloggy-run-{run_id}-audio.{fmt}")
+        data = client.request_bytes("GET", f"/api/v1/runs/{run_id}/audio/file")
+        target.write_bytes(data)
+        return {
+            "run_id": run_id,
+            "path": str(target),
+            "bytes": len(data),
+            "format": fmt,
+        }
+
     @server.tool(description="Build a local fine-tuning dataset from accepted articles.")
     def bloggy_export_training(format: str = "jsonl", status: str = "approved") -> dict[str, Any]:
         client.ensure_daemon()

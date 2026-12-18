@@ -1610,6 +1610,43 @@ def audio(
         time.sleep(1.0)
 
 
+@app.command("audio-download")
+def audio_download(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    out: Path | None = typer.Option(
+        None,
+        "--out",
+        help="Output path (default: bloggy-run-<id>-audio.<format> in the current directory).",
+    ),
+) -> None:
+    """Download the ready narration audio for a run as an MP3/WAV file."""
+
+    def fetch_info() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/runs/{run_id}/audio")
+
+    def fetch_bytes() -> bytes:
+        client.ensure_daemon()
+        return client.request_bytes("GET", f"/api/v1/runs/{run_id}/audio/file")
+
+    info = _guard(fetch_info)
+    track = info.get("audio") or {}
+    fmt = str(track.get("format") or "mp3").lower()
+    target = out or Path(f"bloggy-run-{run_id}-audio.{fmt}")
+    data = _guard(fetch_bytes)
+    target.write_bytes(data)
+    if _json(ctx):
+        typer.echo(
+            json.dumps(
+                {"run_id": run_id, "path": str(target), "bytes": len(data), "format": fmt},
+                indent=2,
+            )
+        )
+    else:
+        typer.echo(f"Audio for run #{run_id} saved to {target} ({len(data)} bytes).")
+
+
 @app.command("audio-script")
 def audio_script(
     ctx: typer.Context,

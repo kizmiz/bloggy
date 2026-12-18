@@ -875,6 +875,11 @@ export default function App() {
   } | null>(null);
   const [combineMode, setCombineMode] = useState(false);
   const [combinedRunIds, setCombinedRunIds] = useState<number[]>([]);
+  // Snapshots taken at selection time: the runs list is filtered, but a combined
+  // selection must keep acting on (and showing) runs hidden by the current filter.
+  const [combinedRunSnapshots, setCombinedRunSnapshots] = useState<Record<number, RunSummary>>(
+    {},
+  );
   const [combinedCategories, setCombinedCategories] = useState<string[]>([]);
   const [combinedReasons, setCombinedReasons] = useState<string[]>([]);
   const [combinedComment, setCombinedComment] = useState("");
@@ -904,6 +909,8 @@ export default function App() {
   const [ttsVoices, setTtsVoices] = useState<TTSVoicesState | null>(null);
   const [ttsVoicesLoading, setTtsVoicesLoading] = useState(false);
   const [publishUrl, setPublishUrl] = useState("");
+  const [publishIncludeAudio, setPublishIncludeAudio] = useState(true);
+  const [publishNotice, setPublishNotice] = useState<string | null>(null);
   const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
   const [digest, setDigest] = useState<Digest | null>(null);
   const [runFilter, setRunFilter] = useState({ category: "", tag: "", verdict: "" });
@@ -1158,7 +1165,25 @@ export default function App() {
     setSectionQuote("");
     setSectionComment("");
     setPendingSelection(null);
+    setPublishNotice(null);
   }, [selectedId]);
+
+  // Block ids are regenerated on every redraft: drop any selection that no longer
+  // points at a section of the current article so feedback never targets a dead id.
+  const articleSectionKey = (
+    detail?.article?.sections?.length
+      ? detail.article.sections.map((sec) => sec.id)
+      : (detail?.article?.blocks ?? []).map((block) => block.id)
+  ).join(",");
+  useEffect(() => {
+    const validIds = articleSectionKey ? articleSectionKey.split(",") : [];
+    setSelectedSectionId((current) =>
+      current && !validIds.includes(current) ? "" : current,
+    );
+    setPendingSelection((current) =>
+      current?.sectionId && !validIds.includes(current.sectionId) ? null : current,
+    );
+  }, [articleSectionKey]);
 
   useEffect(() => {
     if (detail?.id) setReviewTab(detail.article ? "draft" : "research");
@@ -1331,10 +1356,11 @@ export default function App() {
 
   async function decide(verdict: "accept" | "reject") {
     if (selectedId === null) return;
+    const runId = selectedId;
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/v1/runs/${selectedId}/research/${verdict}`, {
+      await api(`/api/v1/runs/${runId}/research/${verdict}`, {
         method: "POST",
         body: JSON.stringify({
           categories: researchCategories,
@@ -1342,10 +1368,12 @@ export default function App() {
           comment: researchComment,
         }),
       });
-      setResearchCategories([]);
-      setResearchReasons([]);
-      setResearchComment("");
-      await loadDetail(selectedId);
+      if (selectedRef.current === runId) {
+        setResearchCategories([]);
+        setResearchReasons([]);
+        setResearchComment("");
+      }
+      await loadDetail(runId);
       await loadRuns();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -1356,6 +1384,7 @@ export default function App() {
 
   async function saveStageFeedback(stage: "research" | "draft") {
     if (selectedId === null) return;
+    const runId = selectedId;
     const activeCats = stage === "research" ? researchCategories : draftCategories;
     const activeReasons = stage === "research" ? researchReasons : draftReasons;
     const activeComment = (stage === "research" ? researchComment : draftComment).trim();
@@ -1366,7 +1395,7 @@ export default function App() {
       await api("/api/v1/feedback", {
         method: "POST",
         body: JSON.stringify({
-          run_id: selectedId,
+          run_id: runId,
           target_type: stage === "research" ? "research" : "article",
           verdict: "note",
           categories: activeCats,
@@ -1374,16 +1403,18 @@ export default function App() {
           comment: activeComment,
         }),
       });
-      if (stage === "research") {
-        setResearchCategories([]);
-        setResearchReasons([]);
-        setResearchComment("");
-      } else {
-        setDraftCategories([]);
-        setDraftReasons([]);
-        setDraftComment("");
+      if (selectedRef.current === runId) {
+        if (stage === "research") {
+          setResearchCategories([]);
+          setResearchReasons([]);
+          setResearchComment("");
+        } else {
+          setDraftCategories([]);
+          setDraftReasons([]);
+          setDraftComment("");
+        }
       }
-      await loadDetail(selectedId);
+      await loadDetail(runId);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -1393,6 +1424,7 @@ export default function App() {
 
   async function submitSectionalFeedback() {
     if (selectedId === null) return;
+    const runId = selectedId;
     const trimmedComment = sectionComment.trim();
     const trimmedQuote = sectionQuote.trim();
     if (!sectionCategories.length && !trimmedComment && !trimmedQuote) return;
@@ -1402,7 +1434,7 @@ export default function App() {
       await api("/api/v1/feedback", {
         method: "POST",
         body: JSON.stringify({
-          run_id: selectedId,
+          run_id: runId,
           target_type: "section",
           target_id: selectedSectionId || null,
           categories: sectionCategories,
@@ -1411,11 +1443,13 @@ export default function App() {
           comment: trimmedComment,
         }),
       });
-      setSectionCategories([]);
-      setSectionQuote("");
-      setSectionComment("");
-      setPendingSelection(null);
-      await loadDetail(selectedId);
+      if (selectedRef.current === runId) {
+        setSectionCategories([]);
+        setSectionQuote("");
+        setSectionComment("");
+        setPendingSelection(null);
+      }
+      await loadDetail(runId);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -1424,7 +1458,11 @@ export default function App() {
   }
 
   async function submitCombinedResearchFeedback(verdict: "note" | "accept" | "reject") {
-    if (combinedRunIds.length < 2) return;
+    const targetIds = combinedRunIds
+      .map((id) => runs.find((run) => run.id === id) ?? combinedRunSnapshots[id])
+      .filter((run): run is RunSummary => Boolean(run))
+      .map((run) => run.id);
+    if (targetIds.length < 2) return;
     if (
       verdict === "note" &&
       !combinedCategories.length &&
@@ -1442,7 +1480,7 @@ export default function App() {
         {
           method: "POST",
           body: JSON.stringify({
-            run_ids: combinedRunIds,
+            run_ids: targetIds,
             verdict,
             categories: combinedCategories,
             reasons: combinedReasons,
@@ -1457,7 +1495,7 @@ export default function App() {
         `Saved combined research ${verdict} across ${result.run_ids.map((id) => `#${id}`).join(", ")} (weight ${Number(result.weight).toFixed(2)}, ${result.weight_source}).`,
       );
       await loadRuns();
-      if (selectedId !== null && combinedRunIds.includes(selectedId)) {
+      if (selectedId !== null && targetIds.includes(selectedId)) {
         await loadDetail(selectedId);
       }
     } catch (exc) {
@@ -1488,10 +1526,11 @@ export default function App() {
 
   async function decideArticle(verdict: "accept" | "reject") {
     if (selectedId === null) return;
+    const runId = selectedId;
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/v1/runs/${selectedId}/article/${verdict}`, {
+      await api(`/api/v1/runs/${runId}/article/${verdict}`, {
         method: "POST",
         body: JSON.stringify({
           categories: draftCategories,
@@ -1499,10 +1538,12 @@ export default function App() {
           comment: draftComment,
         }),
       });
-      setDraftCategories([]);
-      setDraftReasons([]);
-      setDraftComment("");
-      await loadDetail(selectedId);
+      if (selectedRef.current === runId) {
+        setDraftCategories([]);
+        setDraftReasons([]);
+        setDraftComment("");
+      }
+      await loadDetail(runId);
       await loadRuns();
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
@@ -1755,19 +1796,31 @@ export default function App() {
     mode: "draft" | "publish" | "manual",
   ) {
     if (selectedId === null) return;
+    const attachAudio = target === "wordpress" && Boolean(detail?.audio?.has_audio) && publishIncludeAudio;
     setBusy(true);
     setError(null);
     try {
-      const result = await api<Publication>(`/api/v1/runs/${selectedId}/publish`, {
-        method: "POST",
-        body: JSON.stringify({
-          target,
-          mode,
-          url: target === "manual" ? publishUrl : null,
-        }),
-      });
+      const result = await api<Publication & { audio_attached?: boolean }>(
+        `/api/v1/runs/${selectedId}/publish`,
+        {
+          method: "POST",
+          body: JSON.stringify({
+            target,
+            mode,
+            url: target === "manual" ? publishUrl : null,
+            include_audio: attachAudio,
+          }),
+        },
+      );
       if (result?.status === "failed") {
         setError(result.error || "Publishing to WordPress failed.");
+        setPublishNotice(null);
+      } else {
+        setPublishNotice(
+          result?.audio_attached
+            ? "Audio player attached at the top of the post."
+            : null,
+        );
       }
       await loadDetail(selectedId);
       await loadRuns();
@@ -1956,9 +2009,30 @@ export default function App() {
     setCombinedRunIds((previous) =>
       previous.includes(runId) ? previous.filter((id) => id !== runId) : [...previous, runId],
     );
+    setCombinedRunSnapshots((previous) => {
+      if (runId in previous) {
+        const next = { ...previous };
+        delete next[runId];
+        return next;
+      }
+      const found = runs.find((run) => run.id === runId);
+      return found ? { ...previous, [runId]: found } : previous;
+    });
   }
 
-  function handleDraftTextSelection(sectionId?: string) {
+  function handleDraftTextSelection(
+    sectionId?: string,
+    event?: { target: EventTarget | null },
+  ) {
+    // Clicking a button/link inside the draft must not clear an existing highlight.
+    const target = event?.target as Element | null;
+    if (
+      target &&
+      typeof target.closest === "function" &&
+      target.closest("button, a, input, select, textarea")
+    ) {
+      return;
+    }
     const selected = window.getSelection()?.toString().trim() ?? "";
     if (selected.length >= 6) {
       setPendingSelection({ text: selected.slice(0, 600), sectionId });
@@ -1981,6 +2055,14 @@ export default function App() {
           text: "",
         }));
 
+  // Only a live WordPress post makes the next WordPress publish an update. A manual
+  // "mark published" record or a failed update must not flip the WordPress buttons.
+  const wpLive = Boolean(
+    detail?.publication &&
+      detail.publication.target === "wordpress" &&
+      detail.publication.status === "published" &&
+      detail.publication.wp_post_id,
+  );
   const reviewable = detail?.status === "research_ready";
   const articleReviewable = detail?.status === "article_ready";
   const hasBothTabs = Boolean(detail?.brief && detail?.article);
@@ -1996,7 +2078,7 @@ export default function App() {
     detail?.draft_feedback ??
     (detail?.feedback ?? []).filter((item) => item.stage === "draft");
   const selectedCombinedRuns = combinedRunIds
-    .map((id) => runs.find((run) => run.id === id))
+    .map((id) => runs.find((run) => run.id === id) ?? combinedRunSnapshots[id])
     .filter((run): run is RunSummary => Boolean(run));
   const combinedCanAccept =
     selectedCombinedRuns.length >= 2 &&
@@ -2430,6 +2512,7 @@ export default function App() {
                       type="button"
                       onClick={() => {
                         setCombinedRunIds([]);
+                        setCombinedRunSnapshots({});
                         setCombinedNotice(null);
                       }}
                       className="ml-auto text-xs text-[var(--muted)] underline underline-offset-4"
@@ -2720,9 +2803,7 @@ export default function App() {
                                 type="button"
                                 onClick={() => {
                                   setSectionQuote(pendingSelection.text);
-                                  if (pendingSelection.sectionId) {
-                                    setSelectedSectionId(pendingSelection.sectionId);
-                                  }
+                                  setSelectedSectionId(pendingSelection.sectionId ?? "");
                                   setPendingSelection(null);
                                   document
                                     .getElementById("sectional-feedback-panel")
@@ -2750,7 +2831,9 @@ export default function App() {
                               return (
                                 <div
                                   key={sec.id}
-                                  onMouseUp={() => handleDraftTextSelection(sec.id)}
+                                  onMouseUp={(event) =>
+                                    handleDraftTextSelection(sec.id, event)
+                                  }
                                   className={`group rounded-2xl border px-4 py-2 transition-colors ${
                                     isSelected
                                       ? "border-[var(--blue)] bg-[var(--field)]"
@@ -2790,7 +2873,9 @@ export default function App() {
                           </div>
                         ) : (
                           <div
-                            onMouseUp={() => handleDraftTextSelection(undefined)}
+                            onMouseUp={(event) =>
+                              handleDraftTextSelection(undefined, event)
+                            }
                             className="mt-4 max-w-[68ch] text-[17px] leading-8 text-[var(--body)] [&_a]:text-[var(--blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--blue)] [&_blockquote]:pl-4 [&_code]:font-mono [&_code]:text-sm [&_h1]:serif [&_h1]:mt-8 [&_h1]:text-3xl [&_h2]:serif [&_h2]:mt-8 [&_h2]:text-2xl [&_h3]:mt-6 [&_h3]:text-lg [&_li]:my-1 [&_ol]:my-4 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-4 [&_ul]:my-4 [&_ul]:list-disc [&_ul]:pl-6"
                           >
                             <ReactMarkdown>{draftMarkdown}</ReactMarkdown>
@@ -2820,11 +2905,11 @@ export default function App() {
                             className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
                           >
                             <WordPressIcon size={16} />
-                            {detail.publication?.status === "published"
+                            {wpLive
                               ? "Update live WordPress post"
                               : "Publish to WordPress"}
                           </button>
-                          {detail.publication?.status !== "published" ? (
+                          {!wpLive ? (
                             <button
                               onClick={() => publishArticle("wordpress", "draft")}
                               disabled={busy}
@@ -2854,10 +2939,22 @@ export default function App() {
                             </button>
                           ) : null}
                           {audio?.has_audio ? (
-                            <span className="text-xs text-[var(--muted)]">
-                              Audio narration will attach as a WordPress audio player (video is
-                              not uploaded to WordPress).
-                            </span>
+                            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--body)]">
+                              <input
+                                type="checkbox"
+                                checked={publishIncludeAudio}
+                                onChange={(event) =>
+                                  setPublishIncludeAudio(event.target.checked)
+                                }
+                              />
+                              <span>
+                                Attach narration audio player at the top of the post (video is
+                                never uploaded to WordPress)
+                              </span>
+                            </label>
+                          ) : null}
+                          {publishNotice ? (
+                            <span className="text-xs text-[var(--live)]">{publishNotice}</span>
                           ) : null}
                         </div>
                       </section>
@@ -3055,7 +3152,12 @@ export default function App() {
                                 onChange={(event) => {
                                   const checked = event.target.checked;
                                   setVideoIncludeAudio(checked);
-                                  if (checked && ttsVoices === null) {
+                                  if (
+                                    checked &&
+                                    (!ttsVoices ||
+                                      !ttsVoices.connected ||
+                                      !ttsVoices.voices.length)
+                                  ) {
                                     void loadTtsVoices();
                                   }
                                 }}
@@ -3089,13 +3191,23 @@ export default function App() {
                                   </button>
                                 </div>
                               ) : (
-                                <InlineError
-                                  className="w-full"
-                                  message={
-                                    ttsVoices?.error ||
-                                    "Connect a TTS provider with an available voice id in Connectors first."
-                                  }
-                                />
+                                <div className="flex w-full flex-wrap items-center gap-2">
+                                  <InlineError
+                                    className="min-w-0 flex-1"
+                                    message={
+                                      ttsVoices?.error ||
+                                      "Connect a TTS provider with an available voice id in Connectors first."
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={() => void loadTtsVoices()}
+                                    disabled={ttsVoicesLoading}
+                                    className="shrink-0 text-[var(--muted)] underline underline-offset-4 disabled:opacity-40"
+                                  >
+                                    Refresh voices
+                                  </button>
+                                </div>
                               )
                             ) : null}
                           </div>
@@ -3233,9 +3345,18 @@ export default function App() {
                               className="w-full"
                               src={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
                             />
-                            <p className="mt-1 text-xs text-[var(--muted)]">
-                              {audio.duration_s ? `${Math.round(audio.duration_s)}s` : ""}
-                              {audio.cost_usd ? ` · $${audio.cost_usd.toFixed(4)}` : ""}
+                            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                              <span>
+                                {audio.duration_s ? `${Math.round(audio.duration_s)}s` : ""}
+                                {audio.cost_usd ? ` · $${audio.cost_usd.toFixed(4)}` : ""}
+                              </span>
+                              <a
+                                href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
+                                download
+                                className="text-[var(--blue)] underline underline-offset-4"
+                              >
+                                Download audio
+                              </a>
                             </p>
                           </div>
                         ) : null}
@@ -3283,7 +3404,7 @@ export default function App() {
                                 : "Not published yet."}
                             </p>
                             <div className="flex flex-wrap gap-2">
-                              {detail.publication?.status !== "published" ? (
+                              {!wpLive ? (
                                 <button
                                   onClick={() => publishArticle("wordpress", "draft")}
                                   disabled={busy}
@@ -3297,7 +3418,7 @@ export default function App() {
                                 disabled={busy}
                                 className="rounded-full bg-[var(--ink)] px-3 py-1.5 text-xs text-[var(--paper)] disabled:opacity-40"
                               >
-                                {detail.publication?.status === "published"
+                                {wpLive
                                   ? "Update live post"
                                   : "Publish live"}
                               </button>

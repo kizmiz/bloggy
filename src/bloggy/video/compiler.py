@@ -82,7 +82,7 @@ for _font_dir in [
     FONT = "Latin Modern Roman"
     break
 
-_INLINE_TEX_RE = re.compile(r"($$[^$$]+$$)")
+_INLINE_TEX_RE = re.compile(r"(\\$$[^$$]+\\$$)")
 
 
 def _text(s, px=36, color=WHITE_C, weight=NORMAL):

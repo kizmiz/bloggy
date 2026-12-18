@@ -226,6 +226,33 @@ def test_compiler_emits_constrained_python() -> None:
     assert compiled.spec["scenes"][0]["heading"] == "Why order matters"
 
 
+def test_compiler_inline_tex_regex_matches_after_template_substitution() -> None:
+    """`$...$` inline math must survive string.Template escaping as a literal-dollar regex."""
+    import re
+
+    storyboard = {
+        "title": "Chi squared",
+        "scenes": [
+            {
+                "heading": "Why $\\chi^2$ works",
+                "narration": "A short test.",
+                "kind": "statement",
+                "duration": 6,
+            }
+        ],
+    }
+    compiled = compile_storyboard(storyboard, use_tex=True)
+    line = next(ln for ln in compiled.source.splitlines() if ln.startswith("_INLINE_TEX_RE = "))
+    pattern = eval(line.split("re.compile(", 1)[1].rstrip(")"))  # noqa: S307 - test-only
+    assert re.split(pattern, "peak $x^2$ and $n=3$") == [
+        "peak ",
+        "$x^2$",
+        " and ",
+        "$n=3$",
+        "",
+    ]
+
+
 def test_network_guard_blocks_socket_connections(tmp_path: Path) -> None:
     (tmp_path / "sitecustomize.py").write_text(NETWORK_GUARD)
     code = (

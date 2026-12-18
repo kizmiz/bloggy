@@ -220,6 +220,11 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     audio = live.json("audio", str(draft_id), "--voice", "v1", "--wait")
     assert audio["status"] == "ready"
     assert live.json("audio-script", str(draft_id))["audio"]["script"]
+    audio_out = tmp_path / "narration.mp3"
+    live.cli("audio-download", str(draft_id), "--out", str(audio_out))
+    assert audio_out.read_bytes()
+    audio_json = live.json("audio-download", str(draft_id), "--out", str(tmp_path / "n2.mp3"))
+    assert audio_json["bytes"] > 0 and audio_json["path"].endswith(".mp3")
     live.cli("wordpress", "status")
     published = live.json(
         "publish", str(draft_id), "--target", "manual", "--mode", "manual",
