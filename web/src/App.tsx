@@ -969,7 +969,10 @@ export default function App() {
   const [ttsVoicesLoading, setTtsVoicesLoading] = useState(false);
   const [publishUrl, setPublishUrl] = useState("");
   const [publishIncludeAudio, setPublishIncludeAudio] = useState(true);
-  const [publishNotice, setPublishNotice] = useState<string | null>(null);
+  const [publishNotice, setPublishNotice] = useState<{
+    text: string;
+    url: string | null;
+  } | null>(null);
   const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
   const [metricsNotice, setMetricsNotice] = useState<string | null>(null);
   const [digest, setDigest] = useState<Digest | null>(null);
@@ -1881,6 +1884,13 @@ export default function App() {
         setPublishNotice(null);
       } else {
         const bits: string[] = [];
+        if (target === "manual") {
+          bits.push("Marked as published.");
+        } else if (result?.status === "draft") {
+          bits.push(wpLive ? "Live post updated as a draft state." : "WordPress draft saved.");
+        } else {
+          bits.push(wpLive ? "Live post updated." : "Published live to WordPress.");
+        }
         if (result?.audio_attached) {
           bits.push("Audio player attached at the top of the post.");
         }
@@ -1889,7 +1899,7 @@ export default function App() {
             `Publishing recorded as a learning signal (weight ${Number(result.learning_weight).toFixed(2)}, ${result.learning_source}).`,
           );
         }
-        setPublishNotice(bits.join(" ") || null);
+        setPublishNotice({ text: bits.join(" "), url: result?.url ?? null });
       }
       await loadDetail(selectedId);
       await loadRuns();
@@ -3034,7 +3044,22 @@ export default function App() {
                             </label>
                           ) : null}
                           {publishNotice ? (
-                            <span className="text-xs text-[var(--live)]">{publishNotice}</span>
+                            <span className="text-xs text-[var(--live)]">
+                              {publishNotice.text}
+                              {publishNotice.url ? (
+                                <>
+                                  {" · "}
+                                  <a
+                                    href={publishNotice.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="underline underline-offset-2"
+                                  >
+                                    open
+                                  </a>
+                                </>
+                              ) : null}
+                            </span>
                           ) : null}
                           {video?.has_final ? (
                             <span className="text-xs text-[var(--muted)]">
@@ -3555,6 +3580,39 @@ export default function App() {
                               Mark published
                             </button>
                           </div>
+                          {audio?.has_audio ? (
+                            <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-[var(--body)]">
+                              <input
+                                type="checkbox"
+                                checked={publishIncludeAudio}
+                                onChange={(event) =>
+                                  setPublishIncludeAudio(event.target.checked)
+                                }
+                              />
+                              <span>
+                                Attach narration audio player at the top of the post (video is
+                                never uploaded to WordPress)
+                              </span>
+                            </label>
+                          ) : null}
+                          {publishNotice ? (
+                            <p className="mt-2 text-xs text-[var(--live)]">
+                              {publishNotice.text}
+                              {publishNotice.url ? (
+                                <>
+                                  {" · "}
+                                  <a
+                                    href={publishNotice.url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="underline underline-offset-2"
+                                  >
+                                    open
+                                  </a>
+                                </>
+                              ) : null}
+                            </p>
+                          ) : null}
                         </div>
 
                         <div className="mt-4 grid gap-3 sm:grid-cols-4">
