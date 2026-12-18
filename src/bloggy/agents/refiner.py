@@ -44,10 +44,13 @@ Rules:
   strong cross-run research signal.
 - Decisions may carry structured `categories` (such as `tone_style`, `incorrect_info`,
   `vagueness`, `missed_request`, `source_unreliable`, `source_outdated`, `missing_evidence`,
-  `wrong_angle`, `structure_flow`, `too_verbose`, `missing_depth`, `seo_clarity`) and a `quote`
-  plus `section_heading`. Route `source_unreliable`, `source_outdated`, and `wrong_angle`
-  lessons primarily to `researcher`, `tone_style`, `vagueness`, `incorrect_info`,
-  `missed_request`, `structure_flow`, and `too_verbose` to `drafter`, and `seo_clarity` to `seo`.
+  `wrong_angle`, `structure_flow`, `too_verbose`, `missing_depth`, `seo_clarity`,
+  `performance`) and a `quote` plus `section_heading`. Route `source_unreliable`,
+  `source_outdated`, and `wrong_angle` lessons primarily to `researcher`, `tone_style`,
+  `vagueness`, `incorrect_info`, `missed_request`, `structure_flow`, and `too_verbose` to
+  `drafter`, and `seo_clarity` to `seo`. `performance` notes carry recorded view/click
+  metrics from published posts: extract durable craft lessons (what angles, headlines or
+  formats resonated) into `drafter` or `seo` fragments rather than restating the numbers.
 - Prefer revising an existing fragment over adding a new one.
 - Each fragment is one idea, written as an instruction to an agent (researcher, drafter or seo).
 - Scope a lesson to global, category or tag when the evidence supports it; default to global.

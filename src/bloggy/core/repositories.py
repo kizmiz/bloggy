@@ -708,6 +708,7 @@ class VideoRepository:
         thumbnail_key: str | None = None,
         source_key: str | None = None,
         logs_key: str | None = None,
+        audio_key: str | None = None,
         error: str | None = None,
         duration_s: float | None = None,
         scene_count: int | None = None,
@@ -727,6 +728,8 @@ class VideoRepository:
             video.source_key = source_key
         if logs_key is not None:
             video.logs_key = logs_key
+        if audio_key is not None:
+            video.audio_key = audio_key
         if error is not None:
             video.error = error
         if clear_error:
@@ -755,9 +758,11 @@ def video_to_dict(video: Video) -> dict:
         "has_preview": bool(video.preview_key),
         "has_final": bool(video.final_key),
         "has_thumbnail": bool(video.thumbnail_key),
+        "has_audio": bool(video.audio_key),
         "preview_key": video.preview_key,
         "final_key": video.final_key,
         "thumbnail_key": video.thumbnail_key,
+        "audio_key": video.audio_key or None,
         "source_key": video.source_key,
         "logs_key": video.logs_key,
         "created_at": video.created_at.isoformat() if video.created_at else None,

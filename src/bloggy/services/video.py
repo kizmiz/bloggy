@@ -528,6 +528,12 @@ class VideoService:
                 article = article_repo.get_for_run(run_id)
                 if article is not None:
                     article_repo.update(article, storyboard=storyboard)
+                if synced_audio_path is not None:
+                    video = VideoRepository(session, self.tenant_id).get(video_id)
+                    if video is not None:
+                        VideoRepository(session, self.tenant_id).update(
+                            video, audio_key=self._key(run_id, video_id, "audio.mp3")
+                        )
             compiled = compile_storyboard(
                 storyboard, title=article_title, use_tex=tex_available()
             )

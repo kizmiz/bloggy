@@ -2024,6 +2024,22 @@ def digest(ctx: typer.Context) -> None:
     )
     for row in data.get("top", []):
         typer.echo(f"  #{row['run_id']} {row['views']} views  {row['title'] or row['topic']}")
+    learning = data.get("learning") or {}
+    by_category = learning.get("by_category") or []
+    if by_category:
+        typer.echo("Recent learning signals by category:")
+        for cat in by_category[:8]:
+            typer.echo(
+                f"  {cat['label']} x{cat['count']} (avg weight {cat['avg_weight']:.2f})"
+            )
+    for signal in (learning.get("recent") or [])[:6]:
+        labels = ", ".join(signal.get("category_labels") or [])
+        note = signal.get("comment") or signal.get("quote") or signal.get("topic") or ""
+        typer.echo(
+            f"  #{signal['run_id']} [{signal.get('stage')} {signal.get('verdict')}] "
+            f"weight {float(signal.get('weight') or 0):.2f}"
+            f"{f' [{labels}]' if labels else ''} {note[:90]}"
+        )
 
 
 @telegram_app.command("link")

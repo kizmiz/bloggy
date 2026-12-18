@@ -16,8 +16,9 @@ from bloggy.agents.usage import USAGE_LOCK, merge_usage
 from bloggy.core.assets import LocalAssetStore, get_asset_store
 from bloggy.core.config import Config, bloggy_home, load_config, save_config
 from bloggy.core.db import session_scope
+from bloggy.core.feedback_taxonomy import category_labels
 from bloggy.core.jsonutil import jsonable
-from bloggy.core.models import DEFAULT_TENANT
+from bloggy.core.models import DEFAULT_TENANT, Feedback
 from bloggy.core.repositories import (
     ArticleRepository,
     AudioRepository,
@@ -27,6 +28,7 @@ from bloggy.core.repositories import (
     ProposalRepository,
     PublicationRepository,
     RunRepository,
+    infer_feedback_stage,
     metric_to_dict,
     proposal_to_dict,
     publication_to_dict,
@@ -310,16 +312,24 @@ class PerformanceService:
                         verdict_comment="",
                         clear_error=True,
                     )
-                newly_published = self._store_published_feedback(
+                pub_row = self._store_published_feedback(
                     session, run_id, "manual publish", clean_url, pub_weight
                 )
+                newly_published = pub_row is not None
                 EventRepository(session, self.tenant_id).append(
                     "article.published",
                     entity="run",
                     entity_id=str(run_id),
                     payload={"target": "manual", "url": clean_url},
                 )
-                payload_out = {**publication_to_dict(pub), "newly_published": newly_published}
+                payload_out = {
+                    **publication_to_dict(pub),
+                    "newly_published": newly_published,
+                    "learning_weight": (
+                        round(float(pub_row.weight or 1.0), 3) if pub_row else None
+                    ),
+                    "learning_source": pub_row.weight_source if pub_row else None,
+                }
             if newly_published and pub_usage:
                 self._record_weigher_usage(run_id, pub_usage)
             return payload_out
@@ -457,10 +467,12 @@ class PerformanceService:
                         verdict_comment="",
                         clear_error=True,
                     )
-                newly_published = self._store_published_feedback(
+                pub_row = self._store_published_feedback(
                     session, run_id, "wordpress publish", result.get("link") or "", pub_weight
                 )
+                newly_published = pub_row is not None
             else:
+                pub_row = None
                 newly_published = False
             EventRepository(session, self.tenant_id).append(
                 "article.published",
@@ -480,6 +492,10 @@ class PerformanceService:
                 "newly_published": newly_published,
                 "audio_attached": bool(audio_url),
                 "audio_url": audio_url,
+                "learning_weight": (
+                    round(float(pub_row.weight or 1.0), 3) if pub_row else None
+                ),
+                "learning_source": pub_row.weight_source if pub_row else None,
             }
         if newly_published and pub_usage:
             self._record_weigher_usage(run_id, pub_usage)
@@ -536,10 +552,10 @@ class PerformanceService:
         reason: str,
         comment: str,
         weight: DecisionWeight | None,
-    ) -> bool:
+    ) -> Feedback | None:
         existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
         if any(row.verdict == "published" for row in existing):
-            return False
+            return None
         if weight is None:
             weight = heuristic_weight(
                 target_type="article",
@@ -572,13 +588,55 @@ class PerformanceService:
                 "weight_source": row.weight_source or "default",
             },
         )
-        return True
+        return row
 
     def _record_weigher_usage(self, run_id: int, usage: dict[str, Any]) -> None:
         if any(isinstance(value, (int, float)) and value for value in usage.values()):
             self._record_agent(run_id, "weigher", usage)
 
     # ---- performance metrics -------------------------------------------
+
+    def _metrics_comment(
+        self, source: str, views: int, clicks: int, impressions: int, ctr: float | None
+    ) -> str:
+        parts = [f"{views} views"]
+        if clicks:
+            parts.append(f"{clicks} clicks")
+        if impressions:
+            parts.append(f"{impressions} impressions")
+        if ctr is not None:
+            parts.append(f"CTR {ctr:.1%}")
+        label = "WordPress" if source == "wordpress" else "Recorded"
+        return f"{label} metrics: " + ", ".join(parts) + "."
+
+    def _prepare_metrics_weight(
+        self, run_id: int, comment: str, context: dict[str, Any]
+    ) -> tuple[DecisionWeight, dict[str, Any]]:
+        if self._config_is_default:
+            self.config = load_config()
+        try:
+            weight, usage = self.weigher(
+                target_type="article",
+                verdict="note",
+                reasons=["performance metrics"],
+                comment=comment,
+                context=context,
+                categories=["performance"],
+                config=self.config,
+            )
+        except Exception as exc:  # noqa: BLE001 - weighting must not break metrics
+            log.warning("Metrics decision weighting failed, using heuristic: %s", exc)
+            weight = heuristic_weight(
+                target_type="article",
+                verdict="note",
+                reasons=["performance metrics"],
+                comment=comment,
+                categories=["performance"],
+                error=str(exc)[:300],
+                attempted_model=self.config.decision_model or None,
+            )
+            usage = {}
+        return coerce_decision_weight(weight, usage)
 
     def record_metrics(
         self,
@@ -598,6 +656,35 @@ class PerformanceService:
                 raise NotFound(f"Run {run_id} not found")
             if ctr is None and impressions > 0:
                 ctr = round(clicks / impressions, 4)
+            # Published articles only: metrics are a dense learning signal for
+            # what resonated, so feed them back into the editorial loop.
+            has_publication = (
+                PublicationRepository(session, self.tenant_id).latest_for_run(run_id)
+                is not None
+            )
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            should_learn = has_publication and (views > 0 or clicks > 0 or impressions > 0)
+            learn_context: dict[str, Any] = {"run_id": run_id, "stage": "draft"}
+            if run is not None:
+                learn_context["topic"] = run.topic
+                learn_context["run_status"] = run.status
+            if article is not None:
+                if article.title:
+                    learn_context["article_title"] = article.title
+                if article.category:
+                    learn_context["category"] = article.category
+                if article.tags:
+                    learn_context["tags"] = list(article.tags)
+        weight: DecisionWeight | None = None
+        weight_usage: dict[str, Any] = {}
+        comment = ""
+        if should_learn:
+            comment = self._metrics_comment(source, views, clicks, impressions, ctr)
+            weight, weight_usage = self._prepare_metrics_weight(run_id, comment, learn_context)
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
             metric = PerformanceRepository(session, self.tenant_id).create(
                 run_id,
                 source=source,
@@ -608,13 +695,47 @@ class PerformanceService:
                 avg_position=avg_position,
                 raw=raw,
             )
+            if weight is not None:
+                learn_row = FeedbackRepository(session, self.tenant_id).create(
+                    run_id,
+                    target_type="article",
+                    target_id=None,
+                    verdict="note",
+                    categories=["performance"],
+                    reasons=["performance metrics"],
+                    comment=comment,
+                    stage="draft",
+                    weight=weight.weight,
+                    weight_source=weight.source,
+                    weight_model=weight.model,
+                    weight_meta=weight.to_meta(),
+                )
+                EventRepository(session, self.tenant_id).append(
+                    "feedback.recorded",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={
+                        "stage": "draft",
+                        "target_type": "article",
+                        "categories": ["performance"],
+                        "verdict": "note",
+                        "weight": round(float(learn_row.weight or 1.0), 3),
+                        "weight_source": learn_row.weight_source or "default",
+                    },
+                )
             EventRepository(session, self.tenant_id).append(
                 "metrics.recorded",
                 entity="run",
                 entity_id=str(run_id),
                 payload={"source": source, "views": views, "clicks": clicks},
             )
-            return metric_to_dict(metric)
+            result = metric_to_dict(metric)
+            result["learning_recorded"] = weight is not None
+            if weight is not None:
+                result["learning_weight"] = round(float(weight.weight), 3)
+        if weight is not None and weight_usage:
+            self._record_weigher_usage(run_id, weight_usage)
+        return result
 
     def refresh_metrics(self, run_id: int) -> dict:
         with session_scope() as session:
@@ -841,6 +962,56 @@ class PerformanceService:
                     }
                 )
             rows.sort(key=lambda row: row["views"], reverse=True)
+            learning_rows = [
+                row
+                for row in FeedbackRepository(session, self.tenant_id).recent_for_learning(
+                    24, max_sources=0
+                )
+                if row.target_type != "source"
+            ]
+            learning_rows.sort(
+                key=lambda row: (float(row.weight or 0.0), row.id), reverse=True
+            )
+            learning_signals = []
+            category_totals: dict[str, list[float]] = {}
+            for row in learning_rows:
+                for cat in getattr(row, "categories", None) or []:
+                    category_totals.setdefault(cat, []).append(
+                        float(row.weight or 1.0)
+                    )
+                if len(learning_signals) < 6:
+                    cats = list(getattr(row, "categories", None) or [])
+                    learning_signals.append(
+                        {
+                            "id": row.id,
+                            "run_id": row.run_id,
+                            "topic": topics.get(row.run_id, ""),
+                            "stage": infer_feedback_stage(
+                                row.target_type, getattr(row, "stage", None)
+                            ),
+                            "target_type": row.target_type,
+                            "verdict": row.verdict,
+                            "categories": cats,
+                            "category_labels": category_labels(cats),
+                            "comment": row.comment or "",
+                            "quote": getattr(row, "quote", "") or "",
+                            "weight": round(float(row.weight or 1.0), 3),
+                            "weight_source": row.weight_source or "default",
+                            "created_at": (
+                                row.created_at.isoformat() if row.created_at else None
+                            ),
+                        }
+                    )
+            by_category = [
+                {
+                    "key": key,
+                    "label": category_labels([key])[0],
+                    "count": len(weights),
+                    "avg_weight": round(sum(weights) / len(weights), 3),
+                }
+                for key, weights in category_totals.items()
+            ]
+            by_category.sort(key=lambda item: (-item["count"], item["key"]))
             return {
                 "totals": {
                     "articles": len(rows),
@@ -852,6 +1023,7 @@ class PerformanceService:
                 "pending_proposals": [
                     proposal_to_dict(row) for row in proposals
                 ],
+                "learning": {"recent": learning_signals, "by_category": by_category},
             }
 
     def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:

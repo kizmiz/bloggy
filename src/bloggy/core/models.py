@@ -214,6 +214,7 @@ class Video(Base):
     thumbnail_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     source_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
     logs_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    audio_key: Mapped[str] = mapped_column(String(500), default="")
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     duration_s: Mapped[float | None] = mapped_column(Float, nullable=True)
     scene_count: Mapped[int] = mapped_column(Integer, default=0)

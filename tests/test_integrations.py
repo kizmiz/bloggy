@@ -294,13 +294,17 @@ def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
     assert wp.published[0][2] == "publish"
     assert wp.last_kwargs["excerpt"]
     assert wp.last_kwargs["seo"]["focus_keyword"]
+    assert publication["learning_weight"] is not None
+    assert publication["learning_source"]
     assert research.get_run(run_id)["article"]["status"] == "published"
 
     refreshed = service.refresh_metrics(run_id)
     assert refreshed["views"] == 120
     assert refreshed["ctr"] == 0.008
+    assert refreshed["learning_recorded"] is True
     manual = service.record_metrics(run_id, views=130, clicks=5, impressions=500)
     assert manual["source"] == "manual"
+    assert manual["learning_recorded"] is True
     assert len(service.metrics(run_id)["history"]) == 2
 
     generated = service.generate_proposals(run_id)
@@ -312,9 +316,53 @@ def test_wordpress_publish_metrics_and_managing_editor_loop(db: str) -> None:
     detail = research.get_run(run_id)
     assert "A sharper lede" in detail["article"]["markdown"]
     assert "managing_editor" in detail["agent_usage"]
+    # Metrics fed back into the editorial loop as performance-category notes.
+    perf_notes = [
+        item for item in detail["draft_feedback"] if item["categories"] == ["performance"]
+    ]
+    assert len(perf_notes) == 2
+    assert any("120 views" in item["comment"] for item in perf_notes)
+    assert any("130 views" in item["comment"] for item in perf_notes)
+    assert all(item["verdict"] == "note" and item["stage"] == "draft" for item in perf_notes)
+    assert all(item["weight"] > 0 for item in perf_notes)
     digest = service.digest()
     assert digest["totals"]["views"] >= 120
     assert digest["top"][0]["run_id"] == run_id
+    recent = digest["learning"]["recent"]
+    assert recent
+    assert any("performance" in item["categories"] for item in recent)
+    assert any(item["verdict"] == "published" for item in recent)
+    assert all(item["weight"] > 0 for item in recent)
+    assert any("120 views" in item["comment"] for item in recent)
+    by_category = digest["learning"]["by_category"]
+    assert by_category
+    perf = next(cat for cat in by_category if cat["key"] == "performance")
+    assert perf["count"] >= 2
+    assert perf["avg_weight"] > 0
+    assert by_category == sorted(by_category, key=lambda c: (-c["count"], c["key"]))
+
+
+def test_metrics_learning_signal_requires_publication_and_nonzero_numbers(db: str) -> None:
+    research = _research(db)
+    run_id = _drafted_run(db, research)
+    service = PerformanceService(config=_config(), managing_editor=_fake_managing_editor)
+
+    # Unpublished run: metrics are stored but not fed back as a learning signal.
+    unpublished = service.record_metrics(run_id, views=50, clicks=2, impressions=100)
+    assert unpublished["learning_recorded"] is False
+    detail = research.get_run(run_id)
+    assert not [
+        item for item in detail["draft_feedback"] if item["categories"] == ["performance"]
+    ]
+
+    # Published run with all-zero metrics: still no empty learning note.
+    service.publish(run_id, target="manual", mode="manual", url="https://example.com/p")
+    zero = service.record_metrics(run_id, views=0, clicks=0, impressions=0)
+    assert zero["learning_recorded"] is False
+    detail = research.get_run(run_id)
+    assert not [
+        item for item in detail["draft_feedback"] if item["categories"] == ["performance"]
+    ]
 
 
 def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(

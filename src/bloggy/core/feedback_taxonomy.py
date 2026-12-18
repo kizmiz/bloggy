@@ -158,6 +158,18 @@ FEEDBACK_CATEGORIES: tuple[FeedbackCategory, ...] = (
         persistence=0.75,
         aliases=("seo", "clarity", "headings", "scannability"),
     ),
+    FeedbackCategory(
+        key="performance",
+        label="Performance signal",
+        description=(
+            "View/click/CTR metrics recorded after publishing; a dense feedback "
+            "signal for what actually resonated with readers."
+        ),
+        stages=("draft",),
+        significance=2.0,
+        persistence=0.7,
+        aliases=("metrics", "views", "traffic", "low traffic", "high traffic"),
+    ),
 )
 
 CATEGORY_BY_KEY: dict[str, FeedbackCategory] = {

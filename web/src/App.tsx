@@ -98,6 +98,7 @@ type Video = {
   has_preview: boolean;
   has_final: boolean;
   has_thumbnail: boolean;
+  has_audio?: boolean;
 };
 type AudioTrack = {
   id: number;
@@ -231,6 +232,23 @@ type Digest = {
     ctr: number | null;
   }[];
   pending_proposals: Proposal[];
+  learning?: {
+    recent: {
+      id: number;
+      run_id: number;
+      topic: string;
+      stage: string;
+      target_type: string;
+      verdict: string;
+      categories: string[];
+      category_labels: string[];
+      comment: string;
+      quote: string;
+      weight: number;
+      weight_source: string;
+    }[];
+    by_category?: { key: string; label: string; count: number; avg_weight: number }[];
+  };
 };
 type Article = {
   id: number;
@@ -912,6 +930,7 @@ export default function App() {
   const [publishIncludeAudio, setPublishIncludeAudio] = useState(true);
   const [publishNotice, setPublishNotice] = useState<string | null>(null);
   const [metricForm, setMetricForm] = useState({ views: "", clicks: "", impressions: "" });
+  const [metricsNotice, setMetricsNotice] = useState<string | null>(null);
   const [digest, setDigest] = useState<Digest | null>(null);
   const [runFilter, setRunFilter] = useState({ category: "", tag: "", verdict: "" });
   const [taxonomy, setTaxonomy] = useState<{
@@ -1166,6 +1185,7 @@ export default function App() {
     setSectionComment("");
     setPendingSelection(null);
     setPublishNotice(null);
+    setMetricsNotice(null);
   }, [selectedId]);
 
   // Block ids are regenerated on every redraft: drop any selection that no longer
@@ -1800,27 +1820,35 @@ export default function App() {
     setBusy(true);
     setError(null);
     try {
-      const result = await api<Publication & { audio_attached?: boolean }>(
-        `/api/v1/runs/${selectedId}/publish`,
-        {
-          method: "POST",
-          body: JSON.stringify({
-            target,
-            mode,
-            url: target === "manual" ? publishUrl : null,
-            include_audio: attachAudio,
-          }),
-        },
-      );
+      const result = await api<
+        Publication & {
+          audio_attached?: boolean;
+          learning_weight?: number | null;
+          learning_source?: string | null;
+        }
+      >(`/api/v1/runs/${selectedId}/publish`, {
+        method: "POST",
+        body: JSON.stringify({
+          target,
+          mode,
+          url: target === "manual" ? publishUrl : null,
+          include_audio: attachAudio,
+        }),
+      });
       if (result?.status === "failed") {
         setError(result.error || "Publishing to WordPress failed.");
         setPublishNotice(null);
       } else {
-        setPublishNotice(
-          result?.audio_attached
-            ? "Audio player attached at the top of the post."
-            : null,
-        );
+        const bits: string[] = [];
+        if (result?.audio_attached) {
+          bits.push("Audio player attached at the top of the post.");
+        }
+        if (result?.learning_weight != null) {
+          bits.push(
+            `Publishing recorded as a learning signal (weight ${Number(result.learning_weight).toFixed(2)}, ${result.learning_source}).`,
+          );
+        }
+        setPublishNotice(bits.join(" ") || null);
       }
       await loadDetail(selectedId);
       await loadRuns();
@@ -1833,10 +1861,14 @@ export default function App() {
 
   async function recordMetrics(refresh = false) {
     if (selectedId === null) return;
+    const runId = selectedId;
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/v1/runs/${selectedId}/metrics`, {
+      const result = await api<{
+        learning_recorded?: boolean;
+        learning_weight?: number;
+      }>(`/api/v1/runs/${runId}/metrics`, {
         method: "POST",
         body: JSON.stringify({
           views: Number(metricForm.views || 0),
@@ -1845,7 +1877,14 @@ export default function App() {
           refresh,
         }),
       });
-      await loadDetail(selectedId);
+      if (selectedRef.current === runId) {
+        setMetricsNotice(
+          result?.learning_recorded
+            ? `Metrics recorded as a learning signal (weight ${Number(result.learning_weight ?? 1).toFixed(2)}).`
+            : null,
+        );
+      }
+      await loadDetail(runId);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -2956,6 +2995,13 @@ export default function App() {
                           {publishNotice ? (
                             <span className="text-xs text-[var(--live)]">{publishNotice}</span>
                           ) : null}
+                          {video?.has_final ? (
+                            <span className="text-xs text-[var(--muted)]">
+                              The MP4 explainer stays local (download it from the video
+                              section); WordPress receives only the article and its audio
+                              player.
+                            </span>
+                          ) : null}
                         </div>
                       </section>
                     ) : null}
@@ -3223,6 +3269,12 @@ export default function App() {
 
                           {video?.error ? <InlineError message={video.error} /> : null}
 
+                          {video?.has_audio ? (
+                            <p className="mt-2 text-xs text-[var(--live)]">
+                              This render includes the synced voice-over narration.
+                            </p>
+                          ) : null}
+
                           {video?.has_preview && !video?.has_final ? (
                             <video
                               key={`preview-${video.id}`}
@@ -3357,6 +3409,11 @@ export default function App() {
                               >
                                 Download audio
                               </a>
+                              {video?.has_audio ? (
+                                <span className="text-[var(--live)]">
+                                  Also muxed into the video render
+                                </span>
+                              ) : null}
                             </p>
                           </div>
                         ) : null}
@@ -3520,6 +3577,9 @@ export default function App() {
                             impressions
                             {detail.metrics.ctr ? `, CTR ${(detail.metrics.ctr * 100).toFixed(2)}%` : ""}
                           </p>
+                        ) : null}
+                        {metricsNotice ? (
+                          <p className="mt-1 text-xs text-[var(--live)]">{metricsNotice}</p>
                         ) : null}
 
                         <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
@@ -4256,6 +4316,56 @@ export default function App() {
               No metrics recorded yet. Open a run and add performance numbers.
             </p>
           )}
+
+          <h2 className="mt-8 text-sm text-[var(--muted)]">Recent learning signals</h2>
+          {digest?.learning?.recent.length ? (
+            <ul className="mt-3 space-y-2">
+              {digest.learning.recent.map((signal) => (
+                <li
+                  key={signal.id}
+                  className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-2xl border border-[var(--rule)] px-4 py-2.5 text-sm"
+                >
+                  <span className="text-xs tabular-nums text-[var(--muted)]">
+                    #{signal.run_id}
+                  </span>
+                  <span className="text-xs rounded-full border border-[var(--rule)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                    {signal.stage} · {signal.verdict}
+                  </span>
+                  <span className="text-xs tabular-nums text-[var(--muted)]">
+                    weight {signal.weight.toFixed(2)}
+                  </span>
+                  {signal.category_labels.length ? (
+                    <span className="text-xs text-[var(--blue)]">
+                      {signal.category_labels.join(", ")}
+                    </span>
+                  ) : null}
+                  <span className="w-full text-[var(--body)]">
+                    {signal.comment || signal.quote || signal.topic}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <p className="mt-3 text-[15px] text-[var(--body)]">
+              No editorial feedback yet. Accept, reject or annotate a brief or draft to teach
+              Bloggy.
+            </p>
+          )}
+          {digest?.learning?.by_category?.length ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              {digest.learning.by_category.map((cat) => (
+                <span
+                  key={cat.key}
+                  className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--body)]"
+                >
+                  {cat.label} <span className="tabular-nums">×{cat.count}</span>{" "}
+                  <span className="text-[var(--muted)] tabular-nums">
+                    (avg weight {cat.avg_weight.toFixed(2)})
+                  </span>
+                </span>
+              ))}
+            </div>
+          ) : null}
 
           <h2 className="mt-8 text-sm text-[var(--muted)]">Pending edit proposals</h2>
           {digest?.pending_proposals.length ? (

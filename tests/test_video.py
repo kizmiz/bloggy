@@ -283,6 +283,7 @@ def test_video_render_produces_preview_and_final(db: str, home: Path) -> None:
     done = wait_video(service, run_id, "ready")
     assert done["has_preview"] is True
     assert done["has_final"] is True
+    assert done["has_audio"] is False
     assert done["progress"] == 100
     assert renderer.calls == ["draft", "final"]
 
@@ -735,6 +736,7 @@ def test_video_with_audio_syncs_scene_timings_muxes_and_updates_srt(
     assert started["voice_id"] == "voice-42"
     done = wait_video(service, run_id, "ready")
     assert done["has_final"] is True
+    assert done["has_audio"] is True
 
     # Both preview and final MP4s were muxed with the synced audio track.
     assert len(mux_calls) == 2
