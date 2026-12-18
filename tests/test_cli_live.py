@@ -258,3 +258,41 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     live.cli("article-accept", str(second_id))
     live.cli("delete", str(second_id), "--yes")
     assert all(run["id"] != second_id for run in live.json("list")["runs"])
+
+
+def test_live_mcp_export_tools(live: LiveCli, tmp_path: Path) -> None:
+    import asyncio
+
+    from bloggy.mcp_server import build_server
+
+    drafted = live.json("new", "agent cost", "--direct-draft", "--wait")
+    run_id = drafted["id"]
+    _wait_status(live, run_id, "article_ready")
+
+    server = build_server()
+
+    async def call(name: str, args: dict) -> dict:
+        result = await server.call_tool(name, args)
+        assert result.is_error is not True, result
+        return result.structured_content
+
+    # Markdown export: returned inline and written to a file.
+    inline = asyncio.run(call("bloggy_export_article", {"run_id": run_id}))
+    assert inline["document"].startswith("---\n")
+    md_path = tmp_path / "mcp" / "article.md"
+    written = asyncio.run(
+        call("bloggy_export_article", {"run_id": run_id, "out_path": str(md_path)})
+    )
+    assert written["bytes"] > 0 and md_path.read_text().startswith("---\n")
+
+    # Bundle export: extracted folder and .zip file, both with the full asset set.
+    bundle_dir = tmp_path / "mcp-bundle"
+    bundle = asyncio.run(
+        call("bloggy_export_bundle", {"run_id": run_id, "out_path": str(bundle_dir)})
+    )
+    assert "article.md" in bundle["files"] and (bundle_dir / "article.md").exists()
+    zip_path = tmp_path / "mcp-bundle.zip"
+    zipped = asyncio.run(
+        call("bloggy_export_bundle", {"run_id": run_id, "out_path": str(zip_path)})
+    )
+    assert zip_path.read_bytes().startswith(b"PK") and zipped["files"] is None

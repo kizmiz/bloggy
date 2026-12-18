@@ -407,6 +407,53 @@ def build_server() -> MCPServer:
             "format": fmt,
         }
 
+    @server.tool(
+        description=(
+            "Export the drafted article as Markdown with YAML frontmatter. "
+            "Writes it to out_path when given, otherwise returns the document."
+        )
+    )
+    def bloggy_export_article(run_id: int, out_path: str | None = None) -> dict[str, Any]:
+        from pathlib import Path as _Path
+
+        client.ensure_daemon()
+        document = client.request_text("GET", f"/api/v1/runs/{run_id}/export")
+        if out_path:
+            target = _Path(out_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(document, encoding="utf-8")
+            return {
+                "run_id": run_id,
+                "path": str(target),
+                "bytes": len(document.encode("utf-8")),
+            }
+        return {"run_id": run_id, "document": document}
+
+    @server.tool(
+        description=(
+            "Download a run's export bundle: article, storyboard, metadata, subtitles, "
+            "narration audio and script, and any rendered video/voice-over assets. "
+            "Writes a .zip when out_path ends with .zip, otherwise extracts the folder."
+        )
+    )
+    def bloggy_export_bundle(run_id: int, out_path: str | None = None) -> dict[str, Any]:
+        import io
+        import zipfile
+        from pathlib import Path as _Path
+
+        client.ensure_daemon()
+        data = client.request_bytes("GET", f"/api/v1/runs/{run_id}/export/bundle")
+        target = _Path(out_path) if out_path else _Path(f"bloggy-run-{run_id}-bundle")
+        if target.suffix.lower() == ".zip":
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(data)
+            return {"run_id": run_id, "path": str(target), "bytes": len(data), "files": None}
+        target.mkdir(parents=True, exist_ok=True)
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            archive.extractall(target)
+            files = archive.namelist()
+        return {"run_id": run_id, "path": str(target), "bytes": len(data), "files": files}
+
     @server.tool(description="Build a local fine-tuning dataset from accepted articles.")
     def bloggy_export_training(format: str = "jsonl", status: str = "approved") -> dict[str, Any]:
         client.ensure_daemon()
