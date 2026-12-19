@@ -183,7 +183,12 @@ class FragmentOperation(BaseModel):
     scope_value: str = ""
     agent_role: str = Field(default="drafter", description="researcher, drafter or seo")
     text: str = ""
-    rationale: str = ""
+    rationale: str = Field(
+        default="", description="Why, in one or two plain sentences the editor can read"
+    )
+    feedback_ids: list[int] = Field(
+        default_factory=list, description="Ids of the decisions that justify this operation"
+    )
 
 
 class RefinementProposal(BaseModel):

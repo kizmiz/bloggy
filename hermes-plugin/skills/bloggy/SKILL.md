@@ -25,7 +25,8 @@ learn from every decision.
    Record decisions with `bloggy_submit_feedback` (targets: `article`, `section`, `source`,
    `scene`, `audio`, `research`) and `bloggy_accept_article` / `bloggy_reject_article`.
 7. `bloggy_refine(run_id)` (or automatic refinement) turns the feedback into learned prompt commits.
-   `bloggy_list_instructions` shows what was learned. Only when the editor asks, correct it with
+   `bloggy_list_instructions` shows what was learned and `bloggy_instruction_history(id)` why
+   (each revision's reason and the decisions behind it). Only when the editor asks, correct it with
    `bloggy_add_instruction` (a standing order in their words), `bloggy_edit_instruction` or
    `bloggy_retire_instruction`.
 8. Browse the ontology with `bloggy_taxonomy` and filter runs with

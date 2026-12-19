@@ -3,12 +3,19 @@
 from __future__ import annotations
 
 import difflib
+import re
 from typing import Any
 
 from bloggy.agents.schemas import FragmentOperation, RefinementProposal
 from bloggy.core.db import session_scope
 from bloggy.core.models import DEFAULT_TENANT
-from bloggy.core.repositories import PromptRepository
+from bloggy.core.repositories import (
+    ArticleRepository,
+    FeedbackRepository,
+    PromptRepository,
+    RunRepository,
+    feedback_to_dict,
+)
 
 SCOPE_RANK = {"global": 0, "category": 1, "tag": 2}
 AGENT_ROLES = ("researcher", "drafter", "seo")
@@ -29,6 +36,24 @@ def _fragment_dict(  # type: ignore[no-untyped-def]
         "version": version,
         "by_editor": rationale == EDITOR_RATIONALE,
     }
+
+
+# Whole numbers in a rationale ("feedback 4", "(8, 9, 11)") but not parts of "1.03".
+_CITED_ID = re.compile(r"(?<![\d.])\d+(?!\d|\.\d)")
+MAX_UNCITED_DECISIONS = 5
+
+
+def _decision_ids(rationale: str, provenance: list[int]) -> list[int]:
+    """The decisions a revision came from.
+
+    Early revisions recorded the whole batch the refiner looked at, so prefer the ids its
+    rationale actually cites; a small batch is shown whole, a large uncited one not at all.
+    """
+    mentioned = {int(match) for match in _CITED_ID.findall(rationale or "")}
+    cited = [item for item in provenance if item in mentioned]
+    if cited:
+        return cited
+    return list(provenance) if len(provenance) <= MAX_UNCITED_DECISIONS else []
 
 
 def _latest(repo: PromptRepository, fragment_id: int) -> tuple[int, str]:
@@ -131,6 +156,13 @@ class PromptStore:
         if not proposal.operations:
             return None
         before = self.snapshot()
+        considered = set(provenance)
+
+        def sources(operation: FragmentOperation) -> list[int]:
+            # The decisions the refiner named for this operation, else the whole batch.
+            named = [item for item in operation.feedback_ids if item in considered]
+            return named or provenance
+
         with session_scope() as session:
             repo = PromptRepository(session, self.tenant_id)
             for operation in proposal.operations:
@@ -156,7 +188,7 @@ class PromptStore:
                         agent_role=operation.agent_role,
                         text=operation.text.strip(),
                         rationale=operation.rationale,
-                        provenance=provenance,
+                        provenance=sources(operation),
                     )
                 elif operation.op == "revise" and operation.fragment_id and operation.text.strip():
                     fragment = repo.fragment(operation.fragment_id)
@@ -165,7 +197,7 @@ class PromptStore:
                             fragment,
                             text=operation.text.strip(),
                             rationale=operation.rationale,
-                            provenance=provenance,
+                            provenance=sources(operation),
                         )
                 elif operation.op == "retire" and operation.fragment_id:
                     fragment = repo.fragment(operation.fragment_id)
@@ -237,6 +269,55 @@ class PromptStore:
         commit = self.apply(proposal, provenance=[])
         assert commit is not None  # one validated operation always commits
         return commit
+
+    def fragment_history(self, fragment_id: int) -> dict[str, Any]:
+        """Why an instruction says what it says: each revision, its reason and decisions."""
+        with session_scope() as session:
+            repo = PromptRepository(session, self.tenant_id)
+            fragment = repo.fragment(fragment_id)
+            if fragment is None:
+                raise LookupError(f"Instruction {fragment_id} not found")
+            versions = repo.versions(fragment_id)
+            wanted = {
+                version.id: _decision_ids(version.rationale or "", list(version.provenance or []))
+                for version in versions
+            }
+            rows = FeedbackRepository(session, self.tenant_id).by_ids(
+                sorted({item for ids in wanted.values() for item in ids})
+            )
+            titles: dict[int, str] = {}
+            for run_id in {row.run_id for row in rows}:
+                article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+                run = RunRepository(session, self.tenant_id).get(run_id, include_deleted=True)
+                titles[run_id] = (article.title if article and article.title else "") or (
+                    run.topic if run else ""
+                )
+            decisions = {
+                row.id: {**feedback_to_dict(row), "run_title": titles.get(row.run_id, "")}
+                for row in rows
+            }
+            return {
+                **_fragment_dict(fragment, *_latest(repo, fragment.id)),
+                "active": bool(fragment.active),
+                "versions": [
+                    {
+                        "version": version.version,
+                        "text": version.text,
+                        "by_editor": version.rationale == EDITOR_RATIONALE,
+                        "rationale": (
+                            "" if version.rationale == EDITOR_RATIONALE else version.rationale
+                        ),
+                        # Decisions deleted since (a source toggle undone) are simply absent.
+                        "decisions": [
+                            decisions[item] for item in wanted[version.id] if item in decisions
+                        ],
+                        "created_at": (
+                            version.created_at.isoformat() if version.created_at else None
+                        ),
+                    }
+                    for version in versions
+                ],
+            }
 
     def timeline(self, limit: int = 100) -> list[dict[str, Any]]:
         with session_scope() as session:

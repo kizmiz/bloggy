@@ -68,7 +68,9 @@ Rules:
   message so the editor can decide.
 - Scope a lesson to global, category or tag when the evidence supports it; default to global.
 - Researcher fragments must always be global; category/tag scope only helps drafter and seo.
-- Cite the feedback ids that justify each operation in the rationale.
+- For each operation, put the ids of the decisions that justify it in `feedback_ids`. Write
+  the `rationale` for the editor, who reads it next to those decisions: one or two plain
+  sentences on what they decided and what the instruction now asks for.
 - Source decisions (target_type "source", with url/domain/title/note) show which kinds of
   sources the editor trusts or rejects. Generalise them into a global researcher fragment by
   source type or domain class; never list individual URLs.

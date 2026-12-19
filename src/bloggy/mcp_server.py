@@ -310,6 +310,16 @@ def build_server() -> MCPServer:
 
     @server.tool(
         description=(
+            "Explain a learned instruction: every revision with its reason and the editor "
+            "decisions (run, verdict, comment) it came from."
+        )
+    )
+    def bloggy_instruction_history(fragment_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/prompts/fragments/{fragment_id}")
+
+    @server.tool(
+        description=(
             "Add a standing instruction for an agent (researcher, drafter or seo), in the "
             "editor's words. Only when the editor asks for it. The refiner will not reword "
             "or retire it. scope_type is global, category or tag."

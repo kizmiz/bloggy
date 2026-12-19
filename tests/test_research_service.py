@@ -496,3 +496,114 @@ def test_instruction_endpoints_add_edit_and_retire(app_client, auth: dict[str, s
     retired = app_client.delete(f"/api/v1/prompts/fragments/{fragment['id']}", headers=auth)
     assert retired.status_code == 200 and retired.json()["fragments"] == []
     assert app_client.get("/api/v1/prompts", headers=auth).json()["fragments"] == []
+
+
+def test_instruction_history_explains_each_revision(db: str) -> None:
+    from bloggy.core.repositories import FeedbackRepository
+    from bloggy.services.prompts import _decision_ids
+
+    service = make_service(db)
+    service.prompts.ensure_initial()
+    run = service.create_run("prompt caching")
+    service.execute(run["id"])
+    detail = service.decide_research(
+        run["id"], "reject", reasons=["Sources are too old"], comment="Prefer 2026 material"
+    )
+    reject_id = next(row["id"] for row in detail["feedback"] if row["verdict"] == "reject")
+    note_id = service.submit_feedback(
+        run["id"],
+        target_type="research",
+        target_id=None,
+        verdict="note",
+        comment="Cite the primary source.",
+    )["id"]
+    batch = [reject_id, note_id]
+
+    # A refiner that names its decisions: only those are recorded, and only real ones.
+    commit = service.prompts.apply(
+        RefinementProposal(
+            message="Prefer recent sources",
+            operations=[
+                FragmentOperation(
+                    op="add",
+                    agent_role="researcher",
+                    text="Prefer sources from the last two years.",
+                    rationale="The editor rejected a brief whose sources were too old.",
+                    feedback_ids=[reject_id, 9999],
+                )
+            ],
+        ),
+        provenance=batch,
+    )
+    assert commit is not None
+    fragment_id = commit["changes"][0]["id"]
+    history = service.prompts.fragment_history(fragment_id)
+    assert history["active"] is True and history["agent_role"] == "researcher"
+    (first,) = history["versions"]
+    assert first["rationale"] == "The editor rejected a brief whose sources were too old."
+    (decision,) = first["decisions"]
+    assert decision["id"] == reject_id and decision["run_id"] == run["id"]
+    assert decision["run_title"] == "prompt caching"
+    assert decision["verdict"] == "reject" and decision["comment"] == "Prefer 2026 material"
+
+    # Older revisions recorded the whole batch: the ids cited in the rationale win, and a
+    # weight such as 1.03 is not mistaken for decisions 1 and 3.
+    service.prompts.apply(
+        RefinementProposal(
+            message="Ask for the primary source",
+            operations=[
+                FragmentOperation(
+                    op="revise",
+                    fragment_id=fragment_id,
+                    text="Prefer sources from the last two years and cite the primary one.",
+                    rationale=f"Feedback {note_id} (weight 1.03) asked for the primary source.",
+                )
+            ],
+        ),
+        provenance=batch,
+    )
+    newest = service.prompts.fragment_history(fragment_id)["versions"][0]
+    assert newest["version"] == 2
+    assert [item["id"] for item in newest["decisions"]] == [note_id]
+
+    # The editor's own revision has no model rationale and no decisions behind it.
+    service.edit_instruction(
+        op="revise", fragment_id=fragment_id, text="Prefer recent primary sources."
+    )
+    mine = service.prompts.fragment_history(fragment_id)["versions"][0]
+    assert mine["by_editor"] is True and mine["rationale"] == "" and mine["decisions"] == []
+    assert [v["version"] for v in service.prompts.fragment_history(fragment_id)["versions"]] == [
+        3,
+        2,
+        1,
+    ]
+
+    # With nothing cited, a small batch is shown whole and a large one not at all.
+    assert _decision_ids("General tidy-up.", batch) == batch
+    assert _decision_ids("General tidy-up.", list(range(1, 9))) == []
+    assert _decision_ids("See 4, 12 and 7.5.", [4, 7, 12]) == [4, 12]
+
+    # A decision deleted since (an undone source toggle) is simply absent from the history.
+    with session_scope() as session:
+        row = FeedbackRepository(session).by_ids([reject_id])[0]
+        session.delete(row)
+        session.commit()
+    oldest = service.prompts.fragment_history(fragment_id)["versions"][-1]
+    assert oldest["decisions"] == []
+    with pytest.raises(LookupError):
+        service.prompts.fragment_history(9999)
+
+
+def test_instruction_history_endpoint(app_client, auth: dict[str, str]) -> None:
+    created = app_client.post(
+        "/api/v1/prompts/fragments",
+        headers=auth,
+        json={"agent_role": "drafter", "text": "Open with a worked example."},
+    )
+    fragment_id = created.json()["fragments"][0]["id"]
+    history = app_client.get(f"/api/v1/prompts/fragments/{fragment_id}", headers=auth)
+    assert history.status_code == 200
+    body = history.json()
+    assert body["text"] == "Open with a worked example." and body["active"] is True
+    assert body["versions"][0]["by_editor"] is True
+    assert app_client.get("/api/v1/prompts/fragments/9999", headers=auth).status_code == 404

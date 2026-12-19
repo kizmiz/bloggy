@@ -962,6 +962,19 @@ def prompts_add_fragment(
         raise
 
 
+@router.get("/api/v1/prompts/fragments/{fragment_id}")
+def prompts_fragment_history(
+    fragment_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.prompts.fragment_history(fragment_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
 @router.patch("/api/v1/prompts/fragments/{fragment_id}")
 def prompts_edit_fragment(
     fragment_id: int,

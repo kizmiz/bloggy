@@ -87,6 +87,18 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.getByText("Learn from recent decisions")).toBeVisible();
   await expect(page.getByText("Open with a direct answer.")).toBeVisible();
 
+  // Every learned instruction can explain itself: its reason and the decisions behind it.
+  const learned = page.locator("li").filter({ hasText: "Open with a direct answer." });
+  await learned.getByRole("button", { name: /^Why instruction \d+ exists$/ }).click();
+  await expect(learned.getByText(/^Learned on /)).toBeVisible();
+  await expect(learned.getByText("Test feedback.")).toBeVisible();
+  await expect(learned.getByText("“Name the query in the heading.”", { exact: false })).toBeVisible();
+  await learned
+    .getByRole("button", { name: "Section note on Cache-safe prompt layouts" })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`#/research/${runId}$`));
+  await page.getByRole("button", { name: "Prompts" }).click();
+
   // The editor can write, reword and retire instructions by hand.
   await page.getByLabel("New instruction").fill("Always include one worked example.");
   await page.getByRole("button", { name: "Add instruction" }).click();

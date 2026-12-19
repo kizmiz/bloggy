@@ -853,6 +853,17 @@ class FeedbackRepository:
             if row.run_id == run_id or run_id in (row.related_run_ids or [])
         ]
 
+    def by_ids(self, feedback_ids: list[int]) -> list[Feedback]:
+        if not feedback_ids:
+            return []
+        return list(
+            self.session.scalars(
+                select(Feedback).where(
+                    Feedback.tenant_id == self.tenant_id, Feedback.id.in_(feedback_ids)
+                )
+            )
+        )
+
     def delete_for_target(self, run_id: int, target_type: str, target_id: str) -> int:
         rows = list(
             self.session.scalars(
@@ -1045,6 +1056,19 @@ class PromptRepository:
             .limit(1)
         )
         return int(value or 0)
+
+    def versions(self, fragment_id: int) -> list[PromptFragmentVersion]:
+        """Every revision of an instruction, newest first."""
+        return list(
+            self.session.scalars(
+                select(PromptFragmentVersion)
+                .where(
+                    PromptFragmentVersion.tenant_id == self.tenant_id,
+                    PromptFragmentVersion.fragment_id == fragment_id,
+                )
+                .order_by(PromptFragmentVersion.version.desc())
+            )
+        )
 
     def latest_version_row(self, fragment_id: int) -> PromptFragmentVersion | None:
         return self.session.scalar(

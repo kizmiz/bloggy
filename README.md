@@ -91,6 +91,7 @@ bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-chang
 bloggy prompts refine 2
 bloggy prompts add "Open with a worked example." --role drafter   # your own standing order
 bloggy prompts edit 3 "New wording" | retire 3                    # correct what was learned
+bloggy prompts why 3                          # each revision, its reason and your decisions
 
 # M6 integrations
 bloggy tts setup                          # ElevenLabs CLI login or ELEVENLABS_API_KEY

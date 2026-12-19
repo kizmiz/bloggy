@@ -359,6 +359,18 @@ type Fragment = {
   text: string;
   by_editor?: boolean;
 };
+// Why an instruction says what it says: every revision, its reason and the decisions behind it.
+type InstructionHistory = Fragment & {
+  active: boolean;
+  versions: {
+    version: number;
+    text: string;
+    by_editor: boolean;
+    rationale: string;
+    decisions: (FeedbackItem & { run_title?: string })[];
+    created_at: string | null;
+  }[];
+};
 type EventItem = {
   id: number;
   type: string;
@@ -1036,6 +1048,10 @@ export default function App() {
   } | null>(null);
   const [retiringInstruction, setRetiringInstruction] = useState<number | null>(null);
   const [instructionBusy, setInstructionBusy] = useState(false);
+  const [instructionWhy, setInstructionWhy] = useState<{
+    id: number;
+    data: InstructionHistory | null;
+  } | null>(null);
   const [expandedCommit, setExpandedCommit] = useState<number | null>(null);
   const [versionIndex, setVersionIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1765,6 +1781,7 @@ export default function App() {
       });
       setEditingInstruction(null);
       setRetiringInstruction(null);
+      setInstructionWhy(null);
       await refreshPrompts();
       return true;
     } catch (exc) {
@@ -1772,6 +1789,22 @@ export default function App() {
       return false;
     } finally {
       setInstructionBusy(false);
+    }
+  }
+
+  // Open or close the history of one instruction; it is fetched when first opened.
+  async function toggleInstructionWhy(fragmentId: number) {
+    if (instructionWhy?.id === fragmentId) {
+      setInstructionWhy(null);
+      return;
+    }
+    setInstructionWhy({ id: fragmentId, data: null });
+    try {
+      const data = await api<InstructionHistory>(`/api/v1/prompts/fragments/${fragmentId}`);
+      setInstructionWhy((current) => (current?.id === fragmentId ? { id: fragmentId, data } : current));
+    } catch (exc) {
+      setInstructionWhy((current) => (current?.id === fragmentId ? null : current));
+      setError(exc instanceof Error ? exc.message : String(exc));
     }
   }
 
@@ -4865,6 +4898,15 @@ export default function App() {
                             <>
                               <button
                                 type="button"
+                                onClick={() => void toggleInstructionWhy(fragment.id)}
+                                aria-expanded={instructionWhy?.id === fragment.id}
+                                aria-label={`Why instruction ${fragment.id} exists`}
+                                className="rounded-full border border-[var(--rule)] px-3 py-1 text-[var(--body)] hover:border-[var(--blue)]"
+                              >
+                                {instructionWhy?.id === fragment.id ? "Hide why" : "Why?"}
+                              </button>
+                              <button
+                                type="button"
                                 onClick={() => {
                                   setRetiringInstruction(null);
                                   setEditingInstruction({ id: fragment.id, text: fragment.text });
@@ -4888,6 +4930,70 @@ export default function App() {
                             </>
                           )}
                         </div>
+                        {instructionWhy?.id === fragment.id ? (
+                          <div className="mt-3 border-t border-[var(--rule)] pt-3">
+                            {instructionWhy.data === null ? (
+                              <p className="text-xs text-[var(--muted)]">Loading its history…</p>
+                            ) : (
+                              <ol className="space-y-3">
+                                {instructionWhy.data.versions.map((version, index) => (
+                                  <li key={version.version} className="text-sm leading-6">
+                                    <p className="text-xs text-[var(--muted)]">
+                                      {version.by_editor
+                                        ? version.version === 1
+                                          ? "Written by you"
+                                          : "Reworded by you"
+                                        : version.version === 1
+                                          ? "Learned"
+                                          : "Revised"}{" "}
+                                      on {formatWhen(version.created_at)}
+                                    </p>
+                                    {version.rationale ? (
+                                      <p className="text-[var(--body)]">{version.rationale}</p>
+                                    ) : null}
+                                    {version.decisions.length ? (
+                                      <ul className="mt-1 space-y-1">
+                                        {version.decisions.map((decision) => {
+                                          const note = (
+                                            decision.comment || decision.reasons.join("; ")
+                                          ).trim();
+                                          return (
+                                            <li key={decision.id} className="text-xs leading-5">
+                                              <button
+                                                type="button"
+                                                onClick={() => {
+                                                  setSelectedId(decision.run_id);
+                                                  setTab("research");
+                                                }}
+                                                className="text-left text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+                                              >
+                                                {decisionLabel(decision.target_type, decision.verdict)}{" "}
+                                                on {decision.run_title || `run ${decision.run_id}`}
+                                              </button>
+                                              {note ? (
+                                                <span className="text-[var(--body)]">
+                                                  : “{note.length > 160 ? `${note.slice(0, 159)}…` : note}”
+                                                </span>
+                                              ) : null}
+                                            </li>
+                                          );
+                                        })}
+                                      </ul>
+                                    ) : null}
+                                    {index > 0 ? (
+                                      <details className="mt-1 text-xs text-[var(--muted)]">
+                                        <summary className="cursor-pointer select-none">
+                                          Wording at this revision
+                                        </summary>
+                                        <p className="mt-1 leading-5">{version.text}</p>
+                                      </details>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ol>
+                            )}
+                          </div>
+                        ) : null}
                       </li>
                     );
                   })}

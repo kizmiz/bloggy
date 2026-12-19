@@ -1330,6 +1330,53 @@ def _print_instruction_change(ctx: typer.Context, data: dict[str, Any]) -> None:
     typer.echo(f"{len(data.get('fragments') or [])} active instruction(s).")
 
 
+_DECISION_WORDS = {
+    "accept": "accepted",
+    "reject": "rejected",
+    "accepted": "kept",
+    "rejected": "dropped",
+    "published": "published",
+}
+
+
+@prompts_app.command("why")
+def prompts_why(
+    ctx: typer.Context,
+    fragment_id: int = typer.Argument(..., help="Instruction id from `bloggy prompts list`."),
+) -> None:
+    """Show why an instruction exists: each revision, its reason and the decisions behind it."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/prompts/fragments/{fragment_id}")
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    scope = data["scope_type"] + (f":{data['scope_value']}" if data["scope_value"] else "")
+    state = "active" if data.get("active") else "retired"
+    typer.echo(f"#{data['id']} [{scope}] {data['agent_role']} ({state})")
+    typer.echo(f"  {data['text']}")
+    for version in data.get("versions", []):
+        when = (version.get("created_at") or "")[:16].replace("T", " ")
+        author = "written by you" if version.get("by_editor") else "learned"
+        typer.echo("")
+        typer.echo(f"Revision {version['version']}, {author} {when} UTC")
+        if version.get("rationale"):
+            typer.echo(f"  Why: {version['rationale']}")
+        for decision in version.get("decisions", []):
+            action = _DECISION_WORDS.get(decision.get("verdict") or "", "note")
+            note = (decision.get("comment") or "; ".join(decision.get("reasons") or "")).strip()
+            title = (decision.get("run_title") or "").strip()
+            typer.echo(
+                f"  From run #{decision['run_id']}"
+                + (f" ({title[:60]})" if title else "")
+                + f": {decision['target_type']} {action}"
+                + (f", \"{note[:120]}\"" if note else "")
+            )
+
+
 @prompts_app.command("add")
 def prompts_add(
     ctx: typer.Context,
