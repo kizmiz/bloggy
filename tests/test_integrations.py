@@ -667,11 +667,35 @@ def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(
     updated_html = wp.published[-1][1]
     assert '<!-- wp:audio {"id":99} -->' in updated_html
 
-    # New narration means a new upload.
+    # Nothing is out of date right after an update.
+    up_to_date = research.get_run(run_id)["publication"]
+    assert up_to_date["stale_article"] is False and up_to_date["stale_audio"] is False
+
+    # Editing the article after it went up is called out, and updating the post clears it.
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import ArticleRepository
+
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        ArticleRepository(session).update(
+            article, markdown=(article.markdown or "") + "\n\nOne more point."
+        )
+    stale = research.get_run(run_id)["publication"]
+    assert stale["stale_article"] is True and stale["stale_audio"] is False
+    perf.publish(run_id, target="wordpress", mode="publish")
+    fresh = research.get_run(run_id)["publication"]
+    assert fresh["stale_article"] is False and fresh["stale_audio"] is False
+
+    # A narration recorded after the post went up is called out too.
     audio_service.start_synthesis(run_id, provider="elevenlabs", voice="v2")
     _wait_audio(audio_service, run_id, "ready")
+    recorded = research.get_run(run_id)["publication"]
+    assert recorded["stale_audio"] is True and recorded["stale_article"] is False
+
+    # New narration means a new upload.
     third = perf.publish(run_id, target="wordpress", mode="draft")
     assert third["audio_reused"] is False and len(wp.uploads) == 2
+    assert research.get_run(run_id)["publication"]["stale_audio"] is False
 
 
 def test_wordpress_client_upload_media_rest() -> None:

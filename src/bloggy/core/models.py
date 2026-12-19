@@ -350,7 +350,12 @@ class Publication(Base):
     # adding another copy to the site's Media Library.
     audio_key: Mapped[str] = mapped_column(String(500), default="", server_default="")
     audio_media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    audio_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    audio_url: Mapped[str] = mapped_column(Text, nullable=True)
+    # The article's updated_at when it went up, so the Publish view can say the
+    # draft changed since the post did.
+    article_updated_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)

@@ -2993,6 +2993,34 @@ class ResearchService:
             previous = pub_repo.latest_wordpress_for_run(run.id)
             if previous is not None and previous.url:
                 publication_data["url"] = previous.url
+        # Say what changed since the post went up, so an update is never a guess.
+        stale_article = False
+        stale_audio = False
+        if publication is not None and publication.status in ("published", "draft"):
+            if (
+                publication.article_updated_at is not None
+                and article is not None
+                and article.updated_at is not None
+                and article.updated_at > publication.article_updated_at
+            ):
+                stale_article = True
+            ready_audio = audio_repo.latest_ready_for_run(run.id)
+            if (
+                ready_audio is not None
+                and ready_audio.audio_key
+                and ready_audio.audio_key != (publication.audio_key or "")
+            ):
+                # The post carries an older recording, or a narration was recorded after
+                # the post went up without a player.
+                if publication.audio_key or (
+                    ready_audio.created_at is not None
+                    and publication.created_at is not None
+                    and ready_audio.created_at > publication.created_at
+                ):
+                    stale_audio = True
+        if publication_data is not None:
+            publication_data["stale_article"] = stale_article
+            publication_data["stale_audio"] = stale_audio
         metric = PerformanceRepository(session, self.tenant_id).latest_for_run(run.id)
         proposals = ProposalRepository(session, self.tenant_id).for_run(run.id)
         run_data = run_to_dict(run)

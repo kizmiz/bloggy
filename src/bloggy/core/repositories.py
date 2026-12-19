@@ -578,11 +578,15 @@ class ArticleRepository:
             for run_id, category, tags, status, title in rows
         ]
 
-    def update(self, article: Article, **fields) -> Article:  # type: ignore[no-untyped-def]
+    def update(  # type: ignore[no-untyped-def]
+        self, article: Article, *, touch: bool = True, **fields
+    ) -> Article:
         for key, value in fields.items():
             if value is not None and hasattr(article, key):
                 setattr(article, key, value)
-        article.updated_at = utcnow()
+        # A status-only change (marking it published) is not an edit to the article.
+        if touch:
+            article.updated_at = utcnow()
         self.session.commit()
         self.session.refresh(article)
         return article
@@ -1288,6 +1292,7 @@ class PublicationRepository:
         url: str | None = None,
         site_url: str = "",
         published_at=None,
+        article_updated_at=None,
     ) -> Publication:
         row = Publication(
             tenant_id=self.tenant_id,
@@ -1302,6 +1307,7 @@ class PublicationRepository:
             published_at=published_at if published_at is not None else (
                 utcnow() if status == "published" else None
             ),
+            article_updated_at=article_updated_at,
         )
         self.session.add(row)
         self.session.commit()
@@ -1642,6 +1648,9 @@ def publication_to_dict(publication: Publication) -> dict:
         "url": publication.url,
         "site_url": publication.site_url or "",
         "audio_url": publication.audio_url or None,
+        "article_updated_at": (
+            publication.article_updated_at.isoformat() if publication.article_updated_at else None
+        ),
         "error": publication.error,
         "published_at": (
             publication.published_at.isoformat() if publication.published_at else None

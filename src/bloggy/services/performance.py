@@ -456,6 +456,7 @@ class PerformanceService:
             body_md = _strip_duplicate_h1(display_markdown(article.markdown), title)
             content = markdown_to_html(body_md)
             article_id = article.id
+            article_updated_at = article.updated_at
             excerpt = article.summary or None
             tags = list(article.tags or [])
             category = article.category or None
@@ -489,9 +490,12 @@ class PerformanceService:
                     mode="manual",
                     status="published",
                     url=clean_url,
+                    article_updated_at=article_updated_at,
                 )
                 if article is not None:
-                    ArticleRepository(session, self.tenant_id).update(article, status="published")
+                    ArticleRepository(session, self.tenant_id).update(
+                        article, status="published", touch=False
+                    )
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None and run.status in (
                     "article_ready",
@@ -661,6 +665,7 @@ class PerformanceService:
                 wp_post_id=result.get("id"),
                 url=result.get("link"),
                 site_url=resolved_site_url,
+                article_updated_at=article_updated_at,
             )
             if audio_url:
                 PublicationRepository(session, self.tenant_id).update(
@@ -672,7 +677,9 @@ class PerformanceService:
             if mode == "publish" or keep_live:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if article is not None:
-                    ArticleRepository(session, self.tenant_id).update(article, status="published")
+                    ArticleRepository(session, self.tenant_id).update(
+                        article, status="published", touch=False
+                    )
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None and run.status in (
                     "article_ready",

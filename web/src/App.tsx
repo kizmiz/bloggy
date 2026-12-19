@@ -126,6 +126,8 @@ type Publication = {
   error: string | null;
   published_at?: string | null;
   audio_url?: string | null;
+  stale_article?: boolean;
+  stale_audio?: boolean;
 };
 type FeedbackCategoryOption = {
   key: string;
@@ -4344,6 +4346,15 @@ export default function App() {
                             <div className="mt-3">{narrationHint}</div>
                           ) : null}
                           <p className="mt-3 text-sm text-[var(--body)]">{publicationLine}</p>
+                          {publication && (publication.stale_article || publication.stale_audio) ? (
+                            <p className="mt-1 text-xs text-[var(--muted)]">
+                              {publication.stale_article && publication.stale_audio
+                                ? "The draft and the narration changed since the last publish. Update the post to match."
+                                : publication.stale_article
+                                  ? "The draft changed since the last publish. Update the post to match."
+                                  : "A new narration is ready. Update the post to use it."}
+                            </p>
+                          ) : null}
                           {showPublicationError ? (
                             <InlineError message={detail.publication?.error} />
                           ) : null}
