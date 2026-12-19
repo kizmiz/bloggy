@@ -143,7 +143,31 @@ test("init → research accept → draft → feedback → refine → video", asy
 
   // Back to the run and render the video.
   await page.getByRole("button", { name: "Research", exact: true }).click();
+  // One voice list serves narration and the video voice-over (the fake daemon has no TTS key).
+  await page.route("**/api/v1/connectors/tts/voices*", (route) =>
+    route.fulfill({
+      json: {
+        connected: true,
+        provider: "elevenlabs",
+        default_voice: "ada",
+        voices: [
+          { id: "ada", name: "Ada", description: "" },
+          { id: "ben", name: "Ben", description: "" },
+        ],
+        error: null,
+      },
+    }),
+  );
   await page.getByRole("tab", { name: "Voice and video" }).click();
+  const narrationVoice = page.getByRole("combobox", { name: "Voice", exact: true });
+  await expect(narrationVoice.locator("option", { hasText: "Ben" })).toHaveCount(1);
+  await narrationVoice.selectOption("ben");
+  const sync = page.getByRole("checkbox", { name: "Sync voice-over audio with video" });
+  await sync.check();
+  // The voice-over follows the narration voice and shows names, not ids.
+  await expect(page.locator("select").filter({ hasText: "Ada" }).last()).toHaveValue("ben");
+  await sync.uncheck();
+  await page.unroute("**/api/v1/connectors/tts/voices*");
   await expect(page.getByRole("button", { name: "Render video" })).toBeVisible();
   await page.getByRole("button", { name: "Render video" }).click();
   await expect(page.locator('video[src*="kind=final"]')).toBeVisible({ timeout: 15_000 });

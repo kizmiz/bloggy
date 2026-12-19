@@ -414,6 +414,11 @@ function shorten(text: string, limit: number): string {
   return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
 }
 
+const TTS_PROVIDER_NAMES: Record<string, string> = {
+  elevenlabs: "ElevenLabs",
+  fish: "Fish Audio",
+};
+
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
@@ -2081,6 +2086,7 @@ export default function App() {
         body: JSON.stringify({
           voice: audioVoice,
           script: audioScript || null,
+          provider: ttsVoices?.connected && ttsVoices.provider ? ttsVoices.provider : null,
         }),
       });
       await loadDetail(selectedId);
@@ -2562,8 +2568,28 @@ export default function App() {
   const storyboardScenes = detail?.article?.storyboard?.scenes ?? [];
   const video = detail?.video ?? null;
   const videoActive = ["queued", "rendering", "preview_ready"].includes(video?.status ?? "");
+  // Load the shared voice list when the Voice and video view opens.
+  useEffect(() => {
+    if (runView !== "media" || ttsVoicesLoading) return;
+    // Ask again each time the view opens until a provider answers with voices.
+    if (!ttsVoices?.connected || !ttsVoices.voices.length) void loadTtsVoices();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runView]);
+
   const audio = detail?.audio ?? null;
   const audioActive = ["queued", "synthesizing", "scripting"].includes(audio?.status ?? "");
+  // One voice list serves narration and the video voice-over, so both can use the same voice.
+  const voiceOptions = ttsVoices?.connected ? ttsVoices.voices : [];
+  const voiceName = (id: string) => {
+    const match = voiceOptions.find((v) => v.id === id);
+    return match?.name || id;
+  };
+  const ttsProviderName = ttsVoices?.provider
+    ? TTS_PROVIDER_NAMES[ttsVoices.provider] || ttsVoices.provider
+    : "ElevenLabs";
+  const narrationVoiceDiffers = Boolean(
+    videoIncludeAudio && audio?.has_audio && audio.voice && videoVoiceId && audio.voice !== videoVoiceId,
+  );
   const wpBlocked = Boolean(
     wpCheck && (wpCheck.ok === false || wpCheck.can_publish === false),
   );
@@ -3649,18 +3675,46 @@ export default function App() {
                         </div>
                         <div className="mt-3 flex flex-wrap items-end gap-3">
                           <span className="flex items-center gap-2 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]">
-                            <ElevenLabsIcon size={18} />
-                            ElevenLabs
+                            {!ttsVoices?.provider || ttsVoices.provider === "elevenlabs" ? (
+                              <ElevenLabsIcon size={18} />
+                            ) : null}
+                            {ttsProviderName}
                           </span>
-                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                            Voice id
-                            <input
-                              value={audioVoice}
-                              onChange={(event) => setAudioVoice(event.target.value)}
-                              placeholder="voice id"
-                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
-                            />
-                          </label>
+                          {voiceOptions.length ? (
+                            <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                              Voice
+                              <select
+                                value={audioVoice}
+                                onChange={(event) => {
+                                  const next = event.target.value;
+                                  setAudioVoice(next);
+                                  // Voice and video go together: the voice-over follows.
+                                  if (voiceOptions.some((v) => v.id === next)) setVideoVoiceId(next);
+                                }}
+                                className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
+                              >
+                                {audioVoice && !voiceOptions.some((v) => v.id === audioVoice) ? (
+                                  <option value={audioVoice}>{audioVoice}</option>
+                                ) : null}
+                                {!audioVoice ? <option value="">Choose a voice</option> : null}
+                                {voiceOptions.map((v) => (
+                                  <option key={v.id} value={v.id}>
+                                    {v.name || v.id}
+                                  </option>
+                                ))}
+                              </select>
+                            </label>
+                          ) : (
+                            <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                              Voice id
+                              <input
+                                value={audioVoice}
+                                onChange={(event) => setAudioVoice(event.target.value)}
+                                placeholder="voice id"
+                                className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
+                              />
+                            </label>
+                          )}
                           <button
                             onClick={() => setTab("connectors")}
                             className="pb-2 text-xs text-[var(--blue)] underline underline-offset-4"
@@ -3955,7 +4009,7 @@ export default function App() {
                                   >
                                     {ttsVoices.voices.map((v) => (
                                       <option key={v.id} value={v.id}>
-                                        {v.name ? `${v.name} (${v.id})` : v.id}
+                                        {v.name || v.id}
                                       </option>
                                     ))}
                                   </select>
@@ -3966,6 +4020,18 @@ export default function App() {
                                   >
                                     Refresh voices
                                   </button>
+                                  {narrationVoiceDiffers && audio ? (
+                                    <span className="flex flex-wrap items-center gap-2 text-[var(--muted)]">
+                                      The narration uses {voiceName(audio.voice)}.
+                                      <button
+                                        type="button"
+                                        onClick={() => setVideoVoiceId(audio.voice)}
+                                        className="text-[var(--blue)] underline underline-offset-4"
+                                      >
+                                        Use the same voice
+                                      </button>
+                                    </span>
+                                  ) : null}
                                 </div>
                               ) : (
                                 <div className="flex w-full flex-wrap items-center gap-2">
