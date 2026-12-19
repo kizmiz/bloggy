@@ -32,12 +32,16 @@ Every topic starts as a research run:
    claims and uncertainties. Accept it to draft, or reject it with suggested reasons and a note.
    Sources can be kept or dropped individually.
 2. **Article gate** — the Drafter writes the article, the SEO/AEO specialist reviews it and the
-   Drafter revises (up to 2 rounds by default). Accept or reject the draft, leave section notes, or
-   comment on storyboard scenes.
+   Drafter revises (up to 2 rounds by default). Accept or reject the draft, give feedback on any
+   section in place, or comment on storyboard scenes.
 
 Every decision (research verdict, source choice, section/scene note, article verdict) is recorded
 as feedback. The Refiner turns that feedback into learned prompt fragments after each decision,
-unless you disable auto-refine.
+unless you disable auto-refine. Each instruction holds one idea, so you can review them one by one.
+
+You stay in charge of what was learned: on the Prompts tab (or with `bloggy prompts add`, `edit`
+and `retire`) you can write a standing instruction in your own words, reword one, or retire it.
+Instructions you write are marked as yours, and the Refiner does not reword or retire them.
 
 Decisions are weighted rather than treated equally. With an `OPENROUTER_API_KEY` (in `.env`, the
 environment, keychain, or `bloggy init --openrouter-api-key <key>`), Bloggy asks the decision model
@@ -61,11 +65,16 @@ the Write tab or pass `--direct-draft` to `bloggy new`.
 
 - **Write** — one composer: type a topic, attach images/documents as references, optionally draft
   directly.
-- **Research** — run list, newsroom strip with the agents and live wire, brief/article views,
-  sources, section notes, storyboard, per-scene notes, video render controls and player.
+- **Research** — the run list (Active, Rejected, Published, All) and one run at a time in four
+  views: **Research** (brief, sources, verdict), **Draft** (the article, feedback on any section
+  in place, verdict), **Voice and video** (narration, storyboard, per-scene notes, render and
+  player) and **Publish** (WordPress, performance, edit proposals, downloads). The desk bar at the
+  bottom shows what the newsroom is doing and offers "Give your verdict" when a brief or draft is
+  waiting for you.
 - **Activity** — the full one-line event wire.
 - **Costs** — total spend, tokens, per-agent bars and per-run breakdown.
-- **Prompts** — active learned instructions and the git-like commit history with checkout.
+- **Prompts** — active learned instructions (write, edit or retire them) and the git-like
+  commit history with checkout.
 
 The UI reconnects automatically after a daemon restart, backfills missed events, and resyncs when
 the tab becomes visible again.
@@ -135,13 +144,20 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
 - **Training export**: `bloggy train export --format jsonl|anthropic|openai [--status approved]
   --out file.jsonl` builds instruction, revision and preference pairs locally; rejected drafts
   only appear as preference negatives, never as targets.
-- **WordPress and performance**: connect with either REST (`bloggy wordpress connect --url ...
-  --username ... --app-password ...`) or WP-CLI (`bloggy wordpress connect --mode cli [--path
-  /var/www/wordpress] [--ssh user@host]`), or answer the WordPress prompt in `bloggy init`. The
-  web UI has a WordPress sign-in card in the Publish section. Publish with `bloggy publish <run>
+- **WordPress and performance**: sign in through your own site. `bloggy wordpress connect --url
+  <site>` (or "Approve Bloggy on WordPress" on the Connectors page) opens your site's approval
+  page; approve it there and paste the Application Password WordPress shows. An account password
+  will not work. Bloggy tests the sign-in before saving it and tells you if the user can only
+  save drafts. Scripts can pass `--username` and `--app-password` instead, and WP-CLI installs use
+  `bloggy wordpress connect --mode cli [--path /var/www/wordpress] [--ssh user@host]`.
+  `bloggy wordpress status --check` (and the Publish view) reports whether the saved sign-in
+  still works before you publish. Publish with `bloggy publish <run>
   --target wordpress --mode draft|publish` (or `--target manual --url ...` to mark published).
   WordPress publishing sends the excerpt, category, tags (created if missing) and SEO meta
-  (Yoast/Rank Math description and focus keyword) with the post.
+  (Yoast/Rank Math description and focus keyword) with the post. When the run has narration,
+  the post gets an audio player at the top; the video stays on your machine. Raw `<script>` or
+  JSON-LD blocks a draft may contain are never published; the parsed structured data is in the
+  export bundle as `seo/structured-data.json`.
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
   `--refresh` reads view counts from WordPress once you install the small
   `wordpress/bloggy-stats.php` plugin (copy it into `wp-content/mu-plugins/`). It reads Jetpack

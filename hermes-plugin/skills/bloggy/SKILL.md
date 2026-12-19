@@ -25,12 +25,17 @@ learn from every decision.
    Record decisions with `bloggy_submit_feedback` (targets: `article`, `section`, `source`,
    `scene`, `audio`, `research`) and `bloggy_accept_article` / `bloggy_reject_article`.
 7. `bloggy_refine(run_id)` (or automatic refinement) turns the feedback into learned prompt commits.
+   `bloggy_list_instructions` shows what was learned. Only when the editor asks, correct it with
+   `bloggy_add_instruction` (a standing order in their words), `bloggy_edit_instruction` or
+   `bloggy_retire_instruction`.
 8. Browse the ontology with `bloggy_taxonomy` and filter runs with
    `bloggy_list_runs(category=..., tag=..., verdict=...)`; fix scopes before drafting with
    `bloggy_set_brief_scopes`.
-9. Optional extras: `bloggy_render_video`, `bloggy_synthesize_audio`, `bloggy_publish`,
-   `bloggy_record_metrics`, `bloggy_generate_proposals`, `bloggy_apply_proposal`,
-   `bloggy_export_training`.
+9. Optional extras: `bloggy_render_video` (pairs with the narration voice when one exists),
+   `bloggy_synthesize_audio`, `bloggy_download_audio`, `bloggy_export_article`,
+   `bloggy_export_bundle`, `bloggy_wordpress_check` (run it before `bloggy_publish`),
+   `bloggy_publish`, `bloggy_record_metrics`, `bloggy_refresh_all_metrics`,
+   `bloggy_generate_proposals`, `bloggy_apply_proposal`, `bloggy_export_training`.
 
 ## Feedback vocabulary
 

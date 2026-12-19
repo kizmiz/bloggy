@@ -81,7 +81,7 @@ bloggy article-reject 2 --reason "Lede is slow" --comment "Answer first"
 bloggy feedback 2 --target section --target-id <block-id> --comment "Name the query"
 bloggy versions 2
 bloggy export 2 --out draft.md               # Markdown + YAML frontmatter
-bloggy export 2 --bundle --out bundle/       # article + storyboard + metadata + video assets
+bloggy export 2 --bundle --out bundle/       # article, storyboard, metadata, narration, video
 bloggy delete 1                              # hides it; learning data is kept
 bloggy list
 
@@ -89,18 +89,25 @@ bloggy list
 bloggy costs
 bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-change
 bloggy prompts refine 2
+bloggy prompts add "Open with a worked example." --role drafter   # your own standing order
+bloggy prompts edit 3 "New wording" | retire 3                    # correct what was learned
 
 # M6 integrations
 bloggy tts setup                          # ElevenLabs CLI login or ELEVENLABS_API_KEY
 bloggy audio 2 --provider elevenlabs --voice <voice-id> --wait
 bloggy audio-script 2 --generate | --file script.txt
+bloggy audio-download 2 --out narration.mp3   # narration, or the video's voice-over
 bloggy train export --format jsonl --out training.jsonl
+bloggy wordpress connect --url https://site   # opens "Approve Bloggy" on your site, then
+                                               # asks for the Application Password it shows
 bloggy wordpress connect --url https://site --username editor --app-password <app-password>
 bloggy wordpress connect --mode cli --path /var/www/wordpress  # or --ssh user@host
+bloggy wordpress status --check               # does the saved sign-in work, and can it publish?
 # Or sign in from the web UI Connectors page (ElevenLabs + WordPress)
 bloggy publish 2 --target wordpress --mode publish   # sends excerpt, tags, category, SEO meta
 bloggy publish 2 --target manual --url https://site/post
 bloggy metrics 2 --views 120 --clicks 4 --impressions 500
+bloggy metrics-refresh                        # pull WordPress stats for every live post
 bloggy proposals generate 2 | list 2 | apply <id>
 bloggy digest
 bloggy telegram link | status | unlink

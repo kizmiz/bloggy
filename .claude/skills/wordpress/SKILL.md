@@ -23,11 +23,19 @@ plugin/connector exposes them.
 1. Prefer **WP-CLI** when `wp` is available (Bloggy installs it with Homebrew or the curl phar
    during `bloggy init`):
    - `bloggy wordpress connect --mode cli --path /var/www/wordpress` (or `--ssh user@host`).
-2. Otherwise use the REST API with an application password:
-   - `bloggy wordpress connect --url https://site.example --username editor --app-password ...`
-   - Store the password only in the OS keychain / Bloggy secrets; never print it or commit `.env`.
+2. Otherwise use the REST API. WordPress only accepts an **Application Password** here, never
+   the account password:
+   - The user runs `bloggy wordpress connect --url https://site.example`. It opens the site's
+     "Approve Bloggy" page; they approve it and paste the Application Password WordPress shows.
+   - As an agent (no terminal prompt), `bloggy --json wordpress connect --url ...` returns
+     `authorize_url` instead of prompting. Give the user that link, then finish with
+     `--username ... --app-password ...` once they have the password. Never ask them to paste
+     the password into chat if they can run the command themselves.
+   - Bloggy tests the sign-in before saving it. Store the password only in the OS keychain /
+     Bloggy secrets; never print it or commit `.env`.
 3. The same sign-in lives in the web UI **Connectors** page (WordPress card).
-4. Check with `bloggy wordpress status` (or `GET /api/v1/wordpress/status`).
+4. Before publishing, run `bloggy wordpress status --check` (MCP: `bloggy_wordpress_check`). It
+   exits 1 when the saved sign-in is rejected or the user can only save drafts, and says why.
 
 ## Publish from Bloggy
 
