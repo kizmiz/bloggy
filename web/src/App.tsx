@@ -4977,8 +4977,8 @@ export default function App() {
                                                   : ` on ${decision.run_title || `run ${decision.run_id}`}`}
                                               </button>
                                               {note ? (
-                                                <span className="text-[var(--body)]">
-                                                  : “{note.length > 160 ? `${note.slice(0, 159)}…` : note}”
+                                                <span className="block text-[var(--body)]">
+                                                  “{note.length > 160 ? `${note.slice(0, 159)}…` : note}”
                                                 </span>
                                               ) : null}
                                             </li>
