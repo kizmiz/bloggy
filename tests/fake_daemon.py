@@ -11,6 +11,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+# A test daemon must never read, overwrite or delete the developer's real keychain entries.
+os.environ["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
+
 ROOT = Path(__file__).resolve().parents[1]
 for path in (ROOT / "tests", ROOT / "src"):
     if str(path) not in sys.path:

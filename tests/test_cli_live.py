@@ -28,6 +28,8 @@ class LiveCli:
         self.env = os.environ.copy()
         self.env["BLOGGY_HOME"] = str(home)
         self.env["BLOGGY_IGNORE_DOTENV"] = "1"
+        # The CLI and fake daemon run as real subprocesses: keep them off the OS keychain.
+        self.env["PYTHON_KEYRING_BACKEND"] = "keyring.backends.fail.Keyring"
         self.env["BLOGGY_DISABLE_TELEGRAM"] = "1"
         self.env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + self.env.get("PYTHONPATH", "")
         self.process: subprocess.Popen | None = None
@@ -324,8 +326,9 @@ def test_live_mcp_export_tools(
 
 def test_live_wordpress_connect_json_never_prompts(live: LiveCli) -> None:
     # Agents pipe stdin and use --json: they must get the approval URL, not a prompt hang.
-    result = live.cli("--json", "wordpress", "connect", "--url", "https://mlexplained.blog",
+    # `.invalid` never resolves, so no real site is contacted; the fallback URL is used.
+    result = live.cli("--json", "wordpress", "connect", "--url", "https://bloggy-test.invalid",
                       "--no-browser", expect=1)
     payload = json.loads(result.stdout)
     assert payload["needs"] == "app_password"
-    assert payload["authorize_url"].startswith("https://mlexplained.blog/wp-admin/")
+    assert payload["authorize_url"].startswith("https://bloggy-test.invalid/wp-admin/")

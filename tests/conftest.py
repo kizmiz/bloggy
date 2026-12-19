@@ -6,11 +6,27 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
+# Subprocesses started by tests (CLI, fake daemon) inherit this and can never reach the
+# developer's OS keychain: keyring raises and Bloggy falls back to its file store under
+# the test's temporary BLOGGY_HOME.
+ISOLATED_KEYRING_BACKEND = "keyring.backends.fail.Keyring"
+
 
 @pytest.fixture(autouse=True)
-def _isolated_keychain(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict]:
-    """Never read or write the developer's real OS keychain from tests."""
+def _isolated_keychain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory
+) -> Iterator[dict]:
+    """Never read or write the developer's real keychain, home or .env from tests.
+
+    In-process code gets an in-memory keychain; every test also gets a throwaway
+    BLOGGY_HOME (so `~/.bloggy/secrets.json` and the real config are never read) and
+    ignores `.env` files unless a test opts back in.
+    """
     import keyring
+
+    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", ISOLATED_KEYRING_BACKEND)
+    monkeypatch.setenv("BLOGGY_HOME", str(tmp_path_factory.mktemp("isolated-home")))
+    monkeypatch.setenv("BLOGGY_IGNORE_DOTENV", "1")
 
     store: dict[tuple[str, str], str] = {}
 
