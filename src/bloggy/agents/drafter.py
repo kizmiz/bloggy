@@ -22,6 +22,8 @@ Write the article from the approved research brief.
 
 Rules:
 - Markdown only. Open with a short lede, then sections with clear headings.
+- No raw HTML, `<script>` tags or JSON-LD: they print as visible text when published. Write an
+  FAQ as visible questions and answers.
 - Defend the thesis. Do not turn it into a survey.
 - Use only facts from the brief and its sources. Never invent a statistic, quote or URL.
 - `editor_references` in the brief are the editor's own documents; facts there are usable.

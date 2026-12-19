@@ -83,7 +83,9 @@ from bloggy.services.decision_weights import (
 )
 from bloggy.services.export import (
     embed_storyboard,
+    extract_structured_data,
     render_article_document,
+    strip_script_blocks,
     strip_storyboard_fence,
 )
 from bloggy.services.prompts import PromptStore
@@ -275,7 +277,7 @@ def extract_article_sections(
     markdown: str, blocks: list[dict[str, Any]] | None = None
 ) -> list[dict[str, str]]:
     """Return ordered article sections with stable id, heading, markdown and plain text."""
-    body = strip_storyboard_fence(markdown or "").strip()
+    body = strip_script_blocks(strip_storyboard_fence(markdown or "")).strip()
     if not body:
         return []
     headings_by_id = {
@@ -2718,6 +2720,9 @@ class ResearchService:
             references = ReferenceRepository(session, self.tenant_id).list_for_run(run_id)
             article_dict = article_to_dict(article)
             video_dict = video_to_dict(video) if video else None
+            # JSON-LD the drafter embedded is kept out of the article body and shipped as
+            # its own file, for sites that can add structured data themselves.
+            structured_data = extract_structured_data(article.markdown or "")
             metadata = {
                 "run_id": run.id,
                 "topic": run.topic,
@@ -2734,6 +2739,18 @@ class ResearchService:
                 ],
                 "video": video_dict,
                 "audio": audio_meta,
+                "structured_data": (
+                    {
+                        "file": "seo/structured-data.json",
+                        "types": [
+                            str(item.get("@type") or "")
+                            for item in structured_data
+                            if isinstance(item, dict)
+                        ],
+                    }
+                    if structured_data
+                    else None
+                ),
                 "manim_credit": MANIM_CREDIT,
             }
             reference_files = [
@@ -2756,6 +2773,16 @@ class ResearchService:
                 "metadata.json",
                 json.dumps(metadata, indent=2, ensure_ascii=False, default=str) + "\n",
             )
+            if structured_data:
+                archive.writestr(
+                    "seo/structured-data.json",
+                    json.dumps(
+                        structured_data[0] if len(structured_data) == 1 else structured_data,
+                        indent=2,
+                        ensure_ascii=False,
+                    )
+                    + "\n",
+                )
             if subtitles_srt:
                 archive.writestr("video/subtitles.srt", subtitles_srt)
             if audio_file:

@@ -41,9 +41,82 @@ def embed_storyboard(markdown: str, storyboard: dict[str, Any] | None) -> str:
     return f"{base}\n\n{fence}\n"
 
 
+_CODE_FENCE = re.compile(r"^\s{0,3}(`{3,}|~{3,})")
+# Closed <script> blocks only, and never one opened inside inline code: an article may
+# legitimately mention `<script>` in prose, and an unclosed tag must not eat the article.
+_SCRIPT_BLOCK = re.compile(r"(?<!`)<script\b[^>]*>.*?</script\s*>", re.DOTALL | re.IGNORECASE)
+_JSON_LD_BLOCK = re.compile(
+    r"(?<!`)<script\b[^>]*type\s*=\s*[\"']application/ld\+json[\"'][^>]*>(.*?)</script\s*>",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def _prose_segments(markdown: str) -> list[tuple[bool, str]]:
+    """Split Markdown into (is_code_fence, text) runs so code samples are left alone."""
+    segments: list[tuple[bool, str]] = []
+    buffer: list[str] = []
+    fence: str | None = None
+    for line in (markdown or "").splitlines(keepends=True):
+        match = _CODE_FENCE.match(line)
+        if fence is None:
+            if match:
+                if buffer:
+                    segments.append((False, "".join(buffer)))
+                buffer = [line]
+                fence = match.group(1)
+            else:
+                buffer.append(line)
+            continue
+        buffer.append(line)
+        closes = (
+            match is not None
+            and match.group(1)[0] == fence[0]
+            and len(match.group(1)) >= len(fence)
+            and line.strip() == match.group(1)
+        )
+        if closes:
+            segments.append((True, "".join(buffer)))
+            buffer = []
+            fence = None
+    if buffer:
+        segments.append((fence is not None, "".join(buffer)))
+    return segments
+
+
+def strip_script_blocks(markdown: str) -> str:
+    """Remove raw <script> blocks, such as model-written JSON-LD, outside code samples.
+
+    Markdown renderers and WordPress print such a block as visible text, so it must never
+    reach readers, the narrator or a published post.
+    """
+    if "<script" not in (markdown or "").lower():
+        return markdown or ""
+    parts = [
+        text if is_code else _SCRIPT_BLOCK.sub("", text)
+        for is_code, text in _prose_segments(markdown)
+    ]
+    return re.sub(r"\n{3,}", "\n\n", "".join(parts))
+
+
+def extract_structured_data(markdown: str) -> list[Any]:
+    """Parse the JSON-LD blocks embedded in an article (invalid JSON is skipped)."""
+    found: list[Any] = []
+    if "<script" not in (markdown or "").lower():
+        return found
+    for is_code, text in _prose_segments(markdown):
+        if is_code:
+            continue
+        for match in _JSON_LD_BLOCK.finditer(text):
+            try:
+                found.append(json.loads(match.group(1).strip()))
+            except ValueError:
+                continue
+    return found
+
+
 def display_markdown(markdown: str) -> str:
-    """Markdown ready for readers: markers and storyboard fence removed."""
-    return strip_block_markers(strip_storyboard_fence(markdown))
+    """Markdown ready for readers: markers, storyboard fence and script blocks removed."""
+    return strip_block_markers(strip_script_blocks(strip_storyboard_fence(markdown)))
 
 
 def _yaml_scalar(value: Any) -> str:
@@ -87,7 +160,7 @@ def markdown_to_html(markdown: str) -> str:
 
 def render_article_document(article: dict[str, Any]) -> str:
     """Full export: YAML frontmatter plus Markdown with markers stripped."""
-    body = strip_block_markers(strip_storyboard_fence(article.get("markdown") or ""))
+    body = display_markdown(article.get("markdown") or "")
     storyboard = article.get("storyboard") or {}
     fence = storyboard_fence(storyboard)
     if fence:

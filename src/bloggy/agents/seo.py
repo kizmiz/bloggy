@@ -25,7 +25,8 @@ Look at:
 - Heading structure: scannable, specific, no vague labels.
 - Intent coverage: the questions a reader would arrive with, answered in order.
 - Quotable claims: one clear sentence per key point that an answer engine can lift.
-- Internal links, FAQ or schema suggestions where they genuinely help.
+- Internal links or a visible FAQ section where they genuinely help. The article is plain
+  Markdown, so never ask for JSON-LD, schema markup or other raw HTML.
 - Keyword stuffing, vague adjectives, hedging, and any claim that outruns its source.
 
 Return a score out of 10, a short summary, concrete issues with the section they belong to and a

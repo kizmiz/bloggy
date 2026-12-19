@@ -1652,3 +1652,112 @@ def test_wordpress_authorize_uses_home_for_rest_base(monkeypatch) -> None:
     assert info["authorize_url"].startswith(
         "https://example.com/wp/wp-admin/authorize-application.php?"
     )
+
+
+_FAQ_JSON_LD = (
+    '<script type="application/ld+json">\n'
+    '{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[\n'
+    '{"@type":"Question","name":"Why does order matter?",'
+    '"acceptedAnswer":{"@type":"Answer","text":"A cache matches an exact prefix."}}]}\n'
+    "</script>"
+)
+
+
+def test_script_blocks_are_stripped_but_code_samples_survive() -> None:
+    from bloggy.services.export import (
+        display_markdown,
+        extract_structured_data,
+        strip_script_blocks,
+    )
+
+    markdown = (
+        "Wrap it in `<script>` tags when you must.\n\n"
+        "```html\n<script>console.log('kept')</script>\n```\n\n"
+        f"## FAQ\n\n**Why?** Because.\n\n{_FAQ_JSON_LD}\n\n"
+        "An unclosed <script> tag must not swallow the rest.\n"
+    )
+    cleaned = strip_script_blocks(markdown)
+    assert "ld+json" not in cleaned and "FAQPage" not in cleaned
+    # Inline mentions, code samples and unclosed tags are left alone.
+    assert "`<script>` tags when you must" in cleaned
+    assert "<script>console.log('kept')</script>" in cleaned
+    assert "An unclosed <script> tag must not swallow the rest." in cleaned
+    assert "**Why?** Because." in cleaned
+    assert "ld+json" not in display_markdown(markdown)
+
+    data = extract_structured_data(markdown)
+    assert len(data) == 1 and data[0]["@type"] == "FAQPage"
+    # Invalid JSON-LD is skipped rather than raising.
+    assert extract_structured_data('<script type="application/ld+json">{oops</script>') == []
+    assert strip_script_blocks("No scripts here.") == "No scripts here."
+
+
+def test_json_ld_never_reaches_readers_wordpress_or_the_narrator(db: str, home: Path) -> None:
+    import zipfile
+    from io import BytesIO
+
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import ArticleRepository
+
+    assets = LocalAssetStore(home / "assets")
+    research = _research(db, assets=assets)
+    run_id = _drafted_run(db, research)
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        assert article is not None
+        head, sep, tail = article.markdown.rpartition("<!-- /bloggy:block -->")
+        assert sep, "expected a closing block marker in the drafted article"
+        article.markdown = f"{head}\n\n{_FAQ_JSON_LD}\n{sep}{tail}"
+        session.commit()
+
+    # The page view: no section shows the script as body text.
+    detail = research.get_run(run_id)
+    assert all("ld+json" not in sec["markdown"] for sec in detail["article"]["sections"])
+    assert all("FAQPage" not in sec["text"] for sec in detail["article"]["sections"])
+
+    # WordPress: the post body carries neither a script nor its escaped text.
+    wp = FakeWordPress()
+    config = _config()
+    config.wordpress_url = "https://site.example"
+    config.wordpress_username = "editor"
+    performance = PerformanceService(
+        config=config,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: wp,
+        assets=assets,
+    )
+    published = performance.publish(run_id, target="wordpress", mode="draft")
+    assert published["status"] == "draft"
+    html = wp.published[0][1]
+    assert "script" not in html and "ld+json" not in html and "FAQPage" not in html
+    assert "Why order matters" in html
+
+    # Exports: clean Markdown, with the structured data shipped as its own bundle file.
+    assert "ld+json" not in research.export_article(run_id)
+    with zipfile.ZipFile(BytesIO(research.export_bundle(run_id)), "r") as archive:
+        assert "ld+json" not in archive.read("article.md").decode()
+        schema = json.loads(archive.read("seo/structured-data.json"))
+        assert schema["@type"] == "FAQPage"
+        metadata = json.loads(archive.read("metadata.json"))
+        assert metadata["structured_data"] == {
+            "file": "seo/structured-data.json",
+            "types": ["FAQPage"],
+        }
+
+    # The narrator is handed the readable article, not the JSON.
+    captured: dict = {}
+
+    def narrator(**kwargs):
+        captured.update(kwargs)
+        return _fake_narrator(**kwargs)
+
+    audio = AudioService(
+        config=_config(),
+        narrator=narrator,
+        provider_factory=lambda name, cfg: FakeTTS(),
+        assets=assets,
+    )
+    audio.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    _wait_audio(audio, run_id, "ready")
+    assert "ld+json" not in json.dumps(captured, default=str)
+    assert "FAQPage" not in json.dumps(captured, default=str)
