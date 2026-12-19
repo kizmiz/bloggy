@@ -255,14 +255,17 @@ def rest_sign_in(
     app_password: str | None,
     *,
     attempts: int = 3,
+    browser: bool | None = None,
 ) -> tuple[str, str | None, str | None]:
     """Guide the editor through WordPress's "Authorize Application" sign-in.
 
     Opens the site's approval page, where the signed-in user approves Bloggy and WordPress
     shows a new Application Password, then checks the password before it is saved.
     """
+    import sys
     import webbrowser
 
+    from bloggy.core.secrets import get_key
     from bloggy.providers.wordpress import (
         WordPressClient,
         WordPressError,
@@ -274,12 +277,19 @@ def rest_sign_in(
     url = normalize_wordpress_url(url)
     if app_password:
         return url, username, app_password
+    stored = get_key("wordpress")
+    if stored and not typer.confirm(
+        "Replace the saved WordPress Application Password?", default=False
+    ):
+        return url, username or config.wordpress_username, stored
+    open_browser = sys.stdin.isatty() if browser is None else browser
     try:
         info = authorize_application_url(url)
         url = info["site"]
         typer.echo("Approve Bloggy on your WordPress site (sign in there if asked):")
         typer.echo(f"  {info['authorize_url']}")
-        webbrowser.open(info["authorize_url"])
+        if open_browser:
+            webbrowser.open(info["authorize_url"])
         typer.echo("WordPress then shows a new Application Password for Bloggy.")
     except WordPressError as exc:
         typer.echo(f"Could not open the approval page: {exc}")
@@ -295,10 +305,17 @@ def rest_sign_in(
             with WordPressClient(url, username, entered) as client:
                 identity = client.identity()
         except WordPressError as exc:
-            typer.echo(
-                "WordPress did not accept that sign-in. Paste the Application Password from "
-                f"the approval page, not your account password. ({exc})"
-            )
+            if str(exc).startswith(("WordPress 401", "WordPress 403")):
+                typer.echo(
+                    "WordPress did not accept that sign-in. Paste the Application Password "
+                    f"from the approval page, not your account password. ({exc})"
+                )
+                username = None
+                continue
+            # Network or server trouble: the password wasn't tested. Offer to keep it.
+            typer.echo(f"Could not verify the sign-in: {exc}")
+            if typer.confirm("Save it anyway and test when publishing?", default=False):
+                return url, username, entered
             username = None
             continue
         login = identity.get("username") or username

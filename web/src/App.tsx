@@ -1051,14 +1051,17 @@ export default function App() {
   });
   const [wpReauth, setWpReauth] = useState(false);
   const [wpCheck, setWpCheck] = useState<{
-    ok: boolean;
+    ok: boolean | null;
+    reason: string | null;
     can_publish: boolean | null;
     username: string | null;
     problem: string | null;
     url: string | null;
   } | null>(null);
   const [wpChecking, setWpChecking] = useState(false);
-  const [wpNotice, setWpNotice] = useState<string | null>(null);
+  const [wpCheckError, setWpCheckError] = useState<string | null>(null);
+  const [wpAuthorizeUrl, setWpAuthorizeUrl] = useState<string | null>(null);
+  const [wpNotice, setWpNotice] = useState<{ text: string; warning: boolean } | null>(null);
   const selectedRef = useRef<number | null>(null);
   const pairedVoiceRunRef = useRef<number | null>(null);
   selectedRef.current = selectedId;
@@ -1951,12 +1954,29 @@ export default function App() {
       setWpCheck(
         await api(`/api/v1/wordpress/check${refresh ? "?refresh=true" : ""}`),
       );
-    } catch {
+      setWpCheckError(null);
+    } catch (exc) {
       setWpCheck(null);
+      setWpCheckError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setWpChecking(false);
     }
   }, []);
+
+  // Open the Connectors re-sign-in form prefilled from the current connection.
+  function openWpReauth() {
+    setWpForm((form) => ({
+      ...form,
+      mode: wpStatus?.mode === "cli" ? "cli" : "rest",
+      url: form.url || wpStatus?.url || "",
+      username: form.username || wpStatus?.username || "",
+      path: form.path || wpStatus?.path || "",
+      ssh: form.ssh || wpStatus?.ssh || "",
+    }));
+    setWpNotice(null);
+    setWpReauth(true);
+    setTab("connectors");
+  }
   const hasArticle = Boolean(detail?.article);
   const wpConnected = Boolean(wpStatus?.connected);
   useEffect(() => {
@@ -2128,11 +2148,13 @@ export default function App() {
       setWpForm((form) => ({ ...form, app_password: "" }));
       setWpReauth(false);
       void loadWpCheck(true);
-      const who = status.identity?.username || status.username;
-      setWpNotice(
-        status.warning ||
-          (who ? `Signed in to WordPress as ${who}. Publishing is ready.` : null),
-      );
+      if (status.warning) {
+        setWpNotice({ text: status.warning, warning: true });
+      } else if (status.identity?.username) {
+        setWpNotice({ text: `Signed in to WordPress as ${status.identity.username}. Publishing is ready.`, warning: false });
+      } else {
+        setWpNotice({ text: "Connected via WP-CLI.", warning: false });
+      }
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -2148,18 +2170,22 @@ export default function App() {
       setError("Enter your WordPress site URL first.");
       return;
     }
+    setWpAuthorizeUrl(null);
+    setError(null);
     // Open the tab synchronously so the browser doesn't treat it as a pop-up.
     const tab = window.open("about:blank", "_blank");
-    setError(null);
     try {
       const info = await api<{ site: string; authorize_url: string }>(
         `/api/v1/wordpress/authorize?url=${encodeURIComponent(siteUrl)}`,
       );
       setWpForm((form) => ({ ...form, url: info.site }));
       if (tab) {
+        // Cut the opener link so an untrusted site can't reach back into Bloggy.
+        tab.opener = null;
         tab.location.href = info.authorize_url;
       } else {
-        window.open(info.authorize_url, "_blank", "noopener");
+        // The popup was blocked; the post-await open would be blocked too — surface a link.
+        setWpAuthorizeUrl(info.authorize_url);
       }
     } catch (exc) {
       tab?.close();
@@ -2365,40 +2391,55 @@ export default function App() {
   const videoActive = ["queued", "rendering", "preview_ready"].includes(video?.status ?? "");
   const audio = detail?.audio ?? null;
   const audioActive = ["queued", "synthesizing", "scripting"].includes(audio?.status ?? "");
-  const wpBlocked = Boolean(wpCheck && (!wpCheck.ok || wpCheck.can_publish === false));
+  const wpBlocked = Boolean(
+    wpCheck && (wpCheck.ok === false || wpCheck.can_publish === false),
+  );
+  const wpCliMode = wpStatus?.mode === "cli";
   const wpReadiness = wpStatus?.connected ? (
     <span className="flex flex-wrap items-center gap-2 text-xs">
       {wpChecking && !wpCheck ? (
         <span className="text-[var(--muted)]">Checking WordPress sign-in…</span>
-      ) : wpCheck && !wpBlocked ? (
+      ) : wpCheckError ? (
+        <span className="text-[var(--muted)]">
+          Couldn’t check WordPress sign-in ({wpCheckError}).
+        </span>
+      ) : wpCheck && wpBlocked ? (
+        <>
+          <span className="text-[var(--red)]">{wpCheck.problem}</span>
+          {wpCheck.reason === "auth" && !wpCliMode ? (
+            <button
+              type="button"
+              onClick={openWpReauth}
+              className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+            >
+              Sign in again
+            </button>
+          ) : wpCliMode ? (
+            <button
+              type="button"
+              onClick={openWpReauth}
+              className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+            >
+              Manage WP-CLI connection
+            </button>
+          ) : null}
+        </>
+      ) : wpCheck && wpCheck.ok ? (
         <span className="text-[var(--live)]">
           Ready to publish{wpCheck.username ? ` as ${wpCheck.username}` : ""}
         </span>
       ) : wpCheck ? (
-        <>
-          <span className="text-[var(--red)]">{wpCheck.problem}</span>
-          <button
-            type="button"
-            onClick={() => {
-              setWpReauth(true);
-              setTab("connectors");
-            }}
-            className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
-          >
-            Sign in again
-          </button>
-        </>
+        /* The site could not be reached: not tested, so publishing stays enabled. */
+        <span className="text-[var(--muted)]">{wpCheck.problem}</span>
       ) : null}
-      {wpCheck ? (
-        <button
-          type="button"
-          onClick={() => void loadWpCheck(true)}
-          disabled={wpChecking}
-          className="text-[var(--muted)] underline underline-offset-2 hover:text-[var(--ink)] disabled:opacity-40"
-        >
-          {wpChecking ? "Checking…" : "Re-check"}
-        </button>
-      ) : null}
+      <button
+        type="button"
+        onClick={() => void loadWpCheck(true)}
+        disabled={wpChecking}
+        className="text-[var(--muted)] underline underline-offset-2 hover:text-[var(--ink)] disabled:opacity-40"
+      >
+        {wpChecking ? "Checking…" : "Re-check"}
+      </button>
     </span>
   ) : null;
   const videoVoiceoverReady =
@@ -5037,24 +5078,32 @@ export default function App() {
                     {wpStatus.mode !== "cli" && wpStatus.username ? ` as ${wpStatus.username}` : ""}
                   </p>
                   {wpNotice ? (
-                    <p className="mt-2 text-xs text-[var(--live)]">{wpNotice}</p>
+                    <p
+                      className={`mt-2 text-xs ${
+                        wpNotice.warning ? "text-[var(--red)]" : "text-[var(--live)]"
+                      }`}
+                    >
+                      {wpNotice.text}
+                    </p>
                   ) : null}
                   <div className="mt-4 flex items-center gap-3">
-                    {wpStatus.mode !== "cli" ? (
+                    {wpReauth || !wpCliMode ? (
                       <button
                         onClick={() => {
-                          setWpReauth((value) => !value);
-                          setWpForm((form) => ({
-                            ...form,
-                            mode: "rest",
-                            url: form.url || wpStatus.url || "",
-                            username: form.username || wpStatus.username || "",
-                          }));
+                          if (wpReauth) {
+                            setWpReauth(false);
+                          } else {
+                            openWpReauth();
+                          }
                         }}
                         disabled={busy}
                         className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:text-[var(--ink)] disabled:opacity-40"
                       >
-                        {wpReauth ? "Cancel" : "Sign in again"}
+                        {wpReauth
+                          ? "Cancel"
+                          : wpCliMode
+                            ? "Change connection"
+                            : "Sign in again"}
                       </button>
                     ) : null}
                     <button
@@ -5117,6 +5166,20 @@ export default function App() {
                             connection”, then copy the new password.
                           </span>
                         </div>
+                        {wpAuthorizeUrl ? (
+                          <p className="text-xs text-[var(--red)]">
+                            Your browser blocked the new tab —{" "}
+                            <a
+                              href={wpAuthorizeUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-[var(--blue)] underline underline-offset-2"
+                            >
+                              open the WordPress approval page
+                            </a>{" "}
+                            yourself.
+                          </p>
+                        ) : null}
                         <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
                           WordPress username or email
                           <input

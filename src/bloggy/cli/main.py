@@ -1803,6 +1803,23 @@ def wordpress_connect(
             )[1]
         )
         authorize_url = info["authorize_url"]
+        # Non-interactive callers (agents, --json, piped stdin) get the URL, never a prompt.
+        if _json(ctx) or not sys.stdin.isatty():
+            payload = {
+                "needs": "app_password",
+                "site": info.get("site") or url,
+                "authorize_url": authorize_url,
+                "message": (
+                    "Approve Bloggy at authorize_url, then re-run with "
+                    "--app-password and --username."
+                ),
+            }
+            if _json(ctx):
+                typer.echo(json.dumps(payload, indent=2))
+            else:
+                typer.echo(payload["message"], err=True)
+                typer.echo(f"  {authorize_url}", err=True)
+            raise typer.Exit(code=1)
         typer.echo("Approve Bloggy on your WordPress site (sign in there if asked):")
         typer.echo(f"  {authorize_url}")
         if browser:
@@ -1858,15 +1875,17 @@ def wordpress_status(
                 client.request("GET", "/api/v1/wordpress/check?refresh=true", timeout=90.0),
             )[1]
         )
+        ready = bool(result.get("ok")) and not result.get("problem")
         if _json(ctx):
             typer.echo(json.dumps(result, indent=2))
-        elif result.get("ok") and not result.get("problem"):
+        elif ready:
             typer.echo(
                 f"WordPress ready to publish at {result.get('url') or '-'}"
                 f" as {result.get('username') or '-'}."
             )
         else:
             typer.echo(f"WordPress not ready: {result.get('problem') or 'unknown problem'}")
+        if not ready:
             raise typer.Exit(code=1)
         return
     data = _guard(

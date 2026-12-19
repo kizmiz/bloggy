@@ -320,3 +320,12 @@ def test_live_mcp_export_tools(
 
     with pytest.raises(UnexpectedToolError):
         asyncio.run(server.call_tool("bloggy_export_bundle", {"run_id": 999999}))
+
+
+def test_live_wordpress_connect_json_never_prompts(live: LiveCli) -> None:
+    # Agents pipe stdin and use --json: they must get the approval URL, not a prompt hang.
+    result = live.cli("--json", "wordpress", "connect", "--url", "https://mlexplained.blog",
+                      "--no-browser", expect=1)
+    payload = json.loads(result.stdout)
+    assert payload["needs"] == "app_password"
+    assert payload["authorize_url"].startswith("https://mlexplained.blog/wp-admin/")

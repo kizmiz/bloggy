@@ -1190,6 +1190,12 @@ def test_wordpress_setup_falls_back_to_rest(monkeypatch) -> None:
     monkeypatch.setattr(wp_provider, "WordPressClient", FakeClient)
     monkeypatch.setattr(webbrowser, "open", lambda url: opened.append(url) or True)
 
+    class _Tty:
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr("sys.stdin", _Tty())
+
     result = wp_setup.setup_wordpress(_config(), interactive=True)
     assert result["mode"] == "rest"
     assert result["url"] == "https://rest.example"
@@ -1449,7 +1455,9 @@ def test_wordpress_identity_falls_back_when_edit_context_is_refused() -> None:
         client=httpx.Client(transport=httpx.MockTransport(handler)),
     )
     identity = client.identity()
-    assert identity["username"] == "author"
+    # A slug is not a login: never return it as the username.
+    assert identity["username"] is None
+    assert identity["slug"] == "author"
     assert identity["can_publish"] is None
 
     def logged_out(request: httpx.Request) -> httpx.Response:
@@ -1468,6 +1476,23 @@ def test_wordpress_identity_falls_back_when_edit_context_is_refused() -> None:
     with pytest.raises(WordPressError, match="401"):
         client.identity()
 
+    # Transport and server errors raise at once instead of retrying the public profile.
+    calls: list[str] = []
+
+    def server_error(request: httpx.Request) -> httpx.Response:
+        calls.append(request.url.path)
+        return httpx.Response(503, json={"code": "unavailable", "message": "Down"})
+
+    client = WordPressClient(
+        "https://site.example",
+        "author",
+        "xxxx",
+        client=httpx.Client(transport=httpx.MockTransport(server_error)),
+    )
+    with pytest.raises(WordPressError, match="503"):
+        client.identity()
+    assert len(calls) == 1
+
 
 def test_wordpress_check_reports_readiness_before_publishing(db: str) -> None:
     from bloggy.core.config import load_config, save_config
@@ -1484,6 +1509,8 @@ def test_wordpress_check_reports_readiness_before_publishing(db: str) -> None:
                     "WordPress 401: You are not currently logged in.",
                     body={"code": "rest_not_logged_in"},
                 )
+            if state["mode"] == "down":
+                raise WordPressError("Could not reach https://blog.example: timed out")
             return {
                 "username": "maniceet",
                 "can_publish": state["mode"] == "ok",
@@ -1498,10 +1525,13 @@ def test_wordpress_check_reports_readiness_before_publishing(db: str) -> None:
         managing_editor=_fake_managing_editor,
         wordpress_factory=lambda cfg: FakeRest(),
     )
+    # The connect path verifies through this client instead of the network.
+    service.wordpress_rest_client = lambda url, user, password: FakeRest()
 
     # Not connected: a plain-language problem, no network call.
     first = service.wordpress_check()
-    assert first["ok"] is False and "not connected" in first["problem"]
+    assert first["ok"] is False and first["reason"] == "not_connected"
+    assert "not connected" in first["problem"]
     assert state["calls"] == 0
 
     config = load_config()
@@ -1517,12 +1547,108 @@ def test_wordpress_check_reports_readiness_before_publishing(db: str) -> None:
     assert service.wordpress_check() == ready
     assert state["calls"] == 1
 
+    # A changed password (e.g. from another process) misses the cache.
+    store_key("wordpress", "zzzz zzzz zzzz zzzz zzzz zzzz")
+    service.wordpress_check()
+    assert state["calls"] == 2
+
     state["mode"] = "draft_only"
     draft_only = service.wordpress_check(refresh=True)
     assert draft_only["ok"] is True and draft_only["can_publish"] is False
+    assert draft_only["reason"] == "role"
     assert "only save drafts" in draft_only["problem"]
 
     state["mode"] = "rejected"
     rejected = service.wordpress_check(refresh=True)
-    assert rejected["ok"] is False
+    assert rejected["ok"] is False and rejected["reason"] == "auth"
     assert "Sign in again" in rejected["problem"]
+    # Re-connecting clears the cached rejection immediately.
+    calls_before = state["calls"]
+    state["mode"] = "ok"
+    service.wordpress_connect(
+        "https://blog.example",
+        "maniceet",
+        "abcd efgh ijkl mnop qrst uvwx",
+        validate=True,
+    )
+    after_connect = state["calls"]
+    assert after_connect == calls_before + 1  # the connect verification
+    assert service.wordpress_check()["ok"] is True
+    assert state["calls"] == after_connect + 1  # the check re-queried, not cached
+    # Disconnecting clears it too.
+    service.wordpress_disconnect()
+    assert service.wordpress_check()["reason"] == "not_connected"
+
+    # An unreachable site is "unverified", not a rejected sign-in, and is not cached.
+    service.wordpress_connect(
+        "https://blog.example",
+        "maniceet",
+        "abcd efgh ijkl mnop qrst uvwx",
+        validate=True,
+    )
+    state["mode"] = "down"
+    down = service.wordpress_check(refresh=True)
+    assert down["ok"] is None and down["reason"] == "unreachable"
+    assert "Could not reach" in down["problem"]
+    calls = state["calls"]
+    service.wordpress_check()
+    assert state["calls"] == calls + 1
+
+
+def test_wordpress_check_supports_wp_cli_without_identity(
+    db: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import bloggy.services.performance as performance_module
+    from bloggy.core.config import load_config, save_config
+
+    monkeypatch.setattr(performance_module, "_resolve_wp_bin", lambda cfg: "/usr/bin/wp")
+
+    class FakeCli:
+        def __init__(self) -> None:
+            self.me_calls = 0
+
+        def me(self) -> dict:
+            self.me_calls += 1
+            return {"url": "https://blog.example", "version": "WP-CLI 2.11.0"}
+
+        def close(self) -> None:
+            pass
+
+    cli = FakeCli()
+    service = PerformanceService(
+        config=_config(),
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: cli,
+    )
+    config = load_config()
+    config.wordpress_mode = "cli"
+    config.wordpress_url = "https://blog.example"
+    config.wordpress_path = "/var/www/wordpress"
+    save_config(config)
+    result = service.wordpress_check()
+    assert result["ok"] is True and result["can_publish"] is True
+    assert result["mode"] == "cli" and result["reason"] is None
+    assert cli.me_calls == 1
+
+
+def test_wordpress_authorize_uses_home_for_rest_base(monkeypatch) -> None:
+    from bloggy.providers import wordpress as wp_provider
+
+    def fake_get(url, **kwargs):
+        return httpx.Response(
+            200,
+            json={
+                "home": "https://example.com",
+                "url": "https://example.com/wp",
+                "authentication": {"application-passwords": {"endpoints": {}}},
+            },
+            request=httpx.Request("GET", url),
+        )
+
+    monkeypatch.setattr(wp_provider.httpx, "get", fake_get)
+    info = wp_provider.authorize_application_url("example.com")
+    # REST lives under home; the wp-admin approval page lives under siteurl.
+    assert info["site"] == "https://example.com"
+    assert info["authorize_url"].startswith(
+        "https://example.com/wp/wp-admin/authorize-application.php?"
+    )

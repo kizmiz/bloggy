@@ -43,6 +43,11 @@ def _not_logged_in(exc: WordPressError) -> bool:
     )
 
 
+def _is_auth_refusal(exc: WordPressError) -> bool:
+    """True only for HTTP 401/403 responses, not transport or server errors."""
+    return str(exc).startswith(("WordPress 401", "WordPress 403"))
+
+
 APP_NAME = "Bloggy"
 # Stable UUID so WordPress groups every Bloggy password under one application.
 APP_ID = "6f0f3c1e-5b7a-4c2e-9d61-3b8a2f4e7c90"
@@ -60,13 +65,17 @@ def authorize_application_url(site_url: str, *, timeout: float = 20.0) -> dict[s
     if not base:
         raise WordPressError("WordPress site URL is empty.")
     endpoint = ""
+    # `home` (where /wp-json is served) is the REST base; `url` (siteurl, where wp-admin
+    # lives) only builds the fallback authorize endpoint.
     site = base
+    admin_base = base
     try:
         response = httpx.get(f"{base}/wp-json/", timeout=timeout, follow_redirects=True)
         if response.status_code < 400:
             index = response.json()
             if isinstance(index, dict):
-                site = normalize_wordpress_url(str(index.get("url") or "")) or base
+                site = normalize_wordpress_url(str(index.get("home") or "")) or base
+                admin_base = normalize_wordpress_url(str(index.get("url") or "")) or site
                 auth = index.get("authentication") or {}
                 if isinstance(auth, dict):
                     endpoint = str(
@@ -78,7 +87,7 @@ def authorize_application_url(site_url: str, *, timeout: float = 20.0) -> dict[s
     except (httpx.HTTPError, ValueError):
         endpoint = ""
     if not endpoint:
-        endpoint = f"{site}/wp-admin/authorize-application.php"
+        endpoint = f"{admin_base}/wp-admin/authorize-application.php"
     query = urlencode({"app_name": APP_NAME, "app_id": APP_ID})
     return {"site": site, "authorize_url": f"{endpoint}?{query}"}
 
@@ -203,18 +212,22 @@ class WordPressClient:
         """Who the credentials sign in as, and whether that user can publish.
 
         `context=edit` returns the login name, roles and capabilities for the signed-in user;
-        some hosts restrict it, so fall back to the public profile when it is refused.
+        some hosts refuse it, so fall back to the public profile when it is refused. The
+        public profile only has `slug`, which is not a login and must never be saved as one.
+        Transport and server errors are raised at once instead of retried.
         """
         try:
             info = self.me(context="edit")
         except WordPressError as exc:
-            if str(exc).startswith(("WordPress 401", "WordPress 403")) and _not_logged_in(exc):
+            if not _is_auth_refusal(exc) or _not_logged_in(exc):
                 raise
             info = self.me()
         caps = info.get("capabilities") if isinstance(info.get("capabilities"), dict) else None
+        login = info.get("username")
         return {
             "id": info.get("id"),
-            "username": str(info.get("username") or info.get("slug") or ""),
+            "username": str(login) if isinstance(login, str) and login else None,
+            "slug": str(info.get("slug") or ""),
             "name": str(info.get("name") or ""),
             "roles": list(info.get("roles") or []),
             "can_publish": bool(caps.get("publish_posts")) if caps is not None else None,
