@@ -75,6 +75,7 @@ test("init → research accept → draft → feedback → refine → video", asy
     page.locator("li").filter({ hasText: "Learn from recent decisions" }),
   ).toBeVisible();
   await expect(page.getByText("Open with a direct answer.")).toBeVisible();
+  await expect(page.getByText("added in the last update")).toBeVisible();
 
   // Every learned instruction can explain itself: its reason and the decisions behind it.
   const learned = page.locator("li").filter({ hasText: "Open with a direct answer." });

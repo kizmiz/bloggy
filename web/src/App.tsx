@@ -404,6 +404,18 @@ function learningChangeSummary(last: LearningStatus["last"]): string {
   if (last.retired) parts.push(`${last.retired} retired`);
   return parts.join(", ");
 }
+// How the last update touched one instruction: "added", "revised" or "".
+function lastUpdateChange(
+  last: LearningStatus["last"],
+  fragmentId: number,
+): "added" | "revised" | "" {
+  if (!last || last.type !== "refined") return "";
+  const change = last.changes.find((item) => item.id === fragmentId);
+  if (!change) return "";
+  if (change.op === "added") return "added";
+  if (change.op === "revised") return "revised";
+  return "";
+}
 type EventItem = {
   id: number;
   type: string;
@@ -5108,6 +5120,14 @@ export default function App() {
                             fragment.scope_value,
                           )}
                           {fragment.by_editor ? ", written by you" : ""}
+                          {!fragment.by_editor &&
+                          lastUpdateChange(learning?.last ?? null, fragment.id) ? (
+                            <span className="ml-2 rounded-full bg-[var(--band)] px-2 py-0.5 text-[11px] text-[var(--body)]">
+                              {lastUpdateChange(learning?.last ?? null, fragment.id) === "added"
+                                ? "added in the last update"
+                                : "revised in the last update"}
+                            </span>
+                          ) : null}
                         </p>
                         {editing ? (
                           <textarea
