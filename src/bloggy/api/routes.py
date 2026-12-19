@@ -119,6 +119,17 @@ class TrainExportRequest(BaseModel):
     status: str = "approved"
 
 
+class FragmentCreateRequest(BaseModel):
+    agent_role: str = "drafter"
+    text: str
+    scope_type: str = "global"
+    scope_value: str = ""
+
+
+class FragmentEditRequest(BaseModel):
+    text: str
+
+
 class WordPressConnectRequest(BaseModel):
     url: str | None = None
     username: str | None = None
@@ -927,6 +938,52 @@ def prompts_tag(
 ) -> dict[str, Any]:
     try:
         return service.prompts.tag(body.commit_id, body.name)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.post("/api/v1/prompts/fragments", status_code=201)
+def prompts_add_fragment(
+    body: FragmentCreateRequest,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.edit_instruction(
+            op="add",
+            text=body.text,
+            agent_role=body.agent_role,
+            scope_type=body.scope_type,
+            scope_value=body.scope_value,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.patch("/api/v1/prompts/fragments/{fragment_id}")
+def prompts_edit_fragment(
+    fragment_id: int,
+    body: FragmentEditRequest,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.edit_instruction(op="revise", fragment_id=fragment_id, text=body.text)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.delete("/api/v1/prompts/fragments/{fragment_id}")
+def prompts_retire_fragment(
+    fragment_id: int,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.edit_instruction(op="retire", fragment_id=fragment_id)
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise

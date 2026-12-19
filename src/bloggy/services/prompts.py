@@ -5,15 +5,21 @@ from __future__ import annotations
 import difflib
 from typing import Any
 
-from bloggy.agents.schemas import RefinementProposal
+from bloggy.agents.schemas import FragmentOperation, RefinementProposal
 from bloggy.core.db import session_scope
 from bloggy.core.models import DEFAULT_TENANT
 from bloggy.core.repositories import PromptRepository
 
 SCOPE_RANK = {"global": 0, "category": 1, "tag": 2}
+AGENT_ROLES = ("researcher", "drafter", "seo")
+# Rationale recorded on a version the editor wrote by hand. The refiner sees such
+# instructions flagged `by_editor` and treats them as standing orders.
+EDITOR_RATIONALE = "Written by the editor."
 
 
-def _fragment_dict(fragment, version: int = 0) -> dict[str, Any]:  # type: ignore[no-untyped-def]
+def _fragment_dict(  # type: ignore[no-untyped-def]
+    fragment, version: int = 0, rationale: str = ""
+) -> dict[str, Any]:
     return {
         "id": fragment.id,
         "scope_type": fragment.scope_type,
@@ -21,7 +27,13 @@ def _fragment_dict(fragment, version: int = 0) -> dict[str, Any]:  # type: ignor
         "agent_role": fragment.agent_role,
         "text": fragment.text,
         "version": version,
+        "by_editor": rationale == EDITOR_RATIONALE,
     }
+
+
+def _latest(repo: PromptRepository, fragment_id: int) -> tuple[int, str]:
+    row = repo.latest_version_row(fragment_id)
+    return (int(row.version or 0), row.rationale or "") if row is not None else (0, "")
 
 
 class PromptStore:
@@ -38,7 +50,7 @@ class PromptStore:
         with session_scope() as session:
             repo = PromptRepository(session, self.tenant_id)
             return [
-                _fragment_dict(fragment, repo.latest_version(fragment.id))
+                _fragment_dict(fragment, *_latest(repo, fragment.id))
                 for fragment in repo.fragments(active_only=True)
             ]
 
@@ -71,7 +83,7 @@ class PromptStore:
                 )
             ]
             rows.sort(key=lambda item: (SCOPE_RANK.get(item.scope_type, 9), item.id))
-            return [_fragment_dict(row, repo.latest_version(row.id)) for row in rows]
+            return [_fragment_dict(row, *_latest(repo, row.id)) for row in rows]
 
     def assemble(
         self,
@@ -149,6 +161,65 @@ class PromptStore:
                         repo.retire_fragment(fragment)
         commit = self.commit(proposal.message or "Refine instructions", tag=None)
         commit["changes"] = _snapshot_changes(before, self.snapshot())
+        return commit
+
+    def editor_change(
+        self,
+        *,
+        op: str,
+        fragment_id: int | None = None,
+        text: str = "",
+        agent_role: str = "drafter",
+        scope_type: str = "global",
+        scope_value: str = "",
+    ) -> dict[str, Any]:
+        """Apply one change the editor made by hand (add, revise or retire) as a commit."""
+        text = (text or "").strip()
+        role = (agent_role or "").strip().lower()
+        if op == "add":
+            if role not in AGENT_ROLES:
+                raise ValueError(f"agent_role must be one of {', '.join(AGENT_ROLES)}")
+            if not text:
+                raise ValueError("Write the instruction before adding it.")
+            message = f"Editor added an instruction for the {role}"
+        elif op in ("revise", "retire"):
+            with session_scope() as session:
+                fragment = (
+                    PromptRepository(session, self.tenant_id).fragment(int(fragment_id))
+                    if fragment_id
+                    else None
+                )
+                if fragment is None or not fragment.active:
+                    raise LookupError(f"Instruction {fragment_id} not found")
+                current, role = fragment.text, fragment.agent_role
+            if op == "revise":
+                if not text:
+                    raise ValueError("An instruction cannot be empty; retire it instead.")
+                if text == current.strip():
+                    raise ValueError("The instruction already says that.")
+            message = (
+                f"Editor edited instruction #{fragment_id}"
+                if op == "revise"
+                else f"Editor retired instruction #{fragment_id}"
+            )
+        else:
+            raise ValueError("op must be add, revise or retire")
+        proposal = RefinementProposal(
+            message=message,
+            operations=[
+                FragmentOperation(
+                    op=op,
+                    fragment_id=fragment_id,
+                    scope_type=scope_type,
+                    scope_value=scope_value,
+                    agent_role=role,
+                    text=text,
+                    rationale=EDITOR_RATIONALE,
+                )
+            ],
+        )
+        commit = self.apply(proposal, provenance=[])
+        assert commit is not None  # one validated operation always commits
         return commit
 
     def timeline(self, limit: int = 100) -> list[dict[str, Any]]:

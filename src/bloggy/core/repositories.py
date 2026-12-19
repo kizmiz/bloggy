@@ -1046,6 +1046,17 @@ class PromptRepository:
         )
         return int(value or 0)
 
+    def latest_version_row(self, fragment_id: int) -> PromptFragmentVersion | None:
+        return self.session.scalar(
+            select(PromptFragmentVersion)
+            .where(
+                PromptFragmentVersion.tenant_id == self.tenant_id,
+                PromptFragmentVersion.fragment_id == fragment_id,
+            )
+            .order_by(PromptFragmentVersion.version.desc())
+            .limit(1)
+        )
+
     def retire_fragment(self, fragment: PromptFragment) -> PromptFragment:
         fragment.active = False
         fragment.updated_at = utcnow()

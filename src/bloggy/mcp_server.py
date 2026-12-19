@@ -301,6 +301,63 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("GET", f"/api/v1/costs?days={days}")
 
+    @server.tool(
+        description="List the active learned instructions (by_editor marks the editor's own)."
+    )
+    def bloggy_list_instructions() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", "/api/v1/prompts")
+
+    @server.tool(
+        description=(
+            "Add a standing instruction for an agent (researcher, drafter or seo), in the "
+            "editor's words. Only when the editor asks for it. The refiner will not reword "
+            "or retire it. scope_type is global, category or tag."
+        )
+    )
+    def bloggy_add_instruction(
+        text: str,
+        agent_role: str = "drafter",
+        scope_type: str = "global",
+        scope_value: str = "",
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            "/api/v1/prompts/fragments",
+            json_body={
+                "agent_role": agent_role,
+                "text": text,
+                "scope_type": scope_type,
+                "scope_value": scope_value,
+            },
+            timeout=120.0,
+        )
+
+    @server.tool(
+        description="Reword a learned instruction by id. Only when the editor asks for it."
+    )
+    def bloggy_edit_instruction(fragment_id: int, text: str) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "PATCH",
+            f"/api/v1/prompts/fragments/{fragment_id}",
+            json_body={"text": text},
+            timeout=120.0,
+        )
+
+    @server.tool(
+        description=(
+            "Retire a learned instruction by id so agents stop following it; history is "
+            "kept. Only when the editor asks for it."
+        )
+    )
+    def bloggy_retire_instruction(fragment_id: int) -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "DELETE", f"/api/v1/prompts/fragments/{fragment_id}", timeout=120.0
+        )
+
     @server.tool(description="Show the learned-instruction commit history.")
     def bloggy_prompt_timeline() -> dict[str, Any]:
         client.ensure_daemon()

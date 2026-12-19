@@ -53,8 +53,17 @@ Rules:
   `drafter`, and `seo_clarity` to `seo`. `performance` notes carry recorded view/click
   metrics from published posts: extract durable craft lessons (what angles, headlines or
   formats resonated) into `drafter` or `seo` fragments rather than restating the numbers.
-- Prefer revising an existing fragment over adding a new one.
-- Each fragment is one idea, written as an instruction to an agent (researcher, drafter or seo).
+- When a lesson sharpens an idea a fragment already covers, revise that fragment. When it is
+  a new idea, add a new fragment: never append a new idea to an existing fragment.
+- Each fragment is one idea in one or two sentences (aim for under 45 words), written as an
+  instruction to an agent (researcher, drafter or seo), so the editor can review, reword or
+  retire each lesson on its own.
+- Each fragment carries its `words` count. One that has grown past about 60 words is holding
+  several ideas: split it by revising it down to its main idea and adding the others as
+  separate fragments. This housekeeping keeps the meaning and needs no new feedback.
+- Fragments marked `by_editor: true` were written by the editor and are standing orders. Never
+  retire or reword them; only a later decision with weight 2.0 or above that directly
+  contradicts one may revise it, minimally, with the conflict named in the rationale.
 - Scope a lesson to global, category or tag when the evidence supports it; default to global.
 - Researcher fragments must always be global; category/tag scope only helps drafter and seo.
 - Cite the feedback ids that justify each operation in the rationale.

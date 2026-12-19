@@ -1898,7 +1898,11 @@ class ResearchService:
                     known_scopes = self._known_scopes(session)
                     profile = ProfileRepository(session, self.tenant_id).get()
                     profile_dict = profile_to_dict(profile) if profile else None
-                fragments = self.prompts.snapshot()
+                # Word counts let the refiner see which instructions have grown past one idea.
+                fragments = [
+                    {**fragment, "words": len(str(fragment.get("text") or "").split())}
+                    for fragment in self.prompts.snapshot()
+                ]
                 proposal, usage = self.refiner(
                     feedback=feedback,
                     fragments=fragments,
@@ -1935,6 +1939,50 @@ class ResearchService:
                     entity_id=str(run_id),
                     payload={"error": _error_text(exc)[:300]},
                 )
+
+    def edit_instruction(
+        self,
+        *,
+        op: str,
+        fragment_id: int | None = None,
+        text: str = "",
+        agent_role: str = "drafter",
+        scope_type: str = "global",
+        scope_value: str = "",
+    ) -> dict[str, Any]:
+        """Let the editor write, reword or retire a learned instruction by hand."""
+        # Wait for a running refinement so its result cannot overwrite the editor's change.
+        if not _refine_lock.acquire(timeout=90):
+            raise InvalidState(
+                "Bloggy is updating its instructions right now. Try again in a moment."
+            )
+        try:
+            commit = self.prompts.editor_change(
+                op=op,
+                fragment_id=fragment_id,
+                text=text,
+                agent_role=agent_role,
+                scope_type=scope_type,
+                scope_value=scope_value,
+            )
+        finally:
+            _refine_lock.release()
+        changes = list(commit.get("changes", []))
+        with session_scope() as session:
+            EventRepository(session, self.tenant_id).append(
+                "prompt.edited",
+                entity="prompt",
+                entity_id=str(commit["id"]),
+                payload={
+                    "commit": commit["id"],
+                    "message": commit["message"],
+                    "changes": changes[:20],
+                    "added": sum(1 for c in changes if c["op"] == "added"),
+                    "revised": sum(1 for c in changes if c["op"] == "revised"),
+                    "retired": sum(1 for c in changes if c["op"] == "retired"),
+                },
+            )
+        return {"commit": commit, "fragments": self.prompts.snapshot()}
 
     # ---- review ---------------------------------------------------------
 

@@ -1317,7 +1317,85 @@ def prompts_list(ctx: typer.Context) -> None:
         return
     for item in data.get("fragments", []):
         scope = item["scope_type"] + (f":{item['scope_value']}" if item["scope_value"] else "")
-        typer.echo(f"#{item['id']:<4} [{scope}] {item['agent_role']}: {item['text']}")
+        author = " (yours)" if item.get("by_editor") else ""
+        typer.echo(f"#{item['id']:<4} [{scope}] {item['agent_role']}{author}: {item['text']}")
+
+
+def _print_instruction_change(ctx: typer.Context, data: dict[str, Any]) -> None:
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    commit = data.get("commit") or {}
+    typer.echo(f"{commit.get('message', 'Instructions updated')} (commit #{commit.get('id')}).")
+    typer.echo(f"{len(data.get('fragments') or [])} active instruction(s).")
+
+
+@prompts_app.command("add")
+def prompts_add(
+    ctx: typer.Context,
+    text: str = typer.Argument(..., help="The instruction, written to the agent."),
+    role: str = typer.Option("drafter", "--role", help="researcher, drafter or seo."),
+    category: str | None = typer.Option(
+        None, "--category", help="Apply only to this category (drafter and seo)."
+    ),
+    tag: str | None = typer.Option(None, "--tag", help="Apply only to this tag."),
+) -> None:
+    """Write a standing instruction yourself; the refiner will not reword or retire it."""
+    scope_type, scope_value = (
+        ("category", category) if category else (("tag", tag) if tag else ("global", ""))
+    )
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST",
+            "/api/v1/prompts/fragments",
+            json_body={
+                "agent_role": role,
+                "text": text,
+                "scope_type": scope_type,
+                "scope_value": scope_value or "",
+            },
+            timeout=120.0,
+        )
+
+    _print_instruction_change(ctx, _guard(run))
+
+
+@prompts_app.command("edit")
+def prompts_edit(
+    ctx: typer.Context,
+    fragment_id: int = typer.Argument(..., help="Instruction id from `bloggy prompts list`."),
+    text: str = typer.Argument(..., help="The new wording."),
+) -> None:
+    """Reword a learned instruction."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "PATCH",
+            f"/api/v1/prompts/fragments/{fragment_id}",
+            json_body={"text": text},
+            timeout=120.0,
+        )
+
+    _print_instruction_change(ctx, _guard(run))
+
+
+@prompts_app.command("retire")
+def prompts_retire(
+    ctx: typer.Context,
+    fragment_id: int = typer.Argument(..., help="Instruction id from `bloggy prompts list`."),
+) -> None:
+    """Retire a learned instruction so agents stop following it (history is kept)."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "DELETE", f"/api/v1/prompts/fragments/{fragment_id}", timeout=120.0
+        )
+
+    _print_instruction_change(ctx, _guard(run))
 
 
 @prompts_app.command("timeline")

@@ -355,6 +355,7 @@ type Fragment = {
   scope_value: string;
   agent_role: string;
   text: string;
+  by_editor?: boolean;
 };
 type EventItem = {
   id: number;
@@ -1025,6 +1026,14 @@ export default function App() {
   const [costsReport, setCostsReport] = useState<CostReport | null>(null);
   const [commits, setCommits] = useState<Commit[]>([]);
   const [fragments, setFragments] = useState<Fragment[]>([]);
+  // Editing the learned instructions by hand: one draft at a time.
+  const [instructionDraft, setInstructionDraft] = useState({ role: "drafter", text: "" });
+  const [editingInstruction, setEditingInstruction] = useState<{
+    id: number;
+    text: string;
+  } | null>(null);
+  const [retiringInstruction, setRetiringInstruction] = useState<number | null>(null);
+  const [instructionBusy, setInstructionBusy] = useState(false);
   const [expandedCommit, setExpandedCommit] = useState<number | null>(null);
   const [versionIndex, setVersionIndex] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1741,6 +1750,37 @@ export default function App() {
     ]);
     setCommits(timeline.commits);
     setFragments(active.fragments);
+  }
+
+  // Add, reword or retire an instruction; the server commits it like any other change.
+  async function changeInstruction(path: string, method: string, body?: unknown) {
+    setInstructionBusy(true);
+    setError(null);
+    try {
+      await api(path, {
+        method,
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      setEditingInstruction(null);
+      setRetiringInstruction(null);
+      await refreshPrompts();
+      return true;
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+      return false;
+    } finally {
+      setInstructionBusy(false);
+    }
+  }
+
+  async function addInstruction() {
+    const text = instructionDraft.text.trim();
+    if (!text) return;
+    const saved = await changeInstruction("/api/v1/prompts/fragments", "POST", {
+      agent_role: instructionDraft.role,
+      text,
+    });
+    if (saved) setInstructionDraft((draft) => ({ ...draft, text: "" }));
   }
 
   async function checkoutCommit(commitId: number) {
@@ -4726,27 +4766,168 @@ export default function App() {
               {fragments.length === 0 ? (
                 <p className="mt-3 text-[15px] text-[var(--body)]">
                   Nothing learned yet. Reject a brief or comment on a section and it will appear
-                  here.
+                  here, or write an instruction yourself below.
                 </p>
               ) : (
                 <ul className="mt-3 space-y-3">
-                  {fragments.map((fragment) => (
-                    <li
-                      key={fragment.id}
-                      className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
-                    >
-                      <p className="text-xs text-[var(--muted)]">
-                        {instructionAudience(
-                          fragment.agent_role,
-                          fragment.scope_type,
-                          fragment.scope_value,
+                  {fragments.map((fragment) => {
+                    const editing = editingInstruction?.id === fragment.id;
+                    return (
+                      <li
+                        key={fragment.id}
+                        className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
+                      >
+                        <p className="text-xs text-[var(--muted)]">
+                          {instructionAudience(
+                            fragment.agent_role,
+                            fragment.scope_type,
+                            fragment.scope_value,
+                          )}
+                          {fragment.by_editor ? ", written by you" : ""}
+                        </p>
+                        {editing ? (
+                          <textarea
+                            rows={4}
+                            value={editingInstruction.text}
+                            onChange={(event) =>
+                              setEditingInstruction({ id: fragment.id, text: event.target.value })
+                            }
+                            aria-label={`Instruction ${fragment.id}`}
+                            className="mt-2 w-full resize-y rounded-2xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-[15px] leading-6"
+                          />
+                        ) : (
+                          <p className="mt-1 text-[15px] leading-6">{fragment.text}</p>
                         )}
-                      </p>
-                      <p className="mt-1 text-[15px] leading-6">{fragment.text}</p>
-                    </li>
-                  ))}
+                        <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+                          {editing ? (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void changeInstruction(
+                                    `/api/v1/prompts/fragments/${fragment.id}`,
+                                    "PATCH",
+                                    { text: editingInstruction.text },
+                                  )
+                                }
+                                disabled={
+                                  instructionBusy ||
+                                  !editingInstruction.text.trim() ||
+                                  editingInstruction.text.trim() === fragment.text.trim()
+                                }
+                                className="rounded-full bg-[var(--ink)] px-3 py-1 text-[var(--paper)] disabled:opacity-40"
+                              >
+                                Save wording
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingInstruction(null)}
+                                className="rounded-full border border-[var(--rule)] px-3 py-1 text-[var(--body)]"
+                              >
+                                Cancel
+                              </button>
+                            </>
+                          ) : retiringInstruction === fragment.id ? (
+                            <>
+                              <span className="text-[var(--muted)]">
+                                Agents stop following this. History keeps it.
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void changeInstruction(
+                                    `/api/v1/prompts/fragments/${fragment.id}`,
+                                    "DELETE",
+                                  )
+                                }
+                                disabled={instructionBusy}
+                                className="rounded-full bg-[var(--red)] px-3 py-1 text-white disabled:opacity-40"
+                              >
+                                Retire instruction
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setRetiringInstruction(null)}
+                                className="rounded-full border border-[var(--rule)] px-3 py-1 text-[var(--body)]"
+                              >
+                                Keep it
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRetiringInstruction(null);
+                                  setEditingInstruction({ id: fragment.id, text: fragment.text });
+                                }}
+                                aria-label={`Edit instruction ${fragment.id}`}
+                                className="rounded-full border border-[var(--rule)] px-3 py-1 text-[var(--body)] hover:border-[var(--blue)]"
+                              >
+                                Edit
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setEditingInstruction(null);
+                                  setRetiringInstruction(fragment.id);
+                                }}
+                                aria-label={`Retire instruction ${fragment.id}`}
+                                className="rounded-full border border-[var(--rule)] px-3 py-1 text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)]"
+                              >
+                                Retire
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               )}
+
+              <div className="mt-6 border-t border-[var(--rule)] pt-4">
+                <h2 className="text-sm text-[var(--muted)]">Write an instruction</h2>
+                <p className="mt-1 text-sm leading-6 text-[var(--body)]">
+                  A standing order in your own words. Bloggy follows it on every run and does
+                  not reword or retire it while learning.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-2 text-sm">
+                  <label htmlFor="instruction-role" className="text-xs text-[var(--muted)]">
+                    For
+                  </label>
+                  <select
+                    id="instruction-role"
+                    value={instructionDraft.role}
+                    onChange={(event) =>
+                      setInstructionDraft((draft) => ({ ...draft, role: event.target.value }))
+                    }
+                    className="rounded-full border border-[var(--rule)] bg-[var(--field)] px-3 py-1 text-sm"
+                  >
+                    <option value="researcher">the researcher</option>
+                    <option value="drafter">the drafter</option>
+                    <option value="seo">the SEO specialist</option>
+                  </select>
+                </div>
+                <textarea
+                  rows={3}
+                  value={instructionDraft.text}
+                  onChange={(event) =>
+                    setInstructionDraft((draft) => ({ ...draft, text: event.target.value }))
+                  }
+                  aria-label="New instruction"
+                  placeholder="One idea, written to the agent. For example: open every article with a worked example."
+                  className="mt-2 w-full resize-y rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5 text-sm leading-6"
+                />
+                <button
+                  type="button"
+                  onClick={() => void addInstruction()}
+                  disabled={instructionBusy || !instructionDraft.text.trim()}
+                  className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                >
+                  Add instruction
+                </button>
+              </div>
             </section>
 
             <section>

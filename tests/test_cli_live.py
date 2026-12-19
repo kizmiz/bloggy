@@ -332,3 +332,21 @@ def test_live_wordpress_connect_json_never_prompts(live: LiveCli) -> None:
     payload = json.loads(result.stdout)
     assert payload["needs"] == "app_password"
     assert payload["authorize_url"].startswith("https://bloggy-test.invalid/wp-admin/")
+
+
+def test_live_prompts_add_edit_retire(live: LiveCli) -> None:
+    added = live.json("prompts", "add", "Open with a worked example.", "--role", "drafter")
+    fragment = added["fragments"][-1]
+    assert fragment["by_editor"] is True and fragment["agent_role"] == "drafter"
+    assert added["commit"]["message"] == "Editor added an instruction for the drafter"
+
+    edited = live.json("prompts", "edit", str(fragment["id"]), "Lead with a worked example.")
+    assert edited["fragments"][-1]["text"] == "Lead with a worked example."
+    assert "(yours)" in live.cli("prompts", "list").stdout
+    assert "Editor edited instruction" in live.cli("prompts", "timeline").stdout
+
+    retired = live.json("prompts", "retire", str(fragment["id"]))
+    assert all(item["id"] != fragment["id"] for item in retired["fragments"])
+    # A retired or unknown instruction is an error, not a silent empty commit.
+    live.cli("prompts", "retire", str(fragment["id"]), expect=1)
+    live.cli("prompts", "add", "  ", "--role", "drafter", expect=1)

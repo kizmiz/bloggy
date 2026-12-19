@@ -87,6 +87,27 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.getByText("Learn from recent decisions")).toBeVisible();
   await expect(page.getByText("Open with a direct answer.")).toBeVisible();
 
+  // The editor can write, reword and retire instructions by hand.
+  await page.getByLabel("New instruction").fill("Always include one worked example.");
+  await page.getByRole("button", { name: "Add instruction" }).click();
+  const mine = page.locator("li").filter({ hasText: "Always include one worked example." });
+  await expect(mine.getByText("written by you")).toBeVisible();
+  await expect(page.getByLabel("New instruction")).toHaveValue("");
+  await mine.getByRole("button", { name: /^Edit instruction/ }).click();
+  await page
+    .getByRole("textbox", { name: /^Instruction \d+$/ })
+    .fill("Include one worked example readers can check.");
+  await page.getByRole("button", { name: "Save wording" }).click();
+  const reworded = page
+    .locator("li")
+    .filter({ hasText: "Include one worked example readers can check." });
+  await expect(reworded).toBeVisible();
+  await expect(page.getByText("Editor edited instruction", { exact: false })).toBeVisible();
+  await reworded.getByRole("button", { name: /^Retire instruction \d+$/ }).click();
+  await reworded.getByRole("button", { name: "Retire instruction", exact: true }).click();
+  await expect(reworded).toHaveCount(0);
+  await expect(page.getByText("Open with a direct answer.")).toBeVisible();
+
   // Back to the run and render the video.
   await page.getByRole("button", { name: "Research" }).click();
   await page.getByRole("tab", { name: "Voice and video" }).click();

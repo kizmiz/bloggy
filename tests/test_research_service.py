@@ -12,7 +12,7 @@ from fakes import (
     fake_seo_factory,
 )
 
-from bloggy.agents.schemas import FragmentOperation, SeoIssue
+from bloggy.agents.schemas import FragmentOperation, RefinementProposal, SeoIssue
 from bloggy.core.config import Config, Defaults
 from bloggy.core.db import session_scope
 from bloggy.core.repositories import ArticleRepository, BriefRepository, SnapshotRepository
@@ -327,3 +327,130 @@ def test_failure_is_recorded_on_run(db: str) -> None:
     detail = service.get_run(run["id"])
     assert detail["status"] == "failed"
     assert "search exploded" in detail["error"]
+
+
+def test_editor_can_write_reword_and_retire_instructions(db: str) -> None:
+    from bloggy.core.repositories import EventRepository
+    from bloggy.services.prompts import EDITOR_RATIONALE
+
+    service = make_service(db)
+    service.prompts.ensure_initial()
+
+    # Writing an instruction commits it and marks it as the editor's own.
+    added = service.edit_instruction(
+        op="add", agent_role="drafter", text="  Open every article with a worked example.  "
+    )
+    assert added["commit"]["message"] == "Editor added an instruction for the drafter"
+    assert [c["op"] for c in added["commit"]["changes"]] == ["added"]
+    (fragment,) = added["fragments"]
+    assert fragment["text"] == "Open every article with a worked example."
+    assert fragment["by_editor"] is True and fragment["agent_role"] == "drafter"
+
+    # Rewording keeps the same instruction, bumps its revision and records the old text.
+    edited = service.edit_instruction(
+        op="revise",
+        fragment_id=fragment["id"],
+        text="Open with a worked example readers can check.",
+    )
+    assert edited["commit"]["message"] == f"Editor edited instruction #{fragment['id']}"
+    (change,) = edited["commit"]["changes"]
+    assert change["op"] == "revised"
+    assert change["previous"] == "Open every article with a worked example."
+    assert edited["fragments"][0]["version"] == 2 and edited["fragments"][0]["by_editor"] is True
+
+    # Nothing is committed for an empty, unchanged or unknown instruction.
+    commits_before = len(service.prompts.timeline())
+    with pytest.raises(ValueError, match="already says that"):
+        service.edit_instruction(
+            op="revise",
+            fragment_id=fragment["id"],
+            text="Open with a worked example readers can check.",
+        )
+    with pytest.raises(ValueError, match="cannot be empty"):
+        service.edit_instruction(op="revise", fragment_id=fragment["id"], text="   ")
+    with pytest.raises(ValueError, match="agent_role"):
+        service.edit_instruction(op="add", agent_role="publisher", text="Ship it.")
+    with pytest.raises(LookupError):
+        service.edit_instruction(op="retire", fragment_id=9999)
+    assert len(service.prompts.timeline()) == commits_before
+
+    # The refiner is shown whose words each instruction is, and how long it has grown.
+    captured: dict = {}
+
+    def capture_refiner(*, feedback, fragments, profile, config, **kwargs):
+        captured["fragments"] = fragments
+        return RefinementProposal(message="No change", operations=[]), {}
+
+    service.refiner = capture_refiner  # type: ignore[method-assign]
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    service._refine_safe(run["id"], "test")
+    (seen,) = captured["fragments"]
+    assert seen["by_editor"] is True
+    assert seen["words"] == len("Open with a worked example readers can check.".split())
+
+    # A refiner revision takes the instruction back out of the editor's hands.
+    service.prompts.apply(
+        RefinementProposal(
+            message="Refiner reworded it",
+            operations=[
+                FragmentOperation(
+                    op="revise",
+                    fragment_id=fragment["id"],
+                    text="Lead with a worked example.",
+                    rationale="Feedback 12 asked for shorter openings.",
+                )
+            ],
+        ),
+        provenance=[12],
+    )
+    assert service.prompts.snapshot()[0]["by_editor"] is False
+    assert EDITOR_RATIONALE not in "Feedback 12 asked for shorter openings."
+
+    # Retiring removes it from what agents see, keeps history, and lands on the wire.
+    retired = service.edit_instruction(op="retire", fragment_id=fragment["id"])
+    assert retired["fragments"] == []
+    assert [c["op"] for c in retired["commit"]["changes"]] == ["retired"]
+    assert service.prompts.active_for("drafter") == []
+    with pytest.raises(LookupError):
+        service.edit_instruction(op="retire", fragment_id=fragment["id"])
+    with session_scope() as session:
+        edits = [e for e in EventRepository(session).since(0) if e.type == "prompt.edited"]
+    assert [e.payload["message"] for e in edits] == [
+        "Editor added an instruction for the drafter",
+        f"Editor edited instruction #{fragment['id']}",
+        f"Editor retired instruction #{fragment['id']}",
+    ]
+    assert edits[-1].payload["retired"] == 1
+
+
+def test_instruction_endpoints_add_edit_and_retire(app_client, auth: dict[str, str]) -> None:
+    created = app_client.post(
+        "/api/v1/prompts/fragments",
+        headers=auth,
+        json={"agent_role": "seo", "text": "State the query in the title.", "scope_type": "tag",
+              "scope_value": "llm"},
+    )
+    assert created.status_code == 201
+    fragment = created.json()["fragments"][0]
+    assert fragment["scope_type"] == "tag" and fragment["scope_value"] == "llm"
+    assert fragment["by_editor"] is True
+
+    edited = app_client.patch(
+        f"/api/v1/prompts/fragments/{fragment['id']}",
+        headers=auth,
+        json={"text": "Put the query in the title."},
+    )
+    assert edited.status_code == 200
+    assert edited.json()["fragments"][0]["text"] == "Put the query in the title."
+
+    assert app_client.patch(
+        "/api/v1/prompts/fragments/9999", headers=auth, json={"text": "x"}
+    ).status_code == 404
+    assert app_client.post(
+        "/api/v1/prompts/fragments", headers=auth, json={"agent_role": "seo", "text": "  "}
+    ).status_code == 400
+
+    retired = app_client.delete(f"/api/v1/prompts/fragments/{fragment['id']}", headers=auth)
+    assert retired.status_code == 200 and retired.json()["fragments"] == []
+    assert app_client.get("/api/v1/prompts", headers=auth).json()["fragments"] == []
