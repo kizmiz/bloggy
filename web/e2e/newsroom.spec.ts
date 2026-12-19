@@ -172,6 +172,12 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.getByRole("button", { name: "Publish live" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Save as WordPress draft" })).toBeDisabled();
   await expect(page.getByRole("link", { name: "Download bundle (.zip)" })).toBeVisible();
+  const md = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download Markdown" }).click();
+  expect((await md).suggestedFilename()).toBe("cache-safe-prompt-layouts.md");
+  const bundle = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download bundle (.zip)" }).click();
+  expect((await bundle).suggestedFilename()).toBe("cache-safe-prompt-layouts-bundle.zip");
   await expect(page.getByText("Not published yet.")).toBeVisible();
 
   // The wire describes events in words instead of repeating their type.

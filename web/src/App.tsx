@@ -4182,14 +4182,14 @@ export default function App() {
                           <span className="flex flex-wrap items-center gap-3 text-xs">
                             <a
                               href={`/api/v1/runs/${detail.id}/export`}
-                              download={`bloggy-run-${detail.id}.md`}
+                              download
                               className="text-[var(--blue)] underline underline-offset-4"
                             >
                               Download Markdown
                             </a>
                             <a
                               href={`/api/v1/runs/${detail.id}/export/bundle`}
-                              download={`bloggy-run-${detail.id}.zip`}
+                              download
                               title={[
                                 "Article, storyboard and metadata",
                                 audio?.has_audio ? "narration audio and script" : "",

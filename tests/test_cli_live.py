@@ -34,10 +34,12 @@ class LiveCli:
         self.env["PYTHONPATH"] = str(ROOT / "src") + os.pathsep + self.env.get("PYTHONPATH", "")
         self.process: subprocess.Popen | None = None
 
-    def cli(self, *args: str, expect: int | None = 0) -> subprocess.CompletedProcess:
+    def cli(
+        self, *args: str, expect: int | None = 0, cwd: Path | None = None
+    ) -> subprocess.CompletedProcess:
         result = subprocess.run(
             [sys.executable, "-m", "bloggy.cli.main", *args],
-            cwd=ROOT,
+            cwd=cwd or ROOT,
             env=self.env,
             capture_output=True,
             text=True,
@@ -227,6 +229,13 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     assert audio_out.read_bytes()
     audio_json = live.json("audio-download", str(draft_id), "--out", str(tmp_path / "n2.mp3"))
     assert audio_json["bytes"] > 0 and audio_json["path"].endswith(".mp3")
+    # Without --out the narration is saved under the article's title.
+    from bloggy.services.export import file_stem
+
+    title = live.json("show", str(draft_id))["article"]["title"]
+    live.cli("audio-download", str(draft_id), cwd=tmp_path)
+    expected = tmp_path / f"{file_stem(title, draft_id)}-narration.mp3"
+    assert expected.read_bytes()
     live.cli("wordpress", "status")
     published = live.json(
         "publish", str(draft_id), "--target", "manual", "--mode", "manual",
