@@ -1807,6 +1807,19 @@ class ResearchService:
                 _refine_active.discard(run_id)
             raise
 
+    def _learned_boundary(self, session) -> tuple[list[int] | None, Any]:
+        """Ids the last completed update learned from, or its timestamp when ids weren't kept."""
+        done = EventRepository(session, self.tenant_id).latest_of_types(
+            ("prompt.refined", "prompt.unchanged")
+        )
+        if done is None:
+            return None, None
+        payload = dict(done.payload or {})
+        raw_ids = payload.get("feedback_ids")
+        if isinstance(raw_ids, list):
+            return [int(item) for item in raw_ids if str(item).isdigit()], None
+        return None, done.created_at
+
     def _refine_locked(self, run_id: int, reason: str) -> None:
         self._refresh_config()
         try:
@@ -1815,6 +1828,15 @@ class ResearchService:
                     feedback_rows = FeedbackRepository(
                         session, self.tenant_id
                     ).recent_for_learning(20, max_sources=8)
+                    # Say which decisions arrived since the last update, so the refiner
+                    # teaches them instead of re-reading everything as equally new.
+                    learned_ids, since = self._learned_boundary(session)
+                    new_ids = {
+                        row.id
+                        for row in FeedbackRepository(session, self.tenant_id).waiting_since(
+                            learned_ids=learned_ids, since=since
+                        )
+                    }
                     source_repo = SourceRepository(session, self.tenant_id)
                     run_ids_to_load: set[int] = set()
                     for row in feedback_rows:
@@ -1857,6 +1879,7 @@ class ResearchService:
                         entry: dict[str, Any] = {
                             "id": row.id,
                             "run_id": row.run_id,
+                            "new": row.id in new_ids,
                             "stage": stage,
                             "target_type": row.target_type,
                             "target_id": row.target_id,
@@ -1963,7 +1986,6 @@ class ResearchService:
             last = events.latest_of_types(tuple(kinds))
             # A failed attempt learned nothing: what has been read is set by the last
             # update that actually ran.
-            done = events.latest_of_types(("prompt.refined", "prompt.unchanged"))
             payload = dict(last.payload or {}) if last is not None else {}
             last_info: dict[str, Any] | None = None
             learned_ids: list[int] | None = None
@@ -1990,12 +2012,7 @@ class ResearchService:
                         if isinstance(item, dict)
                     ],
                 }
-            if done is not None:
-                done_payload = dict(done.payload or {})
-                raw_ids = done_payload.get("feedback_ids")
-                if isinstance(raw_ids, list):
-                    learned_ids = [int(item) for item in raw_ids if str(item).isdigit()]
-                since = done.created_at
+            learned_ids, since = self._learned_boundary(session)
             feedback = FeedbackRepository(session, self.tenant_id)
             waiting = feedback.waiting_since(learned_ids=learned_ids, since=since)
             # A manual update is filed under the run of the newest waiting decision,

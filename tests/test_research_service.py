@@ -678,6 +678,36 @@ def test_instruction_history_endpoint(app_client, auth: dict[str, str]) -> None:
     assert app_client.get("/api/v1/prompts/fragments/9999", headers=auth).status_code == 404
 
 
+def test_refiner_sees_which_decisions_are_new(db: str) -> None:
+    captured: dict = {}
+
+    def capture_refiner(*, feedback, fragments, profile, config, **kwargs):
+        captured["feedback"] = feedback
+        return RefinementProposal(message="No change", operations=[]), {}
+
+    service = make_service(db)
+    service.refiner = capture_refiner  # type: ignore[method-assign]
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    first = service.submit_feedback(
+        run["id"], target_type="article", target_id=None, verdict="note", comment="One."
+    )
+
+    # The first update sees its decision as new; afterwards it is old news.
+    service._refine_safe(run["id"], "test")
+    assert [item["new"] for item in captured["feedback"]] == [True]
+    service._refine_safe(run["id"], "test")
+    assert [item["new"] for item in captured["feedback"]] == [False]
+
+    # A decision made since the last update is marked new next to the older ones.
+    second = service.submit_feedback(
+        run["id"], target_type="article", target_id=None, verdict="note", comment="Two."
+    )
+    service._refine_safe(run["id"], "test")
+    flags = {item["id"]: item["new"] for item in captured["feedback"]}
+    assert flags[first["id"]] is False and flags[second["id"]] is True
+
+
 def test_learning_status_counts_decisions_waiting_for_the_next_update(db: str) -> None:
     operation = FragmentOperation(
         op="add",

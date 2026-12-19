@@ -32,6 +32,9 @@ Decision weights:
   not justify a new fragment on its own (use it only to corroborate a stronger decision).
 - A recent burst of low-weight source toggles/notes should not outweigh an older high-weight
   rejection. Judge the substance and weight, not just how many rows agree.
+- Decisions with `new: true` arrived since the last instruction update; teach what they say
+  first. The remaining decisions are older context already learned from: use them to
+  corroborate, and do not re-open lessons they already settled.
 - scope_hint in a decision is advice for global/category/tag/run_only. Never turn a run_only
   decision into an instruction on its own; it may only corroborate a change that other
   non-run_only decisions already justify. A bare rejection or approval with no reasons,
@@ -99,7 +102,8 @@ def run_refiner(
         raise RefinerError("No Anthropic API key found. Run `bloggy init`.")
 
     blocks = [
-        "Recent decisions (weighted: higher weight means a more important learning signal):\n"
+        "Recent decisions (weighted: higher weight means a more important learning signal; "
+        'entries with "new": true arrived since the last instruction update):\n'
         + json.dumps(feedback, indent=2),
         "Current fragments:\n" + json.dumps(fragments, indent=2),
     ]

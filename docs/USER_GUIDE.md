@@ -57,7 +57,9 @@ environment, keychain, or `bloggy init --openrouter-api-key <key>`), Bloggy asks
 confidence, persistence and scope hint are stored with the feedback; `bloggy feedback` prints the
 weight and `bloggy show` / the local API include it on each feedback row. The Refiner gives
 high-weight decisions proportionally more influence, and recent weighted selection keeps important
-older decisions in view despite bursts of low-weight source toggles or notes. Final article
+older decisions in view despite bursts of low-weight source toggles or notes. The Refiner is told
+which decisions arrived since the last update, so it teaches those first and uses the rest as
+context. Final article
 rejections therefore carry much more learning signal than source toggles or small notes.
 
 If no OpenRouter key is configured, the decision model is disabled, or the network call fails,
