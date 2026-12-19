@@ -29,6 +29,7 @@ from bloggy.core.config import ensure_home, load_config, save_config
 from bloggy.core.db import get_engine, session_scope
 from bloggy.core.feedback_taxonomy import list_feedback_categories
 from bloggy.core.repositories import (
+    ArticleRepository,
     EventRepository,
     ProfileRepository,
     event_to_dict,
@@ -391,6 +392,15 @@ def _asset_response(
     return FileResponse(location, media_type=media_type, headers=response_headers)
 
 
+def _download_stem(run_id: int, tenant: str) -> str:
+    """Name downloads after the article so they are recognisable outside Bloggy."""
+    from bloggy.services.export import file_stem
+
+    with session_scope() as session:
+        article = ArticleRepository(session, tenant).get_for_run(run_id)
+        return file_stem(article.title if article else "", run_id)
+
+
 MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 
@@ -552,6 +562,7 @@ def video_file(
     run_id: int,
     request: Request,
     kind: str = "final",
+    download: bool = False,
     service: VideoService = Depends(get_video_service),
     tenant: str = Depends(require_auth),
 ) -> Response:
@@ -564,7 +575,15 @@ def video_file(
         return _asset_response(
             path,
             media_type,
-            filename=f"bloggy-run-{run_id}.srt",
+            filename=f"{_download_stem(run_id, tenant)}.srt",
+            disposition="attachment",
+            request=request,
+        )
+    if download and kind == "final":
+        return _asset_response(
+            path,
+            media_type,
+            filename=f"{_download_stem(run_id, tenant)}.mp4",
             disposition="attachment",
             request=request,
         )
@@ -586,7 +605,7 @@ def export_run(
         document,
         media_type="text/markdown; charset=utf-8",
         headers={
-            "Content-Disposition": f'attachment; filename="bloggy-run-{run_id}.md"'
+            "Content-Disposition": f'attachment; filename="{_download_stem(run_id, tenant)}.md"'
         },
     )
 
@@ -606,7 +625,9 @@ def export_bundle(
         content=bundle,
         media_type="application/zip",
         headers={
-            "Content-Disposition": f'attachment; filename="bloggy-run-{run_id}-bundle.zip"'
+            "Content-Disposition": (
+                f'attachment; filename="{_download_stem(run_id, tenant)}-bundle.zip"'
+            )
         },
     )
 
@@ -1158,6 +1179,7 @@ def synthesize_audio(
 def audio_file(
     run_id: int,
     request: Request,
+    download: bool = False,
     service: AudioService = Depends(get_audio_service),
     tenant: str = Depends(require_auth),
 ) -> Response:
@@ -1166,6 +1188,15 @@ def audio_file(
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
+    if download:
+        ext = "wav" if media_type == "audio/wav" else "mp3"
+        return _asset_response(
+            path,
+            media_type,
+            filename=f"{_download_stem(run_id, tenant)}-narration.{ext}",
+            disposition="attachment",
+            request=request,
+        )
     return _asset_response(path, media_type, request=request)
 
 

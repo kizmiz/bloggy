@@ -14,6 +14,29 @@ _STORYBOARD_FENCE = re.compile(
 )
 
 
+MAX_FILE_STEM = 60
+
+
+def file_stem(title: str | None, run_id: int) -> str:
+    """A readable file name stem from the article title, e.g. "decision-trees-by-hand".
+
+    Falls back to "bloggy-run-<id>" when the title has nothing usable in it.
+    """
+    import unicodedata
+
+    plain = unicodedata.normalize("NFKD", title or "").encode("ascii", "ignore").decode()
+    words = re.findall(r"[a-z0-9]+", plain.lower())
+    stem = ""
+    for word in words:
+        candidate = f"{stem}-{word}" if stem else word
+        if len(candidate) > MAX_FILE_STEM:
+            break
+        stem = candidate
+    if not stem and words:
+        stem = words[0][:MAX_FILE_STEM]
+    return stem or f"bloggy-run-{run_id}"
+
+
 def strip_block_markers(markdown: str) -> str:
     """Remove section markers used for block-level feedback."""
     return _BLOCK_MARKER.sub("", markdown).strip() + "\n"

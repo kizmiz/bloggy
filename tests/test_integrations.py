@@ -646,7 +646,7 @@ def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(
     # Only the audio track was uploaded, never the MP4 video.
     assert len(wp.uploads) == 1
     filename, data, mime_type = wp.uploads[0]
-    assert filename.endswith(".mp3")
+    assert filename.endswith("-narration.mp3") and not filename.startswith("bloggy-run-")
     assert mime_type == "audio/mpeg"
     assert data == b"ID3fake-audio"
 
@@ -956,6 +956,19 @@ def test_integration_api_endpoints(
     file_response = app_client.get(f"/api/v1/runs/{run_id}/audio/file", headers=auth)
     assert file_response.status_code == 200
     assert file_response.content == b"ID3fake-audio"
+    # The player streams inline; a download is an attachment named after the article.
+    assert "attachment" not in file_response.headers.get("content-disposition", "")
+    download = app_client.get(f"/api/v1/runs/{run_id}/audio/file?download=1", headers=auth)
+    assert download.status_code == 200 and download.content == b"ID3fake-audio"
+    from bloggy.services.export import file_stem
+
+    title = app_client.get(f"/api/v1/runs/{run_id}", headers=auth).json()["article"]["title"]
+    disposition = download.headers["content-disposition"]
+    assert disposition.startswith("attachment")
+    assert f"{file_stem(title, run_id)}-narration.mp3" in disposition
+    assert not file_stem(title, run_id).startswith("bloggy-run-")
+    markdown = app_client.get(f"/api/v1/runs/{run_id}/export", headers=auth)
+    assert f'filename="{file_stem(title, run_id)}.md"' in markdown.headers["content-disposition"]
 
     connected = app_client.post(
         "/api/v1/wordpress/connect",
@@ -1781,3 +1794,19 @@ def test_json_ld_never_reaches_readers_wordpress_or_the_narrator(db: str, home: 
     _wait_audio(audio, run_id, "ready")
     assert "ld+json" not in json.dumps(captured, default=str)
     assert "FAQPage" not in json.dumps(captured, default=str)
+
+
+def test_file_stem_names_downloads_after_the_article() -> None:
+    from bloggy.services.export import MAX_FILE_STEM, file_stem
+
+    assert file_stem("Decision Trees: Entropy vs. Gini, by Hand!", 3) == (
+        "decision-trees-entropy-vs-gini-by-hand"
+    )
+    assert file_stem("Café crème — naïve résumé", 1) == "cafe-creme-naive-resume"
+    long = file_stem("word " * 40, 2)
+    assert len(long) <= MAX_FILE_STEM and not long.endswith("-")
+    assert file_stem("x" * 90, 4) == "x" * MAX_FILE_STEM
+    # Nothing usable falls back to the run number; never an empty or path-like name.
+    assert file_stem("", 5) == "bloggy-run-5"
+    assert file_stem("日本語のタイトル", 6) == "bloggy-run-6"
+    assert file_stem("../../etc/passwd", 7) == "etc-passwd"

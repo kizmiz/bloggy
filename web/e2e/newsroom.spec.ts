@@ -161,6 +161,10 @@ test("init → research accept → draft → feedback → refine → video", asy
   await page.getByRole("button", { name: "Render video" }).click();
   await expect(page.locator('video[src*="kind=final"]')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByText(/Video \d+ is ready\./)).toBeVisible();
+  // Downloads are saved under the article's name, not "file".
+  const mp4 = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download MP4" }).click();
+  expect((await mp4).suggestedFilename()).toBe("cache-safe-prompt-layouts.mp4");
 
   // Publishing lives in one place and is honest about what it can do right now.
   await page.getByRole("tab", { name: "Publish", exact: true }).click();

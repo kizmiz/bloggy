@@ -1809,14 +1809,17 @@ def audio_download(
     out: Path | None = typer.Option(
         None,
         "--out",
-        help="Output path (default: bloggy-run-<id>-audio.<format> in the current directory).",
+        help="Output path (default: <article-title>-narration.<format> in the current directory).",
     ),
 ) -> None:
     """Download the ready narration audio for a run as an MP3/WAV file."""
 
     def fetch_info() -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("GET", f"/api/v1/runs/{run_id}/audio")
+        info = client.request("GET", f"/api/v1/runs/{run_id}/audio")
+        run = client.request("GET", f"/api/v1/runs/{run_id}")
+        info["title"] = (run.get("article") or {}).get("title") or ""
+        return info
 
     def fetch_bytes() -> bytes:
         client.ensure_daemon()
@@ -1825,7 +1828,9 @@ def audio_download(
     info = _guard(fetch_info)
     track = info.get("audio") or {}
     fmt = str(info.get("download_format") or track.get("format") or "mp3").lower()
-    target = out or Path(f"bloggy-run-{run_id}-audio.{fmt}")
+    from bloggy.services.export import file_stem
+
+    target = out or Path(f"{file_stem(info.get('title'), run_id)}-narration.{fmt}")
     data = _guard(fetch_bytes)
     target.write_bytes(data)
     if _json(ctx):

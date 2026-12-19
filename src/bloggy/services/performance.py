@@ -49,7 +49,12 @@ from bloggy.services.decision_weights import (
     heuristic_weight,
     weigh_decision,
 )
-from bloggy.services.export import display_markdown, embed_storyboard, markdown_to_html
+from bloggy.services.export import (
+    display_markdown,
+    embed_storyboard,
+    file_stem,
+    markdown_to_html,
+)
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
 log = logging.getLogger("bloggy.performance")
@@ -568,7 +573,7 @@ class PerformanceService:
                     audio_bytes = handle.read()
                 mime_type = "audio/wav" if audio_format == "wav" else "audio/mpeg"
                 media = client.upload_media(
-                    f"bloggy-run-{run_id}-audio.{audio_format}",
+                    f"{file_stem(title, run_id)}-narration.{audio_format}",
                     audio_bytes,
                     mime_type,
                     title=f"{title} (Audio)",

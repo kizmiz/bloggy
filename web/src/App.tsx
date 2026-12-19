@@ -2760,7 +2760,7 @@ export default function App() {
   const audioDownload =
     detail && audio?.has_audio ? (
       <a
-        href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
+        href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
         download
         className="text-[var(--blue)] underline underline-offset-4"
       >
@@ -2768,7 +2768,7 @@ export default function App() {
       </a>
     ) : detail && videoVoiceoverReady ? (
       <a
-        href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}`}
+        href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}&download=1`}
         download
         className="text-[var(--blue)] underline underline-offset-4"
       >
@@ -2834,11 +2834,11 @@ export default function App() {
             </button>
             {videoVoiceoverReady ? (
               <a
-                href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}`}
+                href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}&download=1`}
                 download
                 className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
               >
-                Download voice-over (.mp3)
+                Download voice-over
               </a>
             ) : null}
           </>
@@ -3821,7 +3821,7 @@ export default function App() {
                                   .join(", ")}
                               </span>
                               <a
-                                href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
+                                href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
                                 download
                                 className="text-[var(--blue)] underline underline-offset-4"
                               >
@@ -3829,7 +3829,7 @@ export default function App() {
                               </a>
                               {video?.has_audio ? (
                                 <span className="text-[var(--live)]">
-                                  Also muxed into the video render
+                                  Also the video’s voice-over
                                 </span>
                               ) : null}
                             </p>
@@ -4153,7 +4153,7 @@ export default function App() {
                             <div className="mt-2 flex flex-wrap items-center gap-4">
                               {video?.has_final ? (
                                 <a
-                                  href={`/api/v1/runs/${detail.id}/video/file?kind=final&v=${video.id}`}
+                                  href={`/api/v1/runs/${detail.id}/video/file?kind=final&v=${video.id}&download=1`}
                                   download
                                   className="inline-block text-xs text-[var(--blue)] underline underline-offset-4"
                                 >
