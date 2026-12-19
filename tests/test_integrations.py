@@ -656,6 +656,22 @@ def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(
     assert "<audio controls src=" in published_html
     assert "<video" not in published_html
     assert ".mp4" not in published_html
+    assert pub["audio_reused"] is False
+
+    # Updating the post with the same narration reuses the file already on the site
+    # instead of adding another copy to its Media Library.
+    again = perf.publish(run_id, target="wordpress", mode="publish")
+    assert again["status"] == "published" and again["audio_reused"] is True
+    assert len(wp.uploads) == 1
+    assert again["audio_url"] == pub["audio_url"]
+    updated_html = wp.published[-1][1]
+    assert '<!-- wp:audio {"id":99} -->' in updated_html
+
+    # New narration means a new upload.
+    audio_service.start_synthesis(run_id, provider="elevenlabs", voice="v2")
+    _wait_audio(audio_service, run_id, "ready")
+    third = perf.publish(run_id, target="wordpress", mode="draft")
+    assert third["audio_reused"] is False and len(wp.uploads) == 2
 
 
 def test_wordpress_client_upload_media_rest() -> None:

@@ -125,6 +125,7 @@ type Publication = {
   url: string | null;
   error: string | null;
   published_at?: string | null;
+  audio_url?: string | null;
 };
 type FeedbackCategoryOption = {
   key: string;
@@ -2142,6 +2143,7 @@ export default function App() {
       const result = await api<
         Publication & {
           audio_attached?: boolean;
+          audio_reused?: boolean;
           learning_weight?: number | null;
           learning_source?: string | null;
         }
@@ -2163,12 +2165,16 @@ export default function App() {
           if (target === "manual") {
             bits.push("Marked as published.");
           } else if (result?.status === "draft") {
-            bits.push(wpLive ? "Live post updated as a draft state." : "WordPress draft saved.");
+            bits.push(wpLive ? "Live post updated; it stays published." : "WordPress draft saved.");
           } else {
             bits.push(wpLive ? "Live post updated." : "Published live to WordPress.");
           }
           if (result?.audio_attached) {
-            bits.push("Audio player attached at the top of the post.");
+            bits.push(
+              result.audio_reused
+                ? "The narration player stays at the top, using the file already on your site."
+                : "Audio player attached at the top of the post.",
+            );
           }
           if (result?.learning_weight != null) {
             bits.push(
@@ -2704,9 +2710,9 @@ export default function App() {
     : publication.status === "published"
       ? `Published${publication.target === "manual" ? " (marked by hand)" : " to WordPress"}${
           publication.published_at ? ` on ${formatWhen(publication.published_at)}` : ""
-        }.`
+        }${publication.audio_url ? ", with the narration player at the top" : ""}.`
       : publication.status === "draft"
-        ? "Saved as a WordPress draft."
+        ? `Saved as a WordPress draft${publication.audio_url ? ", with the narration player at the top" : ""}.`
         : "The last publish attempt failed.";
   // A rejected sign-in is already explained by the readiness line; don't repeat the raw error.
   const showPublicationError = Boolean(

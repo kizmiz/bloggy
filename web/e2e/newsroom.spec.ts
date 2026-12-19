@@ -172,11 +172,11 @@ test("rejected briefs leave the active list; the sign-in form guides the approva
 
   await page.locator("#topic").fill("a brief the editor will reject");
   await page.getByRole("button", { name: "Start research" }).click();
-  await expect(page.getByRole("button", { name: "Reject research" })).toBeVisible({
+  await expect(page.getByRole("button", { name: "Reject research", exact: true })).toBeVisible({
     timeout: 15_000,
   });
   await page.getByLabel("Research feedback").fill("Sources are too thin.");
-  await page.getByRole("button", { name: "Reject research" }).click();
+  await page.getByRole("button", { name: "Reject research", exact: true }).click();
   await expect(page.getByText("Brief rejected.", { exact: false })).toBeVisible();
 
   // The four run views fit on one row, and the rejected brief moves out of Active.

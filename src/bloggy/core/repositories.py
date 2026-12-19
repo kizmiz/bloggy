@@ -1299,6 +1299,25 @@ class PublicationRepository:
             .limit(1)
         )
 
+    def uploaded_audio(self, run_id: int, audio_key: str, site_url: str) -> Publication | None:
+        """The latest successful post of this run that already carries this narration file."""
+        if not audio_key:
+            return None
+        return self.session.scalar(
+            select(Publication)
+            .where(
+                Publication.tenant_id == self.tenant_id,
+                Publication.run_id == run_id,
+                Publication.target == "wordpress",
+                Publication.status.in_(("draft", "published")),
+                Publication.audio_key == audio_key,
+                Publication.audio_url.is_not(None),
+                Publication.site_url == site_url,
+            )
+            .order_by(Publication.id.desc())
+            .limit(1)
+        )
+
     def has_published_for_run(self, run_id: int) -> bool:
         """True when the run has a live publication (not a draft or failed attempt)."""
         return (
@@ -1585,6 +1604,7 @@ def publication_to_dict(publication: Publication) -> dict:
         "wp_post_id": publication.wp_post_id,
         "url": publication.url,
         "site_url": publication.site_url or "",
+        "audio_url": publication.audio_url or None,
         "error": publication.error,
         "published_at": (
             publication.published_at.isoformat() if publication.published_at else None

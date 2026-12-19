@@ -542,9 +542,24 @@ class PerformanceService:
                 existing_status = None
         client = None
         audio_url: str | None = None
+        audio_media_id: int | None = None
+        audio_reused = False
+        reuse_site = configured_url or existing_site_url or ""
+        if audio_key and existing_post_id:
+            # The same narration already went up with this post: point at that file again.
+            with session_scope() as session:
+                earlier = PublicationRepository(session, self.tenant_id).uploaded_audio(
+                    run_id, audio_key, reuse_site
+                )
+                if earlier is not None:
+                    audio_url = earlier.audio_url
+                    audio_media_id = earlier.audio_media_id
+                    audio_reused = True
         try:
             client = self._wordpress_client()
-            if (
+            if audio_reused and audio_url:
+                content = _wordpress_audio_block(audio_url, audio_media_id) + "\n\n" + content
+            elif (
                 audio_key
                 and hasattr(client, "upload_media")
                 and self.assets.exists(audio_key)
@@ -561,6 +576,8 @@ class PerformanceService:
                 uploaded_url = str((media or {}).get("source_url") or "").strip()
                 if uploaded_url:
                     audio_url = uploaded_url
+                    raw_id = (media or {}).get("id")
+                    audio_media_id = int(raw_id) if isinstance(raw_id, int) else None
                     content = (
                         _wordpress_audio_block(uploaded_url, (media or {}).get("id"))
                         + "\n\n"
@@ -640,6 +657,13 @@ class PerformanceService:
                 url=result.get("link"),
                 site_url=resolved_site_url,
             )
+            if audio_url:
+                PublicationRepository(session, self.tenant_id).update(
+                    pub,
+                    audio_key=audio_key or "",
+                    audio_media_id=audio_media_id,
+                    audio_url=audio_url,
+                )
             if mode == "publish" or keep_live:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if article is not None:
@@ -677,6 +701,7 @@ class PerformanceService:
                     "url": result.get("link"),
                     "audio_attached": bool(audio_url),
                     "audio_url": audio_url,
+                    "audio_reused": audio_reused,
                 },
             )
             payload_out = {
@@ -684,6 +709,7 @@ class PerformanceService:
                 "newly_published": newly_published,
                 "audio_attached": bool(audio_url),
                 "audio_url": audio_url,
+                "audio_reused": audio_reused,
                 "learning_weight": (
                     round(float(pub_row.weight or 1.0), 3) if pub_row else None
                 ),
