@@ -269,6 +269,7 @@ type Article = {
   id: number;
   title: string;
   markdown: string;
+  display_markdown?: string;
   summary: string;
   category: string;
   tags: string[];
@@ -284,6 +285,7 @@ type Version = {
   note: string;
   title: string;
   markdown?: string;
+  display_markdown?: string;
   created_at: string;
 };
 type AgentUsage = Record<string, { cost_usd?: number | null; total_tokens?: number | null }>;
@@ -2482,7 +2484,13 @@ export default function App() {
   const activeVersion =
     detail && versionIndex !== null ? (detail.versions[versionIndex] ?? null) : null;
   const draftTitle = activeVersion?.title || detail?.article?.title || "";
-  const draftMarkdown = (activeVersion?.markdown || detail?.article?.markdown || "")
+  // The server's reader-ready text never carries markers, the storyboard or script blocks;
+  // the raw fields are only a fallback for older daemons.
+  const draftMarkdown = (
+    activeVersion
+      ? (activeVersion.display_markdown ?? activeVersion.markdown ?? "")
+      : (detail?.article?.display_markdown ?? detail?.article?.markdown ?? "")
+  )
     .replace(/^\s*#\s+.*\n+/, "")
     .replace(/<!--\s*\/?bloggy:block(?:=[a-f0-9]+)?\s*-->\s*/g, "")
     .replace(/\n*```bloggy-storyboard\s*\n[\s\S]*?\n```\s*/g, "");

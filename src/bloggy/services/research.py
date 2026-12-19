@@ -82,6 +82,7 @@ from bloggy.services.decision_weights import (
     weigh_decision,
 )
 from bloggy.services.export import (
+    display_markdown,
     embed_storyboard,
     extract_structured_data,
     render_article_document,
@@ -1912,6 +1913,14 @@ class ResearchService:
                 )
                 self._record_agent(run_id, "refiner", usage)
                 provenance = [item["id"] for item in feedback]
+                # The store refuses to revise or retire the editor's own instructions;
+                # count those attempts so the wire can say they were left alone.
+                protected = {item["id"] for item in fragments if item.get("by_editor")}
+                skipped_editor = sum(
+                    1
+                    for operation in proposal.operations
+                    if operation.op in ("revise", "retire") and operation.fragment_id in protected
+                )
                 commit = self.prompts.apply(proposal, provenance)
                 changes = list(commit.get("changes", [])) if commit else []
                 with session_scope() as session:
@@ -1928,6 +1937,7 @@ class ResearchService:
                             "added": sum(1 for c in changes if c["op"] == "added"),
                             "revised": sum(1 for c in changes if c["op"] == "revised"),
                             "retired": sum(1 for c in changes if c["op"] == "retired"),
+                            "skipped_editor": skipped_editor,
                         },
                     )
         except Exception as exc:  # noqa: BLE001 - learning must not break the run
@@ -2967,6 +2977,8 @@ class ResearchService:
             {
                 **article_to_dict(article),
                 "sections": extract_article_sections(article.markdown, article.blocks),
+                # What a reader sees: no block markers, storyboard fence or script blocks.
+                "display_markdown": display_markdown(article.markdown or ""),
             }
             if article
             else None
@@ -2988,6 +3000,7 @@ class ResearchService:
                     "note": row.note,
                     "title": row.title,
                     "markdown": row.markdown,
+                    "display_markdown": display_markdown(row.markdown or ""),
                     "created_at": row.created_at.isoformat() if row.created_at else None,
                 }
                 for row in versions

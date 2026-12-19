@@ -389,23 +389,65 @@ def test_editor_can_write_reword_and_retire_instructions(db: str) -> None:
     assert seen["by_editor"] is True
     assert seen["words"] == len("Open with a worked example readers can check.".split())
 
-    # A refiner revision takes the instruction back out of the editor's hands.
-    service.prompts.apply(
+    # The refiner cannot reword or retire the editor's instruction, whatever it proposes.
+    def meddling_refiner(*, feedback, fragments, profile, config, **kwargs):
+        return (
+            RefinementProposal(
+                message="Rewrite the editor's instruction",
+                operations=[
+                    FragmentOperation(
+                        op="revise",
+                        fragment_id=fragment["id"],
+                        text="Lead with a worked example.",
+                        rationale="Feedback 12 asked for shorter openings.",
+                    ),
+                    FragmentOperation(
+                        op="retire",
+                        fragment_id=fragment["id"],
+                        rationale="Feedback 13 contradicts it.",
+                    ),
+                ],
+            ),
+            {},
+        )
+
+    service.refiner = meddling_refiner  # type: ignore[method-assign]
+    commits_before = len(service.prompts.timeline())
+    service._refine_safe(run["id"], "test")
+    (kept,) = service.prompts.snapshot()
+    assert kept["text"] == "Open with a worked example readers can check."
+    assert kept["by_editor"] is True and kept["version"] == 2
+    assert len(service.prompts.timeline()) == commits_before  # no empty commit either
+    with session_scope() as session:
+        last = [e for e in EventRepository(session).since(0) if e.type.startswith("prompt.")][-1]
+    assert last.type == "prompt.unchanged" and last.payload["skipped_editor"] == 2
+
+    # A proposal that also teaches something new still lands, minus the protected part.
+    mixed = service.prompts.apply(
         RefinementProposal(
-            message="Refiner reworded it",
+            message="Add a lesson and try to reword the editor",
             operations=[
                 FragmentOperation(
-                    op="revise",
-                    fragment_id=fragment["id"],
-                    text="Lead with a worked example.",
-                    rationale="Feedback 12 asked for shorter openings.",
-                )
+                    op="add", agent_role="seo", text="State the query in the title."
+                ),
+                FragmentOperation(
+                    op="revise", fragment_id=fragment["id"], text="Something else entirely."
+                ),
             ],
         ),
         provenance=[12],
     )
-    assert service.prompts.snapshot()[0]["by_editor"] is False
-    assert EDITOR_RATIONALE not in "Feedback 12 asked for shorter openings."
+    assert mixed is not None and [c["op"] for c in mixed["changes"]] == ["added"]
+    learned = next(f for f in service.prompts.snapshot() if f["agent_role"] == "seo")
+    assert learned["by_editor"] is False
+
+    # Checking out the commit with the editor's first wording keeps it the editor's.
+    first_wording = added["commit"]["id"]
+    service.prompts.checkout(first_wording)
+    (restored,) = service.prompts.snapshot()
+    assert restored["text"] == "Open every article with a worked example."
+    assert restored["by_editor"] is True
+    assert EDITOR_RATIONALE == "Written by the editor."
 
     # Retiring removes it from what agents see, keeps history, and lands on the wire.
     retired = service.edit_instruction(op="retire", fragment_id=fragment["id"])

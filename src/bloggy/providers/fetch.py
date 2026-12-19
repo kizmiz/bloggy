@@ -66,6 +66,9 @@ class _TextExtractor(HTMLParser):
 
     @staticmethod
     def _is_chrome(tag: str, attrs: dict[str, str]) -> bool:
+        if tag in ("html", "body"):
+            # Themes put layout classes such as "has-sidebar" on the page itself.
+            return False
         if tag in _CHROME_TAGS or attrs.get("role", "").lower() in _CHROME_ROLES:
             return True
         names = f"{attrs.get('id', '')} {attrs.get('class', '')}".lower()

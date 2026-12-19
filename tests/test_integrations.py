@@ -1710,10 +1710,14 @@ def test_json_ld_never_reaches_readers_wordpress_or_the_narrator(db: str, home: 
         article.markdown = f"{head}\n\n{_FAQ_JSON_LD}\n{sep}{tail}"
         session.commit()
 
-    # The page view: no section shows the script as body text.
+    # The page view: no section shows the script as body text, and neither does the
+    # whole-article text used when an older version is picked.
     detail = research.get_run(run_id)
     assert all("ld+json" not in sec["markdown"] for sec in detail["article"]["sections"])
     assert all("FAQPage" not in sec["text"] for sec in detail["article"]["sections"])
+    assert "ld+json" not in detail["article"]["display_markdown"]
+    assert "bloggy:block" not in detail["article"]["display_markdown"]
+    assert "Why order matters" in detail["article"]["display_markdown"]
 
     # WordPress: the post body carries neither a script nor its escaped text.
     wp = FakeWordPress()

@@ -675,6 +675,26 @@ def test_search_enrich_limits_pages_and_ignores_fetch_errors(monkeypatch) -> Non
     assert enriched[1].content is None
 
 
+def test_search_enrich_drops_scraps_from_consent_walls(monkeypatch) -> None:
+    from bloggy.providers.search.base import SearchResult
+    from bloggy.providers.search.claude import ClaudeSearchProvider
+
+    article = "Entropy measures how mixed the classes in a node are. " * 12
+    pages = {
+        "https://video.example/watch": "Info Press Copyright Contact Creators Terms Privacy",
+        "https://docs.example/tree": article,
+    }
+    monkeypatch.setattr("bloggy.providers.search.claude.fetch_text", lambda url: pages[url])
+    provider = ClaudeSearchProvider(model="m", api_key="k", fetch_pages=2)
+    video, docs = provider._enrich(
+        [SearchResult(url="https://video.example/watch"), SearchResult(url="https://docs.example/tree")]
+    )
+    # Footer links from a consent wall are not shown as an excerpt or fed to the researcher.
+    assert video.content is None and video.snippet == ""
+    assert docs.content == article
+    assert docs.snippet.startswith("Entropy measures how mixed")
+
+
 def test_accept_notes_reach_drafter_brief(db: str) -> None:
     captured: dict = {}
     service = _service(drafter=fake_drafter_factory(captured))
@@ -1535,6 +1555,17 @@ def test_page_text_drops_chrome_without_a_main_region() -> None:
     assert "Entropy measures how mixed" in text
     for chrome in ("Home", "Pricing", "Subscribe", "All rights reserved"):
         assert chrome not in text
+
+
+def test_page_text_ignores_layout_classes_on_the_page_itself() -> None:
+    body = "Information gain is the parent entropy minus the weighted child entropy. " * 5
+    # WordPress themes mark <body> with classes like "has-sidebar"; that is not a sidebar.
+    html = f"""<html class="no-js"><body class="post-template has-sidebar navbar-fixed">
+    <nav><a>Home</a></nav><main><p>{body}</p></main>
+    <div class="sidebar"><p>Recent posts and other clutter</p></div></body></html>"""
+    text = _extract(html)
+    assert text.startswith("Information gain is the parent entropy")
+    assert "Home" not in text and "Recent posts" not in text
 
 
 def test_page_text_falls_back_when_markup_is_broken_or_thin() -> None:

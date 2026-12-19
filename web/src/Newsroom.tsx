@@ -1,4 +1,4 @@
-import { describeEvent, type WireEvent } from "./events";
+import type { WireEvent } from "./events";
 import { Mascot, type MascotState } from "./Mascot";
 
 type StageState = "todo" | "working" | "done" | "failed";
@@ -156,7 +156,9 @@ function wireLine(event: WireEvent | undefined): [string, string] {
   if (event.type === "video.cancelled") return [event.type, "Video cancelled"];
   if (event.type === "run.deleted") return [event.type, "Run removed, memory kept"];
   if (event.type === "run.failed") return [event.type, "Run failed"];
-  return [event.type, describeEvent(event)];
+  // Other events stay off the desk bar: the last event lingers there, and an old failure
+  // next to the current status would mislead. The wire page describes every event.
+  return [event.type, ""];
 }
 
 const STAGE_MARK: Record<StageState, string> = {

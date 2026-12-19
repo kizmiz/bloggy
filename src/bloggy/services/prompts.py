@@ -123,12 +123,24 @@ class PromptStore:
             }
 
     def apply(self, proposal: RefinementProposal, provenance: list[int]) -> dict[str, Any] | None:
+        """Apply fragment operations and commit them; None when nothing actually changed.
+
+        Instructions the editor wrote are standing orders: only the editor's own operations
+        may revise or retire them, whatever a refiner proposes.
+        """
         if not proposal.operations:
             return None
         before = self.snapshot()
         with session_scope() as session:
             repo = PromptRepository(session, self.tenant_id)
             for operation in proposal.operations:
+                if (
+                    operation.op in ("revise", "retire")
+                    and operation.fragment_id
+                    and operation.rationale != EDITOR_RATIONALE
+                    and _latest(repo, operation.fragment_id)[1] == EDITOR_RATIONALE
+                ):
+                    continue
                 if operation.op == "add" and operation.text.strip():
                     scope_type = (operation.scope_type or "global").strip().lower()
                     scope_value = (operation.scope_value or "").strip()
@@ -159,8 +171,12 @@ class PromptStore:
                     fragment = repo.fragment(operation.fragment_id)
                     if fragment is not None:
                         repo.retire_fragment(fragment)
+        changes = _snapshot_changes(before, self.snapshot())
+        if not changes:
+            # Every operation was a no-op or protected: don't record an empty commit.
+            return None
         commit = self.commit(proposal.message or "Refine instructions", tag=None)
-        commit["changes"] = _snapshot_changes(before, self.snapshot())
+        commit["changes"] = changes
         return commit
 
     def editor_change(
@@ -276,7 +292,12 @@ class PromptStore:
                     repo.revise_fragment(
                         fragment,
                         text=item.get("text", ""),
-                        rationale=f"Checked out commit {commit_id}",
+                        # Going back to wording the editor wrote keeps it the editor's.
+                        rationale=(
+                            EDITOR_RATIONALE
+                            if item.get("by_editor")
+                            else f"Checked out commit {commit_id}"
+                        ),
                     )
         return self.commit(f"Checkout commit {commit_id}")
 

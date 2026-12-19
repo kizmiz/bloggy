@@ -13,6 +13,8 @@ from bloggy.providers.search.base import SearchError, SearchResult, url_key
 
 API_URL = "https://api.anthropic.com/v1/messages"
 API_VERSION = "2023-06-01"
+# Shorter page text than this is navigation or a consent notice, not an article.
+MIN_PAGE_TEXT_CHARS = 300
 
 
 def _search_usage(body: dict[str, Any]) -> dict[str, Any]:
@@ -240,6 +242,10 @@ class ClaudeSearchProvider:
             try:
                 result.content = fetch_text(result.url)
             except Exception:  # noqa: BLE001 - a bad page must not fail research
+                result.content = None
+            # A consent wall or a script-only page (video sites) leaves a few footer links.
+            # That is not evidence: better no page text than misleading scraps.
+            if result.content and len(result.content.strip()) < MIN_PAGE_TEXT_CHARS:
                 result.content = None
             if not result.snippet and result.content:
                 result.snippet = " ".join(result.content.split())[:400]

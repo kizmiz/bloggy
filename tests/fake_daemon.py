@@ -102,6 +102,22 @@ class FakeRenderer:
         return RenderOutput(path=path, log=f"{quality} ok", work_dir=work)
 
 
+def drafter_with_json_ld():
+    """A drafter that embeds FAQ schema, as the real model did, so the UI is tested with it."""
+    inner = fake_drafter_factory()
+
+    def drafter(**kwargs):
+        draft, usage = inner(**kwargs)
+        draft.markdown += (
+            '\n\n<script type="application/ld+json">\n'
+            '{"@context":"https://schema.org","@type":"FAQPage","mainEntity":[]}\n'
+            "</script>"
+        )
+        return draft, usage
+
+    return drafter
+
+
 def main() -> int:
     port = int(sys.argv[1])
     ensure_home()
@@ -121,7 +137,7 @@ def main() -> int:
         config=fake_config,
         search_factory=lambda cfg: FakeSearch(),
         researcher=fake_researcher_factory(),
-        drafter=fake_drafter_factory(),
+        drafter=drafter_with_json_ld(),
         seo=fake_seo_factory(),
         refiner=fake_refiner_factory(
             [

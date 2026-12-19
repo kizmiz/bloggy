@@ -204,3 +204,42 @@ test("a run fits a phone screen in all four views", async ({ page }) => {
     .click();
   await expect(page.locator("#verdict")).toBeInViewport();
 });
+
+test("structured data the drafter embeds never shows, even on an older version", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const skip = page.getByRole("button", { name: "Skip for now" });
+  if (await skip.isVisible().catch(() => false)) await skip.click();
+
+  await page.getByLabel("Draft directly").check();
+  await page.locator("#topic").fill("a draft with embedded schema");
+  await page.getByRole("button", { name: "Start research" }).click();
+  await expect(page.getByRole("button", { name: "Reject article" })).toBeVisible({
+    timeout: 15_000,
+  });
+  // The fake drafter appends a JSON-LD <script>; readers must never see it.
+  await expect(page.getByText("Why order matters").first()).toBeVisible();
+  await expect(page.getByText("FAQPage")).toHaveCount(0);
+
+  // Reject and redraft to get a second version, then look at the first one.
+  await page.getByLabel("Draft feedback").fill("Tighten the opening.");
+  await page.getByRole("button", { name: "Reject article" }).click();
+  await page.getByRole("button", { name: "Redraft with these notes" }).click();
+  await expect(page.getByRole("button", { name: "Accept article" })).toBeVisible({
+    timeout: 15_000,
+  });
+  const versions = page.getByLabel("Draft version");
+  await expect(versions).toBeVisible();
+  await versions.selectOption({ index: 0 });
+  await expect(page.getByText(/^Version 1 by /)).toBeVisible();
+  await expect(page.getByText("Why order matters").first()).toBeVisible();
+  await expect(page.getByText("FAQPage")).toHaveCount(0);
+
+  // An older version is one block of text, so section feedback gets its own panel.
+  await expect(page.getByRole("heading", { name: "Feedback on a section" })).toBeVisible();
+  await page.getByRole("button", { name: /Why order matters$/ }).click();
+  await page.getByLabel("Section feedback").fill("Say what breaks the cache.");
+  await page.getByRole("button", { name: "Send section feedback" }).click();
+  await expect(page.getByText("Saved. The next draft learns from it.")).toBeVisible();
+});
