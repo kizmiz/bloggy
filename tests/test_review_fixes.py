@@ -526,6 +526,10 @@ def test_list_runs_active_view_moves_rejected_runs_out(db: str) -> None:
     assert {rejected["id"], drafted["id"]} <= rejected_ids
     assert kept["id"] not in rejected_ids
     assert {kept["id"], rejected["id"], drafted["id"]} <= all_ids
+    # Lists carry the article headline once a draft exists, and nothing before that.
+    by_id = {row["id"]: row for row in service.list_runs()}
+    assert by_id[drafted["id"]]["title"] == "Cache-safe prompt layouts"
+    assert by_id[kept["id"]]["title"] == ""
 
 
 def test_list_runs_api_rejects_bad_verdict(app_client, auth: dict[str, str]) -> None:

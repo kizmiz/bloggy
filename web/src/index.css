@@ -31,8 +31,8 @@ body {
 }
 
 ::selection {
-  background: #2b4c8c;
-  color: #e9e7e1;
+  background: var(--blue);
+  color: var(--paper);
 }
 
 :focus-visible {

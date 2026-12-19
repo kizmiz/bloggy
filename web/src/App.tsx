@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import ReactMarkdown from "react-markdown";
 import { Composer } from "./Composer";
 import { ElevenLabsIcon } from "./ElevenLabsIcon";
+import { describeEvent } from "./events";
 import { Newsroom } from "./Newsroom";
 import { WordPressIcon } from "./WordPressIcon";
 
@@ -9,6 +10,7 @@ type Health = { version: string; database: string };
 type RunSummary = {
   id: number;
   topic: string;
+  title?: string;
   status: string;
   created_at: string;
   category?: string;
@@ -371,6 +373,77 @@ type Profile = {
   tone: string;
 };
 type Tab = "write" | "research" | "activity" | "costs" | "prompts" | "desk" | "connectors";
+// One job per view of a run: the brief, the draft, its voice and video, and publishing.
+type RunView = "research" | "draft" | "media" | "publish";
+
+/** Server timestamps are UTC without a zone suffix; show them in the editor's local time. */
+function formatWhen(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const zoned = /(?:[zZ]|[+-]\d\d:?\d\d)$/.test(iso) ? iso : `${iso}Z`;
+  const date = new Date(zoned);
+  if (Number.isNaN(date.getTime())) return iso;
+  return date.toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+const TARGET_LABEL: Record<string, string> = {
+  research: "Research",
+  article: "Article",
+  section: "Section",
+  source: "Source",
+  scene: "Scene",
+  visual: "Visual",
+  audio: "Audio",
+  draft: "Draft",
+};
+
+/** "Article rejected", "Section note", "Source dropped": what the editor did, in words. */
+function decisionLabel(target: string, verdict: string): string {
+  const subject = TARGET_LABEL[target] ?? target.charAt(0).toUpperCase() + target.slice(1);
+  const action =
+    verdict === "accept"
+      ? "accepted"
+      : verdict === "reject"
+        ? "rejected"
+        : verdict === "accepted"
+          ? "kept"
+          : verdict === "rejected"
+            ? "dropped"
+            : verdict === "published"
+              ? "published"
+              : "note";
+  return `${subject} ${action}`;
+}
+
+const ROLE_LABEL: Record<string, string> = {
+  researcher: "the researcher",
+  drafter: "the drafter",
+  seo: "the SEO specialist",
+};
+
+/** Who a learned instruction is for and where it applies, e.g. "For the drafter, in Agents". */
+function instructionAudience(role: string, scopeType: string, scopeValue?: string | null): string {
+  const where =
+    scopeType === "category"
+      ? scopeValue
+        ? `in ${scopeValue}`
+        : "in one category"
+      : scopeType === "tag"
+        ? scopeValue
+          ? `tagged ${scopeValue}`
+          : "for one tag"
+        : "on every topic";
+  return `For ${ROLE_LABEL[role] ?? role}, ${where}`;
+}
 const TABS: Tab[] = [
   "write",
   "research",
@@ -496,7 +569,7 @@ function InlineError({
   return (
     <div
       role="alert"
-      className={`${className} rounded-xl border border-[var(--red)]/25 bg-[#f6e7e5] px-3.5 py-2 text-xs leading-5 text-[var(--red)] break-words`}
+      className={`${className} rounded-xl border border-[var(--red)]/25 bg-[var(--red)]/8 px-3.5 py-2 text-xs leading-5 text-[var(--red)] break-words`}
     >
       {formatted}
     </div>
@@ -551,7 +624,8 @@ function SectionNote({
         onKeyDown={(event) => {
           if (event.key === "Enter") send();
         }}
-        placeholder="Note on this section"
+        placeholder={targetType === "scene" ? "Note on this scene" : "Note on this section"}
+        aria-label={`Note on ${block.heading}`}
         className="min-w-0 flex-1 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-3 py-1.5 text-sm placeholder:text-[var(--muted)]"
       />
       <button
@@ -630,42 +704,6 @@ const STATUS_LABEL: Record<string, string> = {
   failed: "Failed",
 };
 
-function eventLabel(event: EventItem): string {
-  const message = event.payload?.message;
-  if (event.type === "prompt.failed") {
-    const failure = event.payload?.error;
-    return typeof failure === "string" && failure ? `Learning failed: ${failure}` : "Learning failed";
-  }
-  if (event.type === "prompt.unchanged") return "No instruction changes needed";
-  if (event.type === "prompt.refined") {
-    const parts = [
-      event.payload?.added ? `+${event.payload.added}` : "",
-      event.payload?.revised ? `~${event.payload.revised}` : "",
-      event.payload?.retired ? `−${event.payload.retired}` : "",
-    ].filter(Boolean);
-    const suffix = parts.length ? ` (${parts.join(" ")})` : "";
-    return typeof message === "string" && message
-      ? `Learned: ${message}${suffix}`
-      : `Instructions updated${suffix}`;
-  }
-  if (typeof message === "string" && message) return message;
-  if (event.type === "run.created") return "Run started";
-  if (event.type === "research.started") return "Researching";
-  if (event.type === "research.ready") return "Brief ready";
-  if (event.type === "research.accepted") return "Research accepted";
-  if (event.type === "research.rejected") return "Research rejected";
-  if (event.type === "source.updated") return "Source updated";
-  if (event.type === "run.failed") return "Run failed";
-  if (event.type === "video.queued") return "Video queued";
-  if (event.type === "video.started") return "Rendering video";
-  if (event.type === "video.progress") return "Rendering video";
-  if (event.type === "video.preview_ready") return "Preview ready";
-  if (event.type === "video.ready") return "Video ready";
-  if (event.type === "video.failed") return "Video failed";
-  if (event.type === "video.cancelled") return "Video cancelled";
-  return event.type;
-}
-
 const SCOPE_INFO: Record<string, { label: string; title: string }> = {
   global: {
     label: "global lesson",
@@ -720,11 +758,11 @@ function FeedbackHistory({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-2 text-xs">
                 <span className="rounded-full bg-[var(--band)] px-2 py-0.5 text-[var(--ink)]">
-                  {item.target_type} · {item.verdict}
+                  {decisionLabel(item.target_type, item.verdict)}
                 </span>
                 {item.section_heading ? (
                   <span className="rounded-full border border-[var(--rule)] bg-[var(--paper)] px-2 py-0.5 text-[var(--body)]">
-                    § {item.section_heading}
+                    {item.section_heading}
                   </span>
                 ) : null}
                 {item.is_combined ? (
@@ -755,10 +793,10 @@ function FeedbackHistory({
                   {scopeInfo.label}
                 </span>
                 <span
-                  title={rationale}
+                  title={[`Weighed by ${basis}.`, rationale].filter(Boolean).join(" ")}
                   className="text-[11px] tabular-nums text-[var(--muted)]"
                 >
-                  weight {Number(item.weight ?? 1).toFixed(2)} · {basis}
+                  weight {Number(item.weight ?? 1).toFixed(2)}
                 </span>
               </div>
             </div>
@@ -1037,7 +1075,8 @@ export default function App() {
     tags: { name: string; count: number }[];
   } | null>(null);
   const [briefScopes, setBriefScopes] = useState({ category: "", tags: "" });
-  const [reviewTab, setReviewTab] = useState<"research" | "draft">("research");
+  const [reviewTab, setReviewTab] = useState<RunView>("research");
+  const [sectionNotice, setSectionNotice] = useState<string | null>(null);
   const [wpStatus, setWpStatus] = useState<WordPressStatus | null>(null);
   const [elevenlabsStatus, setElevenlabsStatus] = useState<ElevenLabsStatus | null>(null);
   const [elevenlabsForm, setElevenlabsForm] = useState({ api_key: "", voice: "" });
@@ -1327,6 +1366,10 @@ export default function App() {
     if (detail?.id) setReviewTab(detail.article ? "draft" : "research");
   }, [detail?.id, detail?.article?.id]);
 
+  useEffect(() => {
+    setSectionNotice(null);
+  }, [selectedId, selectedSectionId]);
+
   const scopeSource = detail?.article ?? detail?.brief;
   const scopeCategory = scopeSource?.category ?? "";
   const scopeTagsKey = JSON.stringify(scopeSource?.tags ?? []);
@@ -1586,6 +1629,7 @@ export default function App() {
         setSectionQuote("");
         setSectionComment("");
         setPendingSelection(null);
+        setSectionNotice("Saved. The next draft learns from it.");
       }
       await loadDetail(runId);
     } catch (exc) {
@@ -1630,7 +1674,7 @@ export default function App() {
       setCombinedReasons([]);
       setCombinedComment("");
       setCombinedNotice(
-        `Saved combined research ${verdict} across ${result.run_ids.map((id) => `#${id}`).join(", ")} (weight ${Number(result.weight).toFixed(2)}, ${result.weight_source} · ${scopeLabel(result.weight_meta?.scope)}).`,
+        `Saved combined research ${verdict} across ${result.run_ids.map((id) => `#${id}`).join(", ")} (weight ${Number(result.weight).toFixed(2)}, ${scopeLabel(result.weight_meta?.scope)}).`,
       );
       await loadRuns();
       if (selectedId !== null && targetIds.includes(selectedId)) {
@@ -1979,10 +2023,12 @@ export default function App() {
   }
   const hasArticle = Boolean(detail?.article);
   const wpConnected = Boolean(wpStatus?.connected);
+  const wantsWpCheck =
+    wpConnected && ((tab === "research" && hasArticle) || tab === "connectors");
   useEffect(() => {
-    if (hasArticle && wpConnected) void loadWpCheck();
+    if (wantsWpCheck) void loadWpCheck();
     if (!wpConnected) setWpCheck(null);
-  }, [hasArticle, wpConnected, selectedId, loadWpCheck]);
+  }, [wantsWpCheck, wpConnected, selectedId, loadWpCheck]);
 
   async function publishArticle(
     target: "wordpress" | "manual",
@@ -2148,13 +2194,8 @@ export default function App() {
       setWpForm((form) => ({ ...form, app_password: "" }));
       setWpReauth(false);
       void loadWpCheck(true);
-      if (status.warning) {
-        setWpNotice({ text: status.warning, warning: true });
-      } else if (status.identity?.username) {
-        setWpNotice({ text: `Signed in to WordPress as ${status.identity.username}. Publishing is ready.`, warning: false });
-      } else {
-        setWpNotice({ text: "Connected via WP-CLI.", warning: false });
-      }
+      // The status line under the connection reports success; only warnings need a notice.
+      setWpNotice(status.warning ? { text: status.warning, warning: true } : null);
     } catch (exc) {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
@@ -2184,7 +2225,7 @@ export default function App() {
         tab.opener = null;
         tab.location.href = info.authorize_url;
       } else {
-        // The popup was blocked; the post-await open would be blocked too — surface a link.
+        // The popup was blocked, and opening again after the await would be blocked too.
         setWpAuthorizeUrl(info.authorize_url);
       }
     } catch (exc) {
@@ -2351,8 +2392,21 @@ export default function App() {
   );
   const reviewable = detail?.status === "research_ready";
   const articleReviewable = detail?.status === "article_ready";
-  const hasBothTabs = Boolean(detail?.brief && detail?.article);
-  const showResearchTab = Boolean(hasBothTabs && reviewTab === "research");
+  const hasBrief = Boolean(detail?.brief);
+  const runView: RunView = !hasArticle
+    ? "research"
+    : reviewTab === "research" && !hasBrief
+      ? "draft"
+      : reviewTab;
+  const showResearch = hasBrief && runView === "research";
+  const showDraft = hasArticle && runView === "draft";
+  const showMedia = hasArticle && runView === "media";
+  const showPublish = hasArticle && runView === "publish";
+  // Sources belong to the brief; a draft without a brief still needs them somewhere.
+  const showSources = showResearch || (showDraft && !hasBrief);
+  const runHeading = detail?.article?.title || detail?.topic || "";
+  const usageEntries = Object.entries(detail?.agent_usage ?? {});
+  const usageTotal = usageEntries.reduce((sum, [, usage]) => sum + (usage.cost_usd ?? 0), 0);
   const researchRejectable = Boolean(
     detail?.brief &&
       ["research_ready", "article_ready", "article_rejected"].includes(detail?.status ?? ""),
@@ -2363,6 +2417,14 @@ export default function App() {
   const draftFeedbackList =
     detail?.draft_feedback ??
     (detail?.feedback ?? []).filter((item) => item.stage === "draft");
+  const runViews: { key: RunView; label: string; count?: number }[] = [
+    ...(hasBrief
+      ? [{ key: "research" as const, label: "Research", count: researchFeedbackList.length }]
+      : []),
+    { key: "draft", label: "Draft", count: draftFeedbackList.length },
+    { key: "media", label: "Voice and video" },
+    { key: "publish", label: "Publish" },
+  ];
   const selectedCombinedRuns = combinedRunIds
     .map((id) => runs.find((run) => run.id === id) ?? combinedRunSnapshots[id])
     .filter((run): run is RunSummary => Boolean(run));
@@ -2394,7 +2456,14 @@ export default function App() {
   const wpBlocked = Boolean(
     wpCheck && (wpCheck.ok === false || wpCheck.can_publish === false),
   );
+  // A rejected sign-in blocks every WordPress action; a draft-only role blocks live posts.
+  const wpDraftBlocked = !wpStatus?.connected || wpCheck?.ok === false;
+  const wpLiveBlocked = wpDraftBlocked || wpCheck?.can_publish === false;
   const wpCliMode = wpStatus?.mode === "cli";
+  const wpProblem =
+    wpCheck?.reason === "auth" && !wpCliMode
+      ? "WordPress rejected the saved sign-in."
+      : (wpCheck?.problem ?? "");
   const wpReadiness = wpStatus?.connected ? (
     <span className="flex flex-wrap items-center gap-2 text-xs">
       {wpChecking && !wpCheck ? (
@@ -2405,7 +2474,7 @@ export default function App() {
         </span>
       ) : wpCheck && wpBlocked ? (
         <>
-          <span className="text-[var(--red)]">{wpCheck.problem}</span>
+          <span className="text-[var(--red)]">{wpProblem}</span>
           {wpCheck.reason === "auth" && !wpCliMode ? (
             <button
               type="button"
@@ -2444,6 +2513,117 @@ export default function App() {
   ) : null;
   const videoVoiceoverReady =
     video?.status === "ready" && Boolean(video?.has_audio);
+  // Sections render one by one when the current draft is on screen; older versions and
+  // drafts without section markers fall back to one block with a separate feedback form.
+  const inlineSections = !activeVersion && articleSections.some((sec) => sec.markdown);
+  const sectionFeedbackForm = (
+    <>
+      <CategoryPicker
+        options={draftCategoryOptions}
+        selected={sectionCategories}
+        onToggle={(key) => toggleListItem(setSectionCategories, key)}
+      />
+      <textarea
+        rows={2}
+        value={sectionQuote}
+        onChange={(event) => setSectionQuote(event.target.value)}
+        aria-label="Quoted passage"
+        placeholder="Quote the passage this is about (optional)"
+        className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--paper)] px-4 py-2 text-xs italic leading-5 text-[var(--body)]"
+      />
+      <textarea
+        rows={2}
+        value={sectionComment}
+        onChange={(event) => setSectionComment(event.target.value)}
+        aria-label="Section feedback"
+        placeholder="What should change in this section?"
+        className="mt-2 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--paper)] px-4 py-2.5 text-sm leading-6"
+      />
+      <div className="mt-2 flex flex-wrap items-center gap-3">
+        <button
+          type="button"
+          onClick={submitSectionalFeedback}
+          disabled={
+            busy || (!sectionCategories.length && !sectionComment.trim() && !sectionQuote.trim())
+          }
+          className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+        >
+          Send section feedback
+        </button>
+        {sectionNotice ? (
+          <span role="status" className="text-xs text-[var(--live)]">
+            {sectionNotice}
+          </span>
+        ) : null}
+      </div>
+    </>
+  );
+  // The three ways a draft's voice gets used, in the editor's words.
+  const videoSummary = videoActive
+    ? "Rendering now."
+    : video?.has_final
+      ? video.has_audio
+        ? "Rendered with the voice-over in sync."
+        : "Rendered without sound. Tick “Sync voice-over audio with video” and render again to add the voice."
+      : audio?.has_audio
+        ? "Not rendered yet. The render will use the narration voice."
+        : "Not rendered yet.";
+  const narrationSummary = audio?.has_audio
+    ? "Narration is ready. Publishing to WordPress puts an audio player at the top of the post."
+    : audioActive
+      ? "Narration is being recorded."
+      : "No narration yet. Record one below to publish with an audio player on top.";
+  const audioDownload =
+    detail && audio?.has_audio ? (
+      <a
+        href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
+        download
+        className="text-[var(--blue)] underline underline-offset-4"
+      >
+        Download the narration
+      </a>
+    ) : detail && videoVoiceoverReady ? (
+      <a
+        href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}`}
+        download
+        className="text-[var(--blue)] underline underline-offset-4"
+      >
+        Download the video’s voice-over
+      </a>
+    ) : (
+      "Nothing to download until narration or a voiced video exists."
+    );
+  const publication = detail?.publication ?? null;
+  const publicationLine = !publication
+    ? "Not published yet."
+    : publication.status === "published"
+      ? `Published${publication.target === "manual" ? " (marked by hand)" : " to WordPress"}${
+          publication.published_at ? ` on ${formatWhen(publication.published_at)}` : ""
+        }.`
+      : publication.status === "draft"
+        ? "Saved as a WordPress draft."
+        : "The last publish attempt failed.";
+  // A rejected sign-in is already explained by the readiness line; don't repeat the raw error.
+  const showPublicationError = Boolean(
+    publication?.status === "failed" && publication.error && wpCheck?.reason !== "auth",
+  );
+  // The desk bar carries the one thing the editor is being asked to do.
+  const deskAction =
+    tab === "research" &&
+    detail &&
+    (detail.status === "research_ready" || detail.status === "article_ready")
+      ? {
+          label: "Give your verdict",
+          onClick: () => {
+            setReviewTab(detail.status === "article_ready" ? "draft" : "research");
+            window.setTimeout(() => {
+              document
+                .getElementById("verdict")
+                ?.scrollIntoView({ behavior: "smooth", block: "center" });
+            }, 60);
+          },
+        }
+      : null;
   const narrationHint =
     detail?.article && !audio?.has_audio ? (
       <span className="flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
@@ -2456,11 +2636,14 @@ export default function App() {
           <>
             <button
               type="button"
-              onClick={() =>
-                document
-                  .getElementById("audio-narration")
-                  ?.scrollIntoView({ behavior: "smooth", block: "start" })
-              }
+              onClick={() => {
+                setReviewTab("media");
+                window.setTimeout(() => {
+                  document
+                    .getElementById("audio-narration")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }, 60);
+              }}
               className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
             >
               Add narration
@@ -2553,7 +2736,7 @@ export default function App() {
 
       {error ? (
         <div className="mx-auto w-full max-w-6xl px-6 pt-4">
-          <div className="flex items-start justify-between gap-3 rounded-xl bg-[#f6e7e5] px-4 py-2.5 text-sm leading-6 text-[var(--red)]">
+          <div className="flex items-start justify-between gap-3 rounded-xl bg-[var(--red)]/8 px-4 py-2.5 text-sm leading-6 text-[var(--red)]">
             <p>{cleanErrorText(error)}</p>
             <button
               onClick={() => setError(null)}
@@ -2654,8 +2837,8 @@ export default function App() {
       ) : null}
 
       {tab === "research" ? (
-        <div className="mx-auto w-full max-w-6xl flex-1 grid md:grid-cols-[260px_1fr]">
-          <aside className="border-r border-[var(--rule)] px-6 py-8">
+        <div className="mx-auto w-full max-w-6xl flex-1 grid md:grid-cols-[280px_1fr]">
+          <aside className="px-6 py-8 md:sticky md:top-0 md:max-h-[calc(100vh-5rem)] md:self-start md:overflow-y-auto">
             <div className="flex items-center justify-between gap-2">
               <h2 className="text-sm text-[var(--muted)]">Runs</h2>
               <div className="flex items-center gap-3">
@@ -2724,7 +2907,7 @@ export default function App() {
             <div
               role="tablist"
               aria-label="Run views"
-              className="mt-3 flex flex-wrap gap-1 border-b border-[var(--rule)]"
+              className="mt-3 flex justify-between border-b border-[var(--rule)]"
             >
               {(
                 [
@@ -2742,7 +2925,7 @@ export default function App() {
                     role="tab"
                     aria-selected={selected}
                     onClick={() => setRunFilter((filter) => ({ ...filter, verdict: value }))}
-                    className={`-mb-px border-b-2 px-2.5 py-1.5 text-xs ${
+                    className={`-mb-px whitespace-nowrap border-b-2 px-1.5 py-1.5 text-xs ${
                       selected
                         ? "border-[var(--ink)] font-medium text-[var(--ink)]"
                         : "border-transparent text-[var(--muted)] hover:text-[var(--ink)]"
@@ -2783,7 +2966,9 @@ export default function App() {
                             : "hover:bg-[var(--band)]/60"
                         }`}
                       >
-                        <span className="block text-sm leading-5">{run.topic}</span>
+                        <span className="line-clamp-3 text-sm leading-5" title={run.topic}>
+                          {run.title || run.topic}
+                        </span>
                         {run.category || (run.tags ?? []).length ? (
                           <span className="mt-0.5 block truncate text-[11px] text-[var(--muted)]">
                             {[run.category, ...(run.tags ?? []).slice(0, 3)]
@@ -2810,7 +2995,7 @@ export default function App() {
             </ul>
           </aside>
 
-          <main className="px-6 md:px-10 py-8 min-w-0">
+          <main className="min-w-0 border-[var(--rule)] px-6 py-8 md:border-l md:px-10">
             {combineMode || combinedRunIds.length >= 2 ? (
               <section
                 aria-label="Combined research feedback"
@@ -2962,17 +3147,35 @@ export default function App() {
                     </button>
                   )}
                 </div>
-                <h1 className="serif mt-2 max-w-[30ch] text-4xl leading-tight tracking-tight first-letter:uppercase">
-                  {detail.topic}
+                <h1
+                  className={`serif mt-2 max-w-[32ch] leading-tight tracking-tight first-letter:uppercase ${
+                    runHeading.length > 90 ? "text-2xl" : "text-4xl"
+                  }`}
+                >
+                  {runHeading}
                 </h1>
-                {Object.keys(detail.agent_usage ?? {}).length ? (
-                  <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-xs text-[var(--muted)]">
-                    {Object.entries(detail.agent_usage).map(([agent, usage]) => (
-                      <span key={agent}>
-                        {agent} {money(usage.cost_usd)} · {usage.total_tokens ?? 0} tokens
-                      </span>
-                    ))}
-                  </div>
+                {detail.article?.title ? (
+                  <p
+                    className="mt-2 line-clamp-2 max-w-[70ch] text-sm leading-6 text-[var(--muted)]"
+                    title={detail.topic}
+                  >
+                    Assignment: {detail.topic}
+                  </p>
+                ) : null}
+                {usageEntries.length ? (
+                  <details className="mt-2 text-xs text-[var(--muted)]">
+                    <summary className="cursor-pointer select-none">
+                      Cost so far {money(usageTotal)}
+                    </summary>
+                    <ul className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+                      {usageEntries.map(([agent, usage]) => (
+                        <li key={agent}>
+                          {agent} {money(usage.cost_usd)},{" "}
+                          {(usage.total_tokens ?? 0).toLocaleString()} tokens
+                        </li>
+                      ))}
+                    </ul>
+                  </details>
                 ) : null}
                 {detail.references.length ? (
                   <div className="mt-2 flex flex-wrap gap-2 text-xs text-[var(--muted)]">
@@ -3114,53 +3317,52 @@ export default function App() {
 
                 {detail.brief || detail.article ? (
                   <div className="mt-8 space-y-8">
-                    {hasBothTabs ? (
+                    {hasArticle ? (
                       <div
                         role="tablist"
-                        aria-label="Research and draft"
-                        className="flex gap-2 border-b border-[var(--rule)] pb-2"
+                        aria-label="Run sections"
+                        className="flex flex-wrap gap-2 border-b border-[var(--rule)] pb-2"
                       >
-                        <button
-                          role="tab"
-                          aria-selected={reviewTab === "research"}
-                          onClick={() => setReviewTab("research")}
-                          className={`rounded-full px-3.5 py-1 text-sm ${
-                            reviewTab === "research"
-                              ? "bg-[var(--ink)] text-[var(--paper)]"
-                              : "text-[var(--body)] hover:bg-[var(--band)]"
-                          }`}
-                        >
-                          Research
-                          {researchFeedbackList.length ? ` · ${researchFeedbackList.length}` : ""}
-                        </button>
-                        <button
-                          role="tab"
-                          aria-selected={reviewTab === "draft"}
-                          onClick={() => setReviewTab("draft")}
-                          className={`rounded-full px-3.5 py-1 text-sm ${
-                            reviewTab === "draft"
-                              ? "bg-[var(--ink)] text-[var(--paper)]"
-                              : "text-[var(--body)] hover:bg-[var(--band)]"
-                          }`}
-                        >
-                          Draft
-                          {draftFeedbackList.length ? ` · ${draftFeedbackList.length}` : ""}
-                        </button>
+                        {runViews.map((view) => (
+                          <button
+                            key={view.key}
+                            role="tab"
+                            aria-selected={runView === view.key}
+                            onClick={() => setReviewTab(view.key)}
+                            className={`rounded-full px-3.5 py-1 text-sm ${
+                              runView === view.key
+                                ? "bg-[var(--ink)] text-[var(--paper)]"
+                                : "text-[var(--body)] hover:bg-[var(--band)]"
+                            }`}
+                          >
+                            {view.label}
+                            {view.count ? (
+                              <span
+                                title={`${plural(view.count, "feedback note")} recorded`}
+                                className="ml-1.5 rounded-full bg-[var(--band)] px-1.5 py-px text-[11px] text-[var(--body)]"
+                              >
+                                {view.count}
+                              </span>
+                            ) : null}
+                          </button>
+                        ))}
                       </div>
                     ) : null}
-                    {detail.article && !showResearchTab ? (
+                    {detail.article && showDraft ? (
                       <section>
                         <div className="flex items-baseline justify-between gap-4">
                           <h2 className="text-sm text-[var(--muted)]">Draft</h2>
                           <span className="text-xs text-[var(--muted)]">
                             {activeVersion
-                              ? `v${activeVersion.version} · ${activeVersion.author}`
+                              ? `Version ${activeVersion.version} by ${activeVersion.author}`
                               : "Written from the research brief"}
                           </span>
                         </div>
-                        <h2 className="serif mt-2 max-w-[30ch] text-3xl leading-tight">
-                          {draftTitle}
-                        </h2>
+                        {draftTitle && draftTitle !== runHeading ? (
+                          <h2 className="serif mt-2 max-w-[30ch] text-3xl leading-tight">
+                            {draftTitle}
+                          </h2>
+                        ) : null}
                         <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-xs text-[var(--muted)]">
                           {detail.article.category ? (
                             <span>Category {detail.article.category}</span>
@@ -3198,13 +3400,16 @@ export default function App() {
                                   setSectionQuote(pendingSelection.text);
                                   setSelectedSectionId(pendingSelection.sectionId ?? "");
                                   setPendingSelection(null);
-                                  document
-                                    .getElementById("sectional-feedback-panel")
-                                    ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                  // The form renders under its section on the next paint.
+                                  window.setTimeout(() => {
+                                    document
+                                      .getElementById("sectional-feedback-panel")
+                                      ?.scrollIntoView({ behavior: "smooth", block: "center" });
+                                  }, 60);
                                 }}
                                 className="rounded-full bg-[var(--ink)] px-3 py-1 text-[var(--paper)]"
                               >
-                                Quote in sectional feedback
+                                Give feedback on this passage
                               </button>
                               <button
                                 type="button"
@@ -3233,33 +3438,36 @@ export default function App() {
                                       : "border-transparent hover:border-[var(--rule)]"
                                   }`}
                                 >
-                                  <div className="flex items-center justify-between gap-2">
-                                    <span className="text-[11px] text-[var(--muted)]">
-                                      § {sec.heading}
-                                    </span>
+                                  <div className="flex justify-end">
                                     <button
                                       type="button"
-                                      onClick={() => {
-                                        setSelectedSectionId(sec.id);
-                                        document
-                                          .getElementById("sectional-feedback-panel")
-                                          ?.scrollIntoView({
-                                            behavior: "smooth",
-                                            block: "center",
-                                          });
-                                      }}
+                                      aria-expanded={isSelected}
+                                      aria-label={
+                                        isSelected
+                                          ? `Close feedback on ${sec.heading}`
+                                          : `Feedback on section ${sec.heading}`
+                                      }
+                                      onClick={() => setSelectedSectionId(isSelected ? "" : sec.id)}
                                       className={`rounded-full border px-2.5 py-0.5 text-[11px] transition-opacity ${
                                         isSelected
                                           ? "border-[var(--blue)] bg-[var(--blue)] text-white"
                                           : "border-[var(--rule)] text-[var(--muted)] opacity-75 group-hover:opacity-100 hover:border-[var(--ink)] hover:text-[var(--ink)]"
                                       }`}
                                     >
-                                      {isSelected ? "Selected for feedback" : "Feedback on section"}
+                                      {isSelected ? "Close feedback" : "Feedback on section"}
                                     </button>
                                   </div>
                                   <div className="text-[17px] leading-8 text-[var(--body)] [&_a]:text-[var(--blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--blue)] [&_blockquote]:pl-4 [&_code]:font-mono [&_code]:text-sm [&_h1]:serif [&_h1]:mt-4 [&_h1]:text-3xl [&_h2]:serif [&_h2]:mt-3 [&_h2]:text-2xl [&_h3]:mt-4 [&_h3]:text-lg [&_li]:my-1 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-3 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6">
                                     <ReactMarkdown>{secMarkdown}</ReactMarkdown>
                                   </div>
+                                  {isSelected ? (
+                                    <div
+                                      id="sectional-feedback-panel"
+                                      className="mt-2 border-t border-[var(--rule)] pb-2 pt-3"
+                                    >
+                                      {sectionFeedbackForm}
+                                    </div>
+                                  ) : null}
                                 </div>
                               );
                             })}
@@ -3291,96 +3499,127 @@ export default function App() {
                             />
                           </div>
                         ) : null}
-                        <div className="mt-4 flex flex-wrap items-center gap-3 border-t border-[var(--rule)] pt-4">
-                          <button
-                            onClick={() => publishArticle("wordpress", "publish")}
-                            disabled={busy || wpBlocked}
-                            title={wpBlocked ? wpCheck?.problem ?? undefined : undefined}
-                            className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
-                          >
-                            <WordPressIcon size={16} />
-                            {wpLive
-                              ? "Update live WordPress post"
-                              : "Publish to WordPress"}
-                          </button>
-                          {!wpLive ? (
-                            <button
-                              onClick={() => publishArticle("wordpress", "draft")}
-                              disabled={busy}
-                              className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
-                            >
-                              Save as WordPress draft
-                            </button>
-                          ) : null}
-                          {detail.publication?.url ? (
-                            <a
-                              href={detail.publication.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="text-xs text-[var(--blue)] underline underline-offset-4"
-                            >
-                              {detail.publication?.status === "published"
-                                ? "View published post"
-                                : "Open WordPress draft"}
-                            </a>
-                          ) : null}
-                          {!wpStatus?.connected ? (
-                            <button
-                              onClick={() => setTab("connectors")}
-                              className="text-xs text-[var(--muted)] underline underline-offset-4"
-                            >
-                              Connect WordPress first
-                            </button>
-                          ) : (
-                            wpReadiness
-                          )}
-                          {audio?.has_audio ? (
-                            <label className="flex cursor-pointer items-center gap-2 text-xs text-[var(--body)]">
-                              <input
-                                type="checkbox"
-                                checked={publishIncludeAudio}
-                                onChange={(event) =>
-                                  setPublishIncludeAudio(event.target.checked)
-                                }
-                              />
-                              <span>
-                                Attach narration audio player at the top of the post (video is
-                                never uploaded to WordPress)
-                              </span>
-                            </label>
-                          ) : (
-                            narrationHint
-                          )}
-                          {publishNotice ? (
-                            <span className="text-xs text-[var(--live)]">
-                              {publishNotice.text}
-                              {publishNotice.url ? (
-                                <>
-                                  {" · "}
-                                  <a
-                                    href={publishNotice.url}
-                                    target="_blank"
-                                    rel="noreferrer"
-                                    className="underline underline-offset-2"
-                                  >
-                                    open
-                                  </a>
-                                </>
-                              ) : null}
-                            </span>
-                          ) : null}
-                          {video?.has_final ? (
-                            <span className="text-xs text-[var(--muted)]">
-                              The MP4 explainer stays local (download it from the video
-                              section); WordPress receives only the article and its audio
-                              player.
-                            </span>
-                          ) : null}
-                        </div>
                       </section>
                     ) : null}
 
-                    {detail.article && !showResearchTab ? (
+                    {detail.article && showMedia ? (
+                      <section>
+                        <h2 className="sr-only">Voice and video options</h2>
+                        <dl className="grid gap-x-6 gap-y-2 text-sm leading-6 sm:grid-cols-[13rem_1fr]">
+                          <dt className="text-[var(--ink)]">Video with voice-over</dt>
+                          <dd className="text-[var(--body)]">{videoSummary}</dd>
+                          <dt className="text-[var(--ink)]">Audio on top of the article</dt>
+                          <dd className="text-[var(--body)]">{narrationSummary}</dd>
+                          <dt className="text-[var(--ink)]">Audio file</dt>
+                          <dd className="text-[var(--body)]">{audioDownload}</dd>
+                        </dl>
+                      </section>
+                    ) : null}
+
+                    {detail.article && showMedia ? (
+                      <section
+                        id="audio-narration"
+                        className="scroll-mt-6 border-t border-[var(--rule)] pt-6"
+                      >
+                        <div className="flex items-baseline justify-between gap-4">
+                          <h2 className="text-sm text-[var(--muted)]">Audio narration</h2>
+                          {audio ? (
+                            <span className="text-xs text-[var(--muted)]">
+                              {audio.status} {audio.chars} chars
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="mt-3 flex flex-wrap items-end gap-3">
+                          <span className="flex items-center gap-2 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]">
+                            <ElevenLabsIcon size={18} />
+                            ElevenLabs
+                          </span>
+                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                            Voice id
+                            <input
+                              value={audioVoice}
+                              onChange={(event) => setAudioVoice(event.target.value)}
+                              placeholder="voice id"
+                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
+                            />
+                          </label>
+                          <button
+                            onClick={() => setTab("connectors")}
+                            className="pb-2 text-xs text-[var(--blue)] underline underline-offset-4"
+                          >
+                            Manage in Connectors
+                          </button>
+                        </div>
+                        <label className="mt-3 block text-xs text-[var(--muted)]">
+                          Narration script
+                          <textarea
+                            rows={6}
+                            value={audioScript}
+                            onChange={(event) => setAudioScript(event.target.value)}
+                            placeholder="Generate a script from the article, then edit it before synthesis."
+                            className="mt-1 w-full resize-y rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6 text-[var(--ink)]"
+                          />
+                        </label>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <button
+                            onClick={generateAudioScript}
+                            disabled={busy}
+                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                          >
+                            Generate script
+                          </button>
+                          <button
+                            onClick={saveAudioScript}
+                            disabled={busy || !audioScript.trim()}
+                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                          >
+                            Save script
+                          </button>
+                          <button
+                            onClick={synthesizeAudio}
+                            disabled={busy || audioActive}
+                            className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                          >
+                            {audioActive ? "Synthesizing…" : "Synthesize audio"}
+                          </button>
+                        </div>
+                        {audio?.error ? <InlineError message={audio.error} /> : null}
+                        {audio?.has_audio ? (
+                          <div className="mt-3">
+                            <audio
+                              key={audio.ready_id ?? audio.id}
+                              controls
+                              className="w-full"
+                              src={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
+                            />
+                            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
+                              <span>
+                                {[
+                                  audio.duration_s ? `${Math.round(audio.duration_s)} seconds` : "",
+                                  audio.cost_usd ? `cost $${audio.cost_usd.toFixed(4)}` : "",
+                                ]
+                                  .filter(Boolean)
+                                  .join(", ")}
+                              </span>
+                              <a
+                                href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
+                                download
+                                className="text-[var(--blue)] underline underline-offset-4"
+                              >
+                                Download audio
+                              </a>
+                              {video?.has_audio ? (
+                                <span className="text-[var(--live)]">
+                                  Also muxed into the video render
+                                </span>
+                              ) : null}
+                            </p>
+                          </div>
+                        ) : null}
+                      </section>
+                    ) : null}
+
+                    {detail.article && showMedia ? (
                       <section className="border-t border-[var(--rule)] pt-6">
                         <div className="flex items-baseline justify-between gap-4">
                           <h2 className="text-sm text-[var(--muted)]">Storyboard and video</h2>
@@ -3435,7 +3674,7 @@ export default function App() {
                                             key={`${opt}-${optIdx}`}
                                             className={`rounded-full px-2.5 py-0.5 ${
                                               scene.answer_index === optIdx
-                                                ? "bg-emerald-500/15 font-medium text-emerald-700"
+                                                ? "bg-[var(--live)]/15 font-medium text-[var(--live)]"
                                                 : "bg-[var(--band)] text-[var(--body)]"
                                             }`}
                                           >
@@ -3466,7 +3705,7 @@ export default function App() {
                                 {scene.kind === "numberline" && scene.values?.length ? (
                                   <p className="mt-1.5 text-xs text-[var(--muted)]">
                                     Values: [{scene.values.join(", ")}]
-                                    {scene.marker != null ? ` · marker ${scene.marker}` : ""}
+                                    {scene.marker != null ? `, marker at ${scene.marker}` : ""}
                                     {scene.marker_after != null
                                       ? ` → ${scene.marker_after}`
                                       : ""}
@@ -3530,12 +3769,12 @@ export default function App() {
                             <div>
                               <p className="text-sm text-[var(--body)]">
                                 {video
-                                  ? `Video #${video.id} · ${video.status}`
+                                  ? `Video ${video.id} is ${video.status.replace(/_/g, " ")}.`
                                   : "No video rendered yet."}
                               </p>
                               {video?.duration_s ? (
                                 <p className="text-xs text-[var(--muted)]">
-                                  {Math.round(video.duration_s)}s · {video.scene_count} scenes
+                                  {Math.round(video.duration_s)} seconds, {plural(video.scene_count, "scene")}
                                 </p>
                               ) : null}
                             </div>
@@ -3683,7 +3922,7 @@ export default function App() {
                             <div className="mt-2 flex flex-wrap items-center gap-4">
                               {video?.has_final ? (
                                 <a
-                                  href={`/api/v1/runs/${detail.id}/video/file?kind=final`}
+                                  href={`/api/v1/runs/${detail.id}/video/file?kind=final&v=${video.id}`}
                                   download
                                   className="inline-block text-xs text-[var(--blue)] underline underline-offset-4"
                                 >
@@ -3705,109 +3944,10 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {detail.article && !showResearchTab ? (
-                      <section
-                        id="audio-narration"
-                        className="scroll-mt-6 border-t border-[var(--rule)] pt-6"
-                      >
-                        <div className="flex items-baseline justify-between gap-4">
-                          <h2 className="text-sm text-[var(--muted)]">Audio narration</h2>
-                          {audio ? (
-                            <span className="text-xs text-[var(--muted)]">
-                              {audio.status} {audio.chars} chars
-                            </span>
-                          ) : null}
-                        </div>
-                        <div className="mt-3 flex flex-wrap items-end gap-3">
-                          <span className="flex items-center gap-2 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]">
-                            <ElevenLabsIcon size={18} />
-                            ElevenLabs
-                          </span>
-                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                            Voice id
-                            <input
-                              value={audioVoice}
-                              onChange={(event) => setAudioVoice(event.target.value)}
-                              placeholder="voice id"
-                              className="rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
-                            />
-                          </label>
-                          <button
-                            onClick={() => setTab("connectors")}
-                            className="pb-2 text-xs text-[var(--blue)] underline underline-offset-4"
-                          >
-                            Manage in Connectors
-                          </button>
-                        </div>
-                        <label className="mt-3 block text-xs text-[var(--muted)]">
-                          Narration script
-                          <textarea
-                            rows={6}
-                            value={audioScript}
-                            onChange={(event) => setAudioScript(event.target.value)}
-                            placeholder="Generate a script from the article, then edit it before synthesis."
-                            className="mt-1 w-full resize-y rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6 text-[var(--ink)]"
-                          />
-                        </label>
-                        <div className="mt-2 flex flex-wrap items-center gap-2">
-                          <button
-                            onClick={generateAudioScript}
-                            disabled={busy}
-                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
-                          >
-                            Generate script
-                          </button>
-                          <button
-                            onClick={saveAudioScript}
-                            disabled={busy || !audioScript.trim()}
-                            className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
-                          >
-                            Save script
-                          </button>
-                          <button
-                            onClick={synthesizeAudio}
-                            disabled={busy || audioActive}
-                            className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
-                          >
-                            {audioActive ? "Synthesizing…" : "Synthesize audio"}
-                          </button>
-                        </div>
-                        {audio?.error ? <InlineError message={audio.error} /> : null}
-                        {audio?.has_audio ? (
-                          <div className="mt-3">
-                            <audio
-                              key={audio.ready_id ?? audio.id}
-                              controls
-                              className="w-full"
-                              src={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
-                            />
-                            <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-[var(--muted)]">
-                              <span>
-                                {audio.duration_s ? `${Math.round(audio.duration_s)}s` : ""}
-                                {audio.cost_usd ? ` · $${audio.cost_usd.toFixed(4)}` : ""}
-                              </span>
-                              <a
-                                href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}`}
-                                download
-                                className="text-[var(--blue)] underline underline-offset-4"
-                              >
-                                Download audio
-                              </a>
-                              {video?.has_audio ? (
-                                <span className="text-[var(--live)]">
-                                  Also muxed into the video render
-                                </span>
-                              ) : null}
-                            </p>
-                          </div>
-                        ) : null}
-                      </section>
-                    ) : null}
-
-                    {detail.article && !showResearchTab ? (
-                      <section className="border-t border-[var(--rule)] pt-6">
+                    {detail.article && showPublish ? (
+                      <section>
                         <div className="flex flex-wrap items-baseline justify-between gap-3">
-                          <h2 className="text-sm text-[var(--muted)]">Publish and performance</h2>
+                          <h2 className="text-sm text-[var(--muted)]">Publish to WordPress</h2>
                           <span className="flex flex-wrap items-center gap-3 text-xs">
                             <a
                               href={`/api/v1/runs/${detail.id}/export`}
@@ -3821,7 +3961,7 @@ export default function App() {
                               download={`bloggy-run-${detail.id}.zip`}
                               title={[
                                 "Article, storyboard and metadata",
-                                audio?.has_audio ? "narration audio + script" : "",
+                                audio?.has_audio ? "narration audio and script" : "",
                                 video?.has_final
                                   ? `video${video.has_audio ? " with voice-over" : ""}`
                                   : "",
@@ -3830,104 +3970,65 @@ export default function App() {
                                 .join(", ")}
                               className="text-[var(--blue)] underline underline-offset-4"
                             >
-                              Download bundle (.zip
-                              {audio?.has_audio ? " · audio" : ""}
-                              {video?.has_final ? " · video" : ""})
+                              Download bundle (.zip)
                             </a>
                           </span>
-                        </div>
-                        <div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5">
-                          <span className="flex items-center gap-2 text-sm text-[var(--body)]">
-                            <WordPressIcon size={20} />
-                            {wpStatus?.connected ? (
-                              <>
-                                WordPress connected
-                                <span className="text-[var(--muted)]">
-                                  ({wpStatus.mode === "cli" ? "WP-CLI" : "REST"})
-                                  {wpStatus.url
-                                    ? ` ${wpStatus.url}`
-                                    : wpStatus.path
-                                      ? ` ${wpStatus.path}`
-                                      : ""}
-                                </span>
-                              </>
-                            ) : (
-                              "WordPress not connected"
-                            )}
-                          </span>
-                          <button
-                            onClick={() => setTab("connectors")}
-                            className="text-xs text-[var(--blue)] underline underline-offset-4"
-                          >
-                            Manage in Connectors
-                          </button>
-                          {wpReadiness ? <div className="w-full">{wpReadiness}</div> : null}
                         </div>
                         <div className="mt-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <p className="text-sm text-[var(--body)]">
-                              {detail.publication
-                                ? `Publication: ${detail.publication.status} (${detail.publication.target})${
-                                    detail.publication.published_at
-                                      ? ` · ${detail.publication.published_at.slice(0, 16).replace("T", " ")}`
-                                      : ""
-                                  }`
-                                : "Not published yet."}
-                            </p>
-                            <div className="flex flex-wrap gap-2">
-                              {!wpLive ? (
-                                <button
-                                  onClick={() => publishArticle("wordpress", "draft")}
-                                  disabled={busy}
-                                  className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
-                                >
-                                  Save WordPress draft
-                                </button>
-                              ) : null}
-                              <button
-                                onClick={() => publishArticle("wordpress", "publish")}
-                                disabled={busy || wpBlocked}
-                                title={wpBlocked ? wpCheck?.problem ?? undefined : undefined}
-                                className="rounded-full bg-[var(--ink)] px-3 py-1.5 text-xs text-[var(--paper)] disabled:opacity-40"
-                              >
-                                {wpLive
-                                  ? "Update live post"
-                                  : "Publish live"}
-                              </button>
-                            </div>
-                          </div>
-                          {detail.publication?.url ? (
-                            <a
-                              href={detail.publication.url}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="mt-2 inline-block text-sm text-[var(--blue)] underline underline-offset-4"
-                            >
-                              {detail.publication.status === "published"
-                                ? "View published post"
-                                : "Open WordPress draft"}
-                            </a>
-                          ) : null}
-                          {detail.publication?.error ? (
-                            <InlineError message={detail.publication.error} />
-                          ) : null}
-                          <div className="mt-3 flex flex-wrap items-end gap-2">
-                            <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
-                              Or mark published manually
-                              <input
-                                value={publishUrl}
-                                onChange={(event) => setPublishUrl(event.target.value)}
-                                placeholder="https://..."
-                                className="w-64 rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-1.5 text-sm"
-                              />
-                            </label>
+                          <div className="flex flex-wrap items-center justify-between gap-3">
+                            <span className="flex min-w-0 items-center gap-2 text-sm text-[var(--body)]">
+                              <WordPressIcon size={20} />
+                              {wpStatus?.connected ? (
+                                <span className="truncate">
+                                  {wpStatus.url || wpStatus.path || "WordPress"}{" "}
+                                  <span className="text-[var(--muted)]">
+                                    via {wpCliMode ? "WP-CLI" : "REST"}
+                                  </span>
+                                </span>
+                              ) : (
+                                "WordPress is not connected."
+                              )}
+                            </span>
                             <button
-                              onClick={() => publishArticle("manual", "manual")}
-                              disabled={busy || !publishUrl.trim()}
-                              className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+                              onClick={() => setTab("connectors")}
+                              className="text-xs text-[var(--blue)] underline underline-offset-4"
                             >
-                              Mark published
+                              {wpStatus?.connected ? "Manage in Connectors" : "Connect WordPress"}
                             </button>
+                          </div>
+                          {wpReadiness ? <div className="mt-2">{wpReadiness}</div> : null}
+                          <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-[var(--rule)] pt-3">
+                            <button
+                              onClick={() => publishArticle("wordpress", "publish")}
+                              disabled={busy || wpLiveBlocked}
+                              title={wpLiveBlocked ? (wpCheck?.problem ?? undefined) : undefined}
+                              className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                            >
+                              <WordPressIcon size={16} />
+                              {wpLive ? "Update live post" : "Publish live"}
+                            </button>
+                            {!wpLive ? (
+                              <button
+                                onClick={() => publishArticle("wordpress", "draft")}
+                                disabled={busy || wpDraftBlocked}
+                                title={wpDraftBlocked ? (wpCheck?.problem ?? undefined) : undefined}
+                                className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                              >
+                                Save as WordPress draft
+                              </button>
+                            ) : null}
+                            {detail.publication?.url ? (
+                              <a
+                                href={detail.publication.url}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="text-sm text-[var(--blue)] underline underline-offset-4"
+                              >
+                                {detail.publication.status === "published"
+                                  ? "View published post"
+                                  : "Open WordPress draft"}
+                              </a>
+                            ) : null}
                           </div>
                           {audio?.has_audio ? (
                             <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-[var(--body)]">
@@ -3938,35 +4039,65 @@ export default function App() {
                                   setPublishIncludeAudio(event.target.checked)
                                 }
                               />
-                              <span>
-                                Attach narration audio player at the top of the post (video is
-                                never uploaded to WordPress)
-                              </span>
+                              <span>Put the narration audio player at the top of the post</span>
                             </label>
                           ) : narrationHint ? (
                             <div className="mt-3">{narrationHint}</div>
+                          ) : null}
+                          <p className="mt-3 text-sm text-[var(--body)]">{publicationLine}</p>
+                          {showPublicationError ? (
+                            <InlineError message={detail.publication?.error} />
                           ) : null}
                           {publishNotice ? (
                             <p className="mt-2 text-xs text-[var(--live)]">
                               {publishNotice.text}
                               {publishNotice.url ? (
                                 <>
-                                  {" · "}
+                                  {" "}
                                   <a
                                     href={publishNotice.url}
                                     target="_blank"
                                     rel="noreferrer"
                                     className="underline underline-offset-2"
                                   >
-                                    open
+                                    Open the post
                                   </a>
                                 </>
                               ) : null}
                             </p>
                           ) : null}
+                          {video?.has_final ? (
+                            <p className="mt-2 text-xs text-[var(--muted)]">
+                              The video stays on this machine. WordPress receives the article and
+                              its audio player.
+                            </p>
+                          ) : null}
                         </div>
+                        <div className="mt-4 flex flex-wrap items-end gap-2">
+                          <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
+                            Published it somewhere else? Paste the link
+                            <input
+                              value={publishUrl}
+                              onChange={(event) => setPublishUrl(event.target.value)}
+                              placeholder="https://..."
+                              className="w-72 rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-1.5 text-sm"
+                            />
+                          </label>
+                          <button
+                            onClick={() => publishArticle("manual", "manual")}
+                            disabled={busy || !publishUrl.trim()}
+                            className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+                          >
+                            Mark as published
+                          </button>
+                        </div>
+                      </section>
+                    ) : null}
 
-                        <div className="mt-4 grid gap-3 sm:grid-cols-4">
+                    {detail.article && showPublish ? (
+                      <section className="border-t border-[var(--rule)] pt-6">
+                        <h2 className="text-sm text-[var(--muted)]">Performance</h2>
+                        <div className="mt-3 grid gap-3 sm:grid-cols-4">
                           <label className="flex flex-col gap-1 text-xs text-[var(--muted)]">
                             Views
                             <input
@@ -4032,8 +4163,13 @@ export default function App() {
                           <p className="mt-1 text-xs text-[var(--live)]">{metricsNotice}</p>
                         ) : null}
 
-                        <div className="mt-5 flex flex-wrap items-center justify-between gap-2">
-                          <p className="text-sm text-[var(--body)]">Edit proposals</p>
+                      </section>
+                    ) : null}
+
+                    {detail.article && showPublish ? (
+                      <section className="border-t border-[var(--rule)] pt-6">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <h2 className="text-sm text-[var(--muted)]">Edit proposals</h2>
                           <button
                             onClick={generateProposals}
                             disabled={busy}
@@ -4053,7 +4189,7 @@ export default function App() {
                                 <span className="shrink-0 text-xs text-[var(--muted)]">
                                   {proposal.status}
                                   {proposal.applied_version
-                                    ? ` · v${proposal.applied_version}`
+                                    ? ` as version ${proposal.applied_version}`
                                     : ""}
                                 </span>
                               </div>
@@ -4088,7 +4224,7 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {detail.brief && (!detail.article || showResearchTab) ? (
+                    {detail.brief && showResearch ? (
                       <>
                     <section>
                       <h2 className="text-sm text-[var(--muted)]">Category and tags</h2>
@@ -4168,6 +4304,7 @@ export default function App() {
                       </>
                     ) : null}
 
+                    {showSources ? (
                     <section className="border-t border-[var(--rule)] pt-6">
                       <h2 className="text-sm text-[var(--muted)]">Sources</h2>
                       <ul className="mt-3 space-y-4">
@@ -4229,17 +4366,17 @@ export default function App() {
                         ))}
                       </ul>
                     </section>
+                    ) : null}
 
-                    {detail.article && !showResearchTab ? (
+                    {detail.article && showDraft && !inlineSections ? (
                       <section
                         id="sectional-feedback-panel"
                         className="border-t border-[var(--rule)] pt-6"
                       >
-                        <h2 className="text-sm text-[var(--muted)]">Sectional feedback</h2>
+                        <h2 className="text-sm text-[var(--muted)]">Feedback on a section</h2>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
-                          Select a section (or highlight text in the draft above), pick what is off
-                          — tone and style, incorrect info, vagueness, missed request, unreliable
-                          source — and send targeted feedback.
+                          Pick a section, or highlight a passage in the draft, and say what should
+                          change.
                         </p>
                         {articleSections.length ? (
                           <div className="mt-3 flex flex-wrap gap-2">
@@ -4261,75 +4398,14 @@ export default function App() {
                             ))}
                           </div>
                         ) : null}
-                        <CategoryPicker
-                          options={draftCategoryOptions}
-                          selected={sectionCategories}
-                          onToggle={(key) => toggleListItem(setSectionCategories, key)}
-                        />
-                        <textarea
-                          rows={2}
-                          value={sectionQuote}
-                          onChange={(event) => setSectionQuote(event.target.value)}
-                          placeholder="Optional quoted passage from the draft (auto-matches its section if none selected)"
-                          className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--paper)] px-4 py-2 text-xs italic leading-5 text-[var(--body)]"
-                        />
-                        <textarea
-                          rows={2}
-                          value={sectionComment}
-                          onChange={(event) => setSectionComment(event.target.value)}
-                          placeholder="What should change in this section? (tone, factual fix, specifics, source…)"
-                          className="mt-2 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5 text-sm leading-6"
-                        />
-                        <div className="mt-2 flex flex-wrap items-center gap-3">
-                          <button
-                            type="button"
-                            onClick={submitSectionalFeedback}
-                            disabled={
-                              busy ||
-                              (!sectionCategories.length &&
-                                !sectionComment.trim() &&
-                                !sectionQuote.trim())
-                            }
-                            className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
-                          >
-                            Send section feedback
-                          </button>
-                          {selectedSectionId ? (
-                            <span className="text-xs text-[var(--muted)]">
-                              Section:{" "}
-                              {articleSections.find((s) => s.id === selectedSectionId)?.heading ??
-                                selectedSectionId}
-                            </span>
-                          ) : null}
-                        </div>
+                        {sectionFeedbackForm}
                       </section>
                     ) : null}
 
-                    {detail.article && !showResearchTab ? (
-                      <section className="border-t border-[var(--rule)] pt-6">
-                        <h2 className="text-sm text-[var(--muted)]">Section notes</h2>
-                        <p className="mt-1 text-[15px] text-[var(--body)]">
-                          Quick one-line note on any section. The next draft learns from it.
-                        </p>
-                        <ul className="mt-3 space-y-2">
-                          {detail.article.blocks.map((block) => (
-                            <SectionNote
-                              key={block.id}
-                              runId={detail.id}
-                              block={block}
-                              onSent={() => loadDetail(detail.id)}
-                            />
-                          ))}
-                        </ul>
-                      </section>
-                    ) : null}
-
-                    {detail.article && !showResearchTab ? (
-                      <section className="border-t border-[var(--rule)] pt-6">
+                    {detail.article && showDraft ? (
+                      <section id="verdict" className="scroll-mt-6 border-t border-[var(--rule)] pt-6">
                         <div className="flex flex-wrap items-baseline justify-between gap-2">
-                          <h2 className="text-sm text-[var(--muted)]">
-                            Stage 2 · Draft feedback
-                          </h2>
+                          <h2 className="text-sm text-[var(--muted)]">Verdict and feedback</h2>
                           {detail.draft_verdict ? (
                             <span className="text-xs text-[var(--muted)]">
                               Verdict: {detail.draft_verdict.verdict} (weight{" "}
@@ -4339,8 +4415,8 @@ export default function App() {
                         </div>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
                           {articleReviewable
-                            ? "Accept the draft, reject it with a reason, or save draft-stage feedback separately from your research feedback."
-                            : "Add draft-stage feedback anytime. It is stored and weighed separately from research feedback."}
+                            ? "Accept the draft, or reject it and say why. Notes saved here teach the drafter."
+                            : "Add notes on the draft at any time. They teach the drafter."}
                           {seoReview?.summary ? ` ${seoReview.summary}` : ""}
                         </p>
 
@@ -4373,7 +4449,8 @@ export default function App() {
                           rows={2}
                           value={draftComment}
                           onChange={(event) => setDraftComment(event.target.value)}
-                          placeholder="Add draft-stage feedback for the drafter (optional)"
+                          aria-label="Draft feedback"
+                          placeholder="What should the drafter change? (optional)"
                           className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6"
                         />
 
@@ -4418,12 +4495,10 @@ export default function App() {
                       </section>
                     ) : null}
 
-                    {detail.brief && (!detail.article || showResearchTab) ? (
-                      <section className="border-t border-[var(--rule)] pt-6">
+                    {detail.brief && showResearch ? (
+                      <section id="verdict" className="scroll-mt-6 border-t border-[var(--rule)] pt-6">
                         <div className="flex flex-wrap items-baseline justify-between gap-2">
-                          <h2 className="text-sm text-[var(--muted)]">
-                            Stage 1 · Research feedback
-                          </h2>
+                          <h2 className="text-sm text-[var(--muted)]">Verdict and feedback</h2>
                           {detail.research_verdict ? (
                             <span className="text-xs text-[var(--muted)]">
                               Verdict: {detail.research_verdict.verdict} (weight{" "}
@@ -4433,10 +4508,10 @@ export default function App() {
                         </div>
                         <p className="mt-1 text-[15px] text-[var(--body)]">
                           {reviewable
-                            ? "Accept the brief to draft from it, reject it with a reason, or save research-stage feedback."
+                            ? "Accept the brief to start the draft, or reject it and say why."
                             : researchRejectable
-                              ? "Save research-stage feedback separately from draft feedback, or reject the brief to research again."
-                              : "Add research-stage feedback anytime. It stays separate from draft feedback and feeds into future research."}
+                              ? "Add notes on the research, or reject the brief to research it again."
+                              : "Add notes on the research at any time. They teach the researcher."}
                         </p>
 
                         <CategoryPicker
@@ -4468,7 +4543,8 @@ export default function App() {
                           rows={2}
                           value={researchComment}
                           onChange={(event) => setResearchComment(event.target.value)}
-                          placeholder="Add research-stage feedback (angles, sources, depth)"
+                          aria-label="Research feedback"
+                          placeholder="What should the researcher change? (angle, sources, depth)"
                           className="mt-3 w-full resize-none rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-sm leading-6"
                         />
 
@@ -4538,7 +4614,9 @@ export default function App() {
                     {event.id}
                   </span>
                   <span className="w-40 shrink-0 text-[var(--blue)]">{event.type}</span>
-                  <span className="truncate text-[var(--body)]">{eventLabel(event)}</span>
+                  <span className="truncate text-[var(--body)]">
+                    {describeEvent(event, cleanErrorText)}
+                  </span>
                 </li>
               ))}
             </ol>
@@ -4586,7 +4664,7 @@ export default function App() {
                   <div className="flex items-baseline justify-between text-sm">
                     <span>{agent}</span>
                     <span className="text-[var(--muted)]">
-                      {money(usage.cost_usd)} · {(usage.total_tokens ?? 0).toLocaleString()} tokens
+                      {money(usage.cost_usd)} for {(usage.total_tokens ?? 0).toLocaleString()} tokens
                     </span>
                   </div>
                   <div className="mt-1 h-1.5 rounded-full bg-[var(--band)]">
@@ -4658,8 +4736,11 @@ export default function App() {
                       className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
                     >
                       <p className="text-xs text-[var(--muted)]">
-                        {fragment.agent_role} · {fragment.scope_type}
-                        {fragment.scope_value ? `:${fragment.scope_value}` : ""}
+                        {instructionAudience(
+                          fragment.agent_role,
+                          fragment.scope_type,
+                          fragment.scope_value,
+                        )}
                       </p>
                       <p className="mt-1 text-[15px] leading-6">{fragment.text}</p>
                     </li>
@@ -4693,11 +4774,15 @@ export default function App() {
                             ) : null}
                           </p>
                           <p className="text-xs text-[var(--muted)]">
-                            {commit.fragments} fragments
-                            {commit.added ? ` · +${commit.added} added` : ""}
-                            {commit.revised ? ` · ~${commit.revised} revised` : ""}
-                            {commit.retired ? ` · −${commit.retired} retired` : ""} ·{" "}
-                            {commit.created_at?.slice(0, 16)}
+                            {[
+                              plural(commit.fragments, "instruction"),
+                              commit.added ? `${commit.added} added` : "",
+                              commit.revised ? `${commit.revised} revised` : "",
+                              commit.retired ? `${commit.retired} retired` : "",
+                              formatWhen(commit.created_at),
+                            ]
+                              .filter(Boolean)
+                              .join(", ")}
                           </p>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
@@ -4737,9 +4822,12 @@ export default function App() {
                                   : change.op === "retired"
                                     ? "−"
                                     : "~"}{" "}
-                                #{change.id} {change.agent_role} ·{" "}
-                                {change.scope_type}
-                                {change.scope_value ? `:${change.scope_value}` : ""}
+                                #{change.id}{" "}
+                                {instructionAudience(
+                                  change.agent_role,
+                                  change.scope_type,
+                                  change.scope_value,
+                                )}
                               </span>
                               <p className="text-[var(--body)]">{change.text}</p>
                               {change.op === "revised" && change.previous ? (
@@ -4782,7 +4870,7 @@ export default function App() {
             ) : metricsSweep ? (
               <span className="text-xs text-[var(--muted)]">
                 {metricsSweep.posts
-                  ? `Refreshed ${metricsSweep.refreshed}/${metricsSweep.posts} live posts · ${metricsSweep.learned} new learning signal${metricsSweep.learned === 1 ? "" : "s"}${metricsSweep.failed ? ` · ${metricsSweep.failed} failed` : ""}.`
+                  ? `Refreshed ${metricsSweep.refreshed} of ${plural(metricsSweep.posts, "live post")}, with ${plural(metricsSweep.learned, "new learning signal")}${metricsSweep.failed ? ` and ${metricsSweep.failed} failed` : ""}.`
                   : "No live WordPress posts yet."}
               </span>
             ) : (
@@ -4872,7 +4960,7 @@ export default function App() {
                     #{signal.run_id}
                   </span>
                   <span className="text-xs rounded-full border border-[var(--rule)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
-                    {signal.stage} · {signal.verdict}
+                    {decisionLabel(signal.stage, signal.verdict)}
                   </span>
                   <span className="text-xs tabular-nums text-[var(--muted)]">
                     weight {signal.weight.toFixed(2)}
@@ -4918,8 +5006,8 @@ export default function App() {
                 </h2>
                 {digest.learning.last_commit ? (
                   <p className="text-xs text-[var(--muted)]">
-                    Last change: {digest.learning.last_commit.message} ·{" "}
-                    {digest.learning.last_commit.created_at?.slice(0, 16)}
+                    Last change on {formatWhen(digest.learning.last_commit.created_at)}:{" "}
+                    {digest.learning.last_commit.message}
                   </p>
                 ) : null}
               </div>
@@ -4930,9 +5018,12 @@ export default function App() {
                     className="rounded-2xl border border-[var(--rule)] px-4 py-2.5"
                   >
                     <p className="text-xs text-[var(--muted)]">
-                      {fragment.agent_role} · {fragment.scope_type}
-                      {fragment.scope_value ? `:${fragment.scope_value}` : ""} · v
-                      {fragment.version}
+                      {instructionAudience(
+                        fragment.agent_role,
+                        fragment.scope_type,
+                        fragment.scope_value,
+                      )}
+                      , revision {fragment.version}
                     </p>
                     <p className="mt-1 text-sm leading-6 text-[var(--body)]">{fragment.text}</p>
                   </li>
@@ -5073,10 +5164,27 @@ export default function App() {
               {wpStatus?.connected ? (
                 <>
                   <p className="mt-3 text-sm text-[var(--body)]">
-                    Connected via {wpStatus.mode === "cli" ? "WP-CLI" : "REST"}
-                    {wpStatus.url ? ` at ${wpStatus.url}` : wpStatus.path ? ` at ${wpStatus.path}` : ""}
-                    {wpStatus.mode !== "cli" && wpStatus.username ? ` as ${wpStatus.username}` : ""}
+                    {wpCheck?.reason === "auth" ? "Saved sign-in for" : "Connected to"}{" "}
+                    {wpStatus.url || wpStatus.path || "WordPress"} via{" "}
+                    {wpCliMode ? "WP-CLI" : "REST"}
+                    {!wpCliMode && wpStatus.username ? ` as ${wpStatus.username}` : ""}.
                   </p>
+                  {/* The same check the Publish view uses, so the two never disagree. */}
+                  {wpCheck && wpBlocked ? (
+                    <p role="status" className="mt-2 text-xs text-[var(--red)]">
+                      {wpProblem}
+                    </p>
+                  ) : wpCheck?.ok ? (
+                    <p role="status" className="mt-2 text-xs text-[var(--live)]">
+                      The sign-in works and can publish.
+                    </p>
+                  ) : wpCheck ? (
+                    <p role="status" className="mt-2 text-xs text-[var(--muted)]">
+                      {wpCheck.problem}
+                    </p>
+                  ) : wpChecking ? (
+                    <p className="mt-2 text-xs text-[var(--muted)]">Checking the sign-in…</p>
+                  ) : null}
                   {wpNotice ? (
                     <p
                       className={`mt-2 text-xs ${
@@ -5260,6 +5368,7 @@ export default function App() {
           detail?.status === "research_accepted" &&
           Boolean(detail?.error)
         }
+        action={deskAction}
       />
     </div>
   );

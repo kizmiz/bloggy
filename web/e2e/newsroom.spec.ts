@@ -30,17 +30,28 @@ test("init → research accept → draft → feedback → refine → video", asy
     page.getByRole("heading", { name: "Cache-safe prompt layouts" }),
   ).toBeVisible();
   await expect(page.locator(".panda")).toBeVisible();
-  await expect(page.getByRole("contentinfo", { name: "Newsroom desk" })).toBeVisible();
+  const desk = page.getByRole("contentinfo", { name: "Newsroom desk" });
+  await expect(desk).toBeVisible();
 
-  // Section feedback.
-  const notes = page.locator("section").filter({
-    has: page.getByRole("heading", { name: "Section notes" }),
-  });
-  await notes.locator("input").first().fill("Name the query in the heading.");
-  await notes.getByRole("button", { name: "Send" }).first().click();
-  await expect(notes.locator("input").first()).toHaveValue("");
+  // The draft view holds the article and its verdict only: media and publishing have
+  // their own views, so nothing is duplicated on one long page.
+  await expect(page.getByRole("heading", { name: "Storyboard and video" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Publish live" })).toHaveCount(0);
 
-  // Scene feedback from the storyboard.
+  // The desk bar takes the editor straight to the verdict.
+  await desk.getByRole("button", { name: "Give your verdict" }).click();
+  await expect(page.locator("#verdict")).toBeInViewport();
+
+  // Section feedback opens in place, under the section it is about.
+  await page.getByRole("button", { name: "Feedback on section Why order matters" }).click();
+  await page.getByLabel("Section feedback").fill("Name the query in the heading.");
+  await page.getByRole("button", { name: "Send section feedback" }).click();
+  await expect(page.getByText("Saved. The next draft learns from it.")).toBeVisible();
+  await expect(page.getByLabel("Section feedback")).toHaveValue("");
+
+  // Scene feedback from the storyboard, in the Voice and video view.
+  await page.getByRole("tab", { name: "Voice and video" }).click();
+  await expect(page.getByText("Audio on top of the article")).toBeVisible();
   const storyboard = page.locator("section").filter({
     has: page.getByRole("heading", { name: "Storyboard and video" }),
   });
@@ -78,8 +89,59 @@ test("init → research accept → draft → feedback → refine → video", asy
 
   // Back to the run and render the video.
   await page.getByRole("button", { name: "Research" }).click();
+  await page.getByRole("tab", { name: "Voice and video" }).click();
   await expect(page.getByRole("button", { name: "Render video" })).toBeVisible();
   await page.getByRole("button", { name: "Render video" }).click();
   await expect(page.locator('video[src*="kind=final"]')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByText(/Video #\d+ · ready/)).toBeVisible();
+  await expect(page.getByText(/Video \d+ is ready\./)).toBeVisible();
+
+  // Publishing lives in one place and is honest about what it can do right now.
+  await page.getByRole("tab", { name: "Publish", exact: true }).click();
+  await expect(page.getByText("WordPress is not connected.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish live" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save as WordPress draft" })).toBeDisabled();
+  await expect(page.getByRole("link", { name: "Download bundle (.zip)" })).toBeVisible();
+  await expect(page.getByText("Not published yet.")).toBeVisible();
+
+  // The wire describes events in words instead of repeating their type.
+  await page.getByRole("button", { name: "Activity" }).click();
+  await expect(page.getByText("Video ready").first()).toBeVisible();
+  await expect(page.getByText(/^Draft ready: Cache-safe prompt layouts$/).first()).toBeVisible();
+});
+
+test("rejected briefs leave the active list; the sign-in form guides the approval", async ({
+  page,
+}) => {
+  await page.goto("/");
+  const skip = page.getByRole("button", { name: "Skip for now" });
+  if (await skip.isVisible().catch(() => false)) await skip.click();
+
+  await page.locator("#topic").fill("a brief the editor will reject");
+  await page.getByRole("button", { name: "Start research" }).click();
+  await expect(page.getByRole("button", { name: "Reject research" })).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.getByLabel("Research feedback").fill("Sources are too thin.");
+  await page.getByRole("button", { name: "Reject research" }).click();
+  await expect(page.getByText("Brief rejected.", { exact: false })).toBeVisible();
+
+  // The four run views fit on one row, and the rejected brief moves out of Active.
+  const views = page.getByRole("tablist", { name: "Run views" });
+  const boxes = await Promise.all(
+    ["Active", "Rejected", "Published", "All"].map((name) =>
+      views.getByRole("tab", { name, exact: true }).boundingBox(),
+    ),
+  );
+  expect(new Set(boxes.map((box) => Math.round(box?.y ?? -1))).size).toBe(1);
+  const runs = page.locator("aside");
+  await expect(runs.getByText("a brief the editor will reject")).toHaveCount(0);
+  await views.getByRole("tab", { name: "Rejected", exact: true }).click();
+  await expect(runs.getByText("a brief the editor will reject")).toBeVisible();
+
+  // Connectors: the approval step needs a site address before it can open WordPress.
+  await page.getByRole("button", { name: "Connectors" }).click();
+  const approve = page.getByRole("button", { name: "Approve Bloggy on WordPress" });
+  await expect(approve).toBeDisabled();
+  await page.getByPlaceholder("https://site.example").fill("https://blog.example");
+  await expect(approve).toBeEnabled();
 });

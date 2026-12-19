@@ -116,7 +116,7 @@ export function Composer({
           if (event.dataTransfer.files.length) addFiles(event.dataTransfer.files);
         }}
         className={`composer rounded-[28px] border bg-[var(--field)] transition-colors ${
-          dragging ? "border-[var(--blue)] bg-[#eef1f7]" : "border-[var(--rule)]"
+          dragging ? "border-[var(--blue)] bg-[var(--blue)]/8" : "border-[var(--rule)]"
         }`}
       >
         {attachments.length ? (

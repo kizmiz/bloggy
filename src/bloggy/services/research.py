@@ -2514,9 +2514,9 @@ class ResearchService:
                     break
                 run_ids = [run.id for run in runs]
                 articles = {
-                    run_id: (category, tags, status)
-                    for run_id, category, tags, status in article_repo.summaries_for_runs(
-                        run_ids
+                    run_id: (category, tags, status, title)
+                    for run_id, category, tags, status, title in (
+                        article_repo.summaries_for_runs(run_ids)
                     )
                 }
                 briefs = {
@@ -2557,6 +2557,8 @@ class ResearchService:
                     rows.append(
                         {
                             **run_to_dict(run),
+                            # The article headline reads better in lists than the raw prompt.
+                            "title": article[3] if article else "",
                             "category": row_category,
                             "tags": row_tags,
                             "published": published,

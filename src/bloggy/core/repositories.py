@@ -555,17 +555,17 @@ class ArticleRepository:
 
     def summaries_for_runs(
         self, run_ids: list[int]
-    ) -> list[tuple[int, str, list, str]]:
+    ) -> list[tuple[int, str, list, str, str]]:
         if not run_ids:
             return []
         rows = self.session.execute(
-            select(Article.run_id, Article.category, Article.tags, Article.status).where(
-                Article.tenant_id == self.tenant_id, Article.run_id.in_(run_ids)
-            )
+            select(
+                Article.run_id, Article.category, Article.tags, Article.status, Article.title
+            ).where(Article.tenant_id == self.tenant_id, Article.run_id.in_(run_ids))
         ).all()
         return [
-            (int(run_id), category or "", list(tags or []), status or "")
-            for run_id, category, tags, status in rows
+            (int(run_id), category or "", list(tags or []), status or "", title or "")
+            for run_id, category, tags, status, title in rows
         ]
 
     def update(self, article: Article, **fields) -> Article:  # type: ignore[no-untyped-def]

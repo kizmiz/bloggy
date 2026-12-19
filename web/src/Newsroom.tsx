@@ -1,3 +1,4 @@
+import { describeEvent, type WireEvent } from "./events";
 import { Mascot, type MascotState } from "./Mascot";
 
 type StageState = "todo" | "working" | "done" | "failed";
@@ -8,11 +9,8 @@ type Stage = {
   state: StageState;
 };
 
-type WireEvent = {
-  id: number;
-  type: string;
-  payload: Record<string, unknown>;
-};
+/** The one thing the editor is being asked to do next, shown on the desk bar. */
+export type DeskAction = { label: string; onClick: () => void };
 
 const RESEARCH_DONE = new Set([
   "research_ready",
@@ -158,7 +156,7 @@ function wireLine(event: WireEvent | undefined): [string, string] {
   if (event.type === "video.cancelled") return [event.type, "Video cancelled"];
   if (event.type === "run.deleted") return [event.type, "Run removed, memory kept"];
   if (event.type === "run.failed") return [event.type, "Run failed"];
-  return [event.type, ""];
+  return [event.type, describeEvent(event)];
 }
 
 const STAGE_MARK: Record<StageState, string> = {
@@ -181,12 +179,14 @@ export function Newsroom({
   events,
   showWire = true,
   failed = false,
+  action = null,
 }: {
   status: string | null | undefined;
   videoStatus?: string | null;
   events: WireEvent[];
   showWire?: boolean;
   failed?: boolean;
+  action?: DeskAction | null;
 }) {
   const stages = stagesFor(status, videoStatus, failed);
   const current = currentLine(status, videoStatus, failed);
@@ -226,6 +226,15 @@ export function Newsroom({
             ))}
           </ol>
         </div>
+        {action ? (
+          <button
+            type="button"
+            onClick={action.onClick}
+            className="shrink-0 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)]"
+          >
+            {action.label}
+          </button>
+        ) : null}
       </div>
     </footer>
   );
