@@ -103,18 +103,23 @@ def _wordpress_error_message(response: httpx.Response) -> str:
     except ValueError:
         pass
     status = response.status_code
-    if status in (401, 403) or code in (
-        "rest_cannot_create",
+    not_signed_in = status == 401 or code in (
         "rest_not_logged_in",
         "incorrect_password",
         "invalid_username",
-    ):
+        "invalid_email",
+    )
+    if not_signed_in:
+        # WordPress answers 401 when the request is not signed in at all.
         return (
-            f"WordPress {status}: {message} WordPress did not accept the sign-in. Use an "
-            "Application Password (wp-admin → Users → Profile → Application Passwords), not "
-            "your account password, with the WordPress username shown on that profile page, "
-            "for a user who can publish posts (Author, Editor or Administrator). Reconnect in "
-            "Connectors."
+            f"WordPress {status}: {message} WordPress did not accept the sign-in. Sign in "
+            "again in Connectors with “Approve Bloggy on WordPress”."
+        )
+    if status == 403 or code == "rest_cannot_create":
+        # Signed in, but this user's role does not allow the action.
+        return (
+            f"WordPress {status}: {message} This WordPress user is not allowed to do that. "
+            "Use a user who can publish posts (Author, Editor or Administrator)."
         )
     return f"WordPress {status}: {message}"
 

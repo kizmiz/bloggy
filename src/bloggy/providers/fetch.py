@@ -20,31 +20,128 @@ import httpx
 USER_AGENT = "Bloggy/0.1 (+local research tool)"
 
 
+_NEVER_TEXT = frozenset({"script", "style", "noscript", "svg", "template"})
+# Page furniture: menus, headers, footers and sidebars are not evidence about the topic.
+_CHROME_TAGS = frozenset(
+    {"head", "nav", "header", "footer", "aside", "form", "button", "select", "iframe", "dialog"}
+)
+_CHROME_ROLES = frozenset(
+    {"navigation", "banner", "contentinfo", "complementary", "search", "menu", "menubar"}
+)
+_CHROME_NAME_HINTS = ("sidebar", "navbar", "breadcrumb")
+_PRIMARY_TAGS = frozenset({"main", "article"})
+_PRIMARY_IDS = frozenset({"content", "main-content", "bodycontent"})
+_PRIMARY_CLASSES = frozenset({"entry-content", "post-content", "article-body", "markdown-body"})
+_BLOCK_TAGS = frozenset(
+    {
+        "p", "br", "div", "section", "article", "main", "li", "tr", "pre", "blockquote",
+        "h1", "h2", "h3", "h4", "h5", "h6", "dt", "dd",
+    }
+)  # fmt: skip
+_VOID_TAGS = frozenset(
+    {"area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "wbr"}
+)
+# A main-content region is trusted only when it holds a real passage, and the chrome-free
+# text only when something is left: otherwise fall back so a page is never lost.
+_MIN_PRIMARY_CHARS = 400
+_MIN_CONTENT_CHARS = 200
+
+
 class _TextExtractor(HTMLParser):
+    """Collect page text three ways and keep the most specific one that has substance.
+
+    `primary` is the main-content region (<main>, <article>, role="main"); `content` is the
+    page without navigation, headers, footers and sidebars; `everything` is all visible
+    text. Unclosed tags in sloppy HTML can swallow a region, hence the fallbacks.
+    """
+
     def __init__(self) -> None:
         super().__init__()
-        self.parts: list[str] = []
-        self._skip = 0
+        self.everything: list[str] = []
+        self.content: list[str] = []
+        self.primary: list[str] = []
+        self._never = 0
+        self._chrome: tuple[str, int] | None = None
+        self._primary: tuple[str, int] | None = None
+
+    @staticmethod
+    def _is_chrome(tag: str, attrs: dict[str, str]) -> bool:
+        if tag in _CHROME_TAGS or attrs.get("role", "").lower() in _CHROME_ROLES:
+            return True
+        names = f"{attrs.get('id', '')} {attrs.get('class', '')}".lower()
+        return any(hint in names for hint in _CHROME_NAME_HINTS)
+
+    @staticmethod
+    def _is_primary(tag: str, attrs: dict[str, str]) -> bool:
+        if tag in _PRIMARY_TAGS or attrs.get("role", "").lower() == "main":
+            return True
+        if attrs.get("id", "").lower() in _PRIMARY_IDS:
+            return True
+        return bool(_PRIMARY_CLASSES & set(attrs.get("class", "").lower().split()))
 
     def handle_starttag(self, tag: str, attrs) -> None:  # type: ignore[no-untyped-def]
-        if tag in ("script", "style", "noscript", "svg"):
-            self._skip += 1
-        elif tag in ("p", "br", "div", "section", "article", "li", "h1", "h2", "h3", "h4"):
-            self.parts.append("\n")
+        if tag in _NEVER_TEXT:
+            self._never += 1
+            return
+        if tag in _VOID_TAGS:
+            if tag == "br":
+                self._mark_break()
+            return
+        attributes = {name: (value or "") for name, value in attrs}
+        if self._chrome is not None:
+            if tag == self._chrome[0]:
+                self._chrome = (tag, self._chrome[1] + 1)
+        elif self._is_chrome(tag, attributes):
+            self._chrome = (tag, 1)
+        if self._primary is not None:
+            if tag == self._primary[0]:
+                self._primary = (tag, self._primary[1] + 1)
+        elif self._is_primary(tag, attributes):
+            self._primary = (tag, 1)
+        if tag in _BLOCK_TAGS:
+            self._mark_break()
 
     def handle_endtag(self, tag: str) -> None:
-        if tag in ("script", "style", "noscript", "svg") and self._skip:
-            self._skip -= 1
+        if tag in _NEVER_TEXT:
+            if self._never:
+                self._never -= 1
+            return
+        if self._chrome is not None and tag == self._chrome[0]:
+            depth = self._chrome[1] - 1
+            self._chrome = (tag, depth) if depth else None
+        if self._primary is not None and tag == self._primary[0]:
+            depth = self._primary[1] - 1
+            self._primary = (tag, depth) if depth else None
+
+    def _mark_break(self) -> None:
+        self._emit("\n")
+
+    def _emit(self, data: str) -> None:
+        self.everything.append(data)
+        if self._chrome is None:
+            self.content.append(data)
+            if self._primary is not None:
+                self.primary.append(data)
 
     def handle_data(self, data: str) -> None:
-        if not self._skip:
-            self.parts.append(data)
+        if not self._never:
+            self._emit(data)
 
-    def text(self) -> str:
-        raw = "".join(self.parts)
+    @staticmethod
+    def _clean(parts: list[str]) -> str:
+        raw = "".join(parts).replace("\u00b6", "")  # heading permalink marks in docs
         raw = re.sub(r"[ \t\r\f\v]+", " ", raw)
         raw = re.sub(r"\n\s*\n+", "\n\n", raw)
         return raw.strip()
+
+    def text(self) -> str:
+        primary = self._clean(self.primary)
+        if len(primary) >= _MIN_PRIMARY_CHARS:
+            return primary
+        content = self._clean(self.content)
+        if len(content) >= _MIN_CONTENT_CHARS:
+            return content
+        return self._clean(self.everything)
 
 
 def _is_public_ip(address: str) -> bool:

@@ -184,11 +184,35 @@ def test_wordpress_401_message_is_actionable() -> None:
 
     transport = httpx.MockTransport(handler)
     client = WordPressClient(
-        "mlexplained.blog", "user", "pass", client=httpx.Client(transport=transport)
+        "site.example", "user", "pass", client=httpx.Client(transport=transport)
     )
     with pytest.raises(WordPressError) as excinfo:
         client.publish("t", "c")
-    assert "Application Password" in str(excinfo.value)
+    # 401 means the request was not signed in: point at the sign-in flow.
+    assert "did not accept the sign-in" in str(excinfo.value)
+    assert "Approve Bloggy on WordPress" in str(excinfo.value)
+
+    def forbidden(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            403,
+            json={
+                "code": "rest_cannot_create",
+                "message": "Sorry, you are not allowed to create posts as this user.",
+            },
+        )
+
+    client = WordPressClient(
+        "site.example",
+        "user",
+        "pass",
+        client=httpx.Client(transport=httpx.MockTransport(forbidden)),
+    )
+    with pytest.raises(WordPressError) as excinfo:
+        client.publish("t", "c")
+    # 403 means signed in but the role is too low: signing in again would not help.
+    assert "not allowed to do that" in str(excinfo.value)
+    assert "Author, Editor or Administrator" in str(excinfo.value)
+    assert "sign-in" not in str(excinfo.value)
 
 
 def test_reference_text_extracts_docx_and_txt() -> None:
@@ -1468,3 +1492,55 @@ def test_execute_can_defer_direct_draft(db: str) -> None:
     while time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
         time.sleep(0.05)
     assert service.get_run(run["id"])["status"] == "article_ready"
+
+
+def _extract(html: str) -> str:
+    from bloggy.providers.fetch import _TextExtractor
+
+    parser = _TextExtractor()
+    parser.feed(html)
+    return parser.text()
+
+
+def test_page_text_prefers_main_content_over_navigation() -> None:
+    passage = "Decision trees learn simple decision rules inferred from the data features. " * 8
+    html = f"""<html><head><title>1.10. Decision Trees — docs</title>
+    <style>body {{ color: red }}</style></head><body>
+    <nav class="navbar"><a>Install</a><a>User Guide</a><a>API</a><a>Examples</a></nav>
+    <div id="sk-sidebar-wrapper"><label>Toggle Menu</label><a>Prev</a><a>Up</a><a>Next</a></div>
+    <div role="main"><h1>1.10. Decision Trees<a class="headerlink">¶</a></h1>
+      <div><p>{passage}</p></div>
+      <script>track()</script>
+    </div>
+    <footer>© 2007 - 2026, scikit-learn developers</footer></body></html>"""
+    text = _extract(html)
+    assert text.startswith("1.10. Decision Trees")
+    assert "Decision trees learn simple decision rules" in text
+    for chrome in ("Install", "User Guide", "Toggle Menu", "Prev", "developers", "track()", "¶"):
+        assert chrome not in text
+    # The page <title> duplicates the source title and is not part of the evidence.
+    assert "— docs" not in text
+
+
+def test_page_text_drops_chrome_without_a_main_region() -> None:
+    body = "Entropy measures how mixed the classes in a node are, from zero upward. " * 4
+    html = f"""<body><header><a>Home</a><a>Pricing</a></header>
+    <div class="post"><p>{body}</p></div>
+    <aside>Subscribe to the newsletter</aside><footer>All rights reserved</footer></body>"""
+    text = _extract(html)
+    assert "Entropy measures how mixed" in text
+    for chrome in ("Home", "Pricing", "Subscribe", "All rights reserved"):
+        assert chrome not in text
+
+
+def test_page_text_falls_back_when_markup_is_broken_or_thin() -> None:
+    body = "Gini impurity is the chance a random sample is mislabeled. " * 6
+    # An unclosed <nav> swallows the page: fall back to all visible text, never to nothing.
+    broken = f"<body><nav><a>Menu</a><p>{body}</p></body>"
+    assert "Gini impurity is the chance" in _extract(broken)
+    # A tiny <article> teaser is not trusted over the rest of the page.
+    thin = f"<body><article>Read more</article><div><p>{body}</p></div></body>"
+    assert "Gini impurity is the chance" in _extract(thin)
+    # A page wrapped in one big <form> (old ASP.NET sites) still yields its text.
+    wrapped = f"<body><form><div><p>{body}</p></div></form></body>"
+    assert "Gini impurity is the chance" in _extract(wrapped)
