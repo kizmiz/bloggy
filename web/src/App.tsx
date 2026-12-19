@@ -409,6 +409,10 @@ function formatWhen(iso: string | null | undefined): string {
   });
 }
 
+function shorten(text: string, limit: number): string {
+  return text.length > limit ? `${text.slice(0, limit - 1).trimEnd()}…` : text;
+}
+
 function plural(count: number, noun: string): string {
   return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }
@@ -4994,12 +4998,12 @@ export default function App() {
                                               >
                                                 {decisionLabel(decision.target_type, decision.verdict)}
                                                 {decision.source
-                                                  ? `: ${decision.source.title || decision.source.url} (${decision.source.domain})`
-                                                  : ` on ${decision.run_title || `run ${decision.run_id}`}`}
+                                                  ? `: ${shorten(decision.source.title || decision.source.url, 90)} (${decision.source.domain})`
+                                                  : ` on ${shorten(decision.run_title || `run ${decision.run_id}`, 90)}`}
                                               </button>
                                               {note ? (
                                                 <span className="block text-[var(--body)]">
-                                                  “{note.length > 160 ? `${note.slice(0, 159)}…` : note}”
+                                                  “{shorten(note, 160)}”
                                                 </span>
                                               ) : null}
                                             </li>
