@@ -15,6 +15,9 @@ _STORYBOARD_FENCE = re.compile(
 
 
 MAX_FILE_STEM = 60
+_TRAILING_WORDS = frozenset(
+    "a an and as at by for from in into of on or the to vs with".split()
+)
 
 
 def file_stem(title: str | None, run_id: int) -> str:
@@ -34,6 +37,11 @@ def file_stem(title: str | None, run_id: int) -> str:
         stem = candidate
     if not stem and words:
         stem = words[0][:MAX_FILE_STEM]
+    # A title cut short should not end on a joining word ("...-worked-by-hand-and").
+    parts = stem.split("-")
+    while len(parts) > 1 and parts[-1] in _TRAILING_WORDS:
+        parts.pop()
+    stem = "-".join(parts)
     return stem or f"bloggy-run-{run_id}"
 
 

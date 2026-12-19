@@ -1810,3 +1810,9 @@ def test_file_stem_names_downloads_after_the_article() -> None:
     assert file_stem("", 5) == "bloggy-run-5"
     assert file_stem("日本語のタイトル", 6) == "bloggy-run-6"
     assert file_stem("../../etc/passwd", 7) == "etc-passwd"
+    # A cut-short title does not end on a joining word.
+    assert file_stem(
+        "How Decision Trees Work: Entropy vs Gini, Worked by Hand and Checked in scikit-learn",
+        4,
+    ) == "how-decision-trees-work-entropy-vs-gini-worked-by-hand"
+    assert file_stem("The", 8) == "the"
