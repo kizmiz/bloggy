@@ -243,6 +243,10 @@ class VoiceConsentUpdate(BaseModel):
     consent: bool
 
 
+class TTSVoiceUpdate(BaseModel):
+    voice: str
+
+
 @router.post("/api/v1/config/voice-consent")
 def set_voice_consent(
     body: VoiceConsentUpdate, tenant: str = Depends(require_auth)
@@ -1500,3 +1504,10 @@ def list_tts_voices(
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
+
+
+@router.post("/api/v1/connectors/tts/voice")
+def set_tts_voice(body: TTSVoiceUpdate, tenant: str = Depends(require_auth)) -> dict[str, Any]:
+    from bloggy.services.connectors import set_tts_voice as do_set_voice
+
+    return do_set_voice(body.voice)

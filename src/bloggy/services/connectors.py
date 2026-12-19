@@ -43,6 +43,14 @@ def disconnect_elevenlabs() -> dict[str, Any]:
     return elevenlabs_status()
 
 
+def set_tts_voice(voice: str) -> dict[str, Any]:
+    """Remember the voice new narrations and video voice-overs start with."""
+    config = load_config()
+    config.tts_voice = (voice or "").strip() or None
+    save_config(config)
+    return elevenlabs_status()
+
+
 def list_tts_voices(provider: str | None = None) -> dict[str, Any]:
     """List available voice ids from the currently connected TTS provider."""
     from bloggy.providers.tts import (

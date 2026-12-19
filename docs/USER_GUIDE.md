@@ -147,7 +147,8 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
 - **Audio narration**: `bloggy audio-script <run> --generate` writes a spoken script from the
   article; edit it with `--file`, then `bloggy audio <run> --provider elevenlabs|fish --voice <id>
   --wait`. Cost is checked against the run cap and recorded per run. The web UI has script editing
-  and an audio player.
+  and an audio player; "Use this voice by default" next to the voice picker remembers the chosen
+  voice so new runs (and video voice-overs) start with it.
 - **Training export**: `bloggy train export --format jsonl|anthropic|openai [--status approved]
   --out file.jsonl` builds instruction, revision and preference pairs locally; rejected drafts
   only appear as preference negatives, never as targets.

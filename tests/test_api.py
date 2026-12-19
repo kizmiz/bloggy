@@ -75,3 +75,22 @@ def test_tts_voices_endpoint_returns_json(
     body = response.json()
     assert "connected" in body
     assert "voices" in body
+
+
+def test_set_tts_voice_endpoint_remembers_the_default(
+    app_client: TestClient, auth: dict[str, str]
+) -> None:
+    saved = app_client.post(
+        "/api/v1/connectors/tts/voice", headers=auth, json={"voice": "ben"}
+    )
+    assert saved.status_code == 200
+    assert saved.json()["voice"] == "ben"
+    # Voice lists report the saved voice as the default new runs start with.
+    voices = app_client.get("/api/v1/connectors/tts/voices", headers=auth).json()
+    assert voices["default_voice"] == "ben"
+    # Blanking the voice clears the default instead of storing whitespace.
+    cleared = app_client.post(
+        "/api/v1/connectors/tts/voice", headers=auth, json={"voice": "  "}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["voice"] == ""

@@ -151,6 +151,12 @@ test("init → research accept → draft → feedback → refine → video", asy
   const narrationVoice = page.getByRole("combobox", { name: "Voice", exact: true });
   await expect(narrationVoice.locator("option", { hasText: "Ben" })).toHaveCount(1);
   await narrationVoice.selectOption("ben");
+  // The picked voice can become the default every new run starts with.
+  const saveVoice = page.getByRole("button", { name: "Use this voice by default" });
+  await expect(saveVoice).toBeVisible();
+  await saveVoice.click();
+  await expect(page.getByText("New runs will start with Ben.")).toBeVisible();
+  await expect(saveVoice).toHaveCount(0);
   const sync = page.getByRole("checkbox", { name: "Sync voice-over audio with video" });
   await sync.check();
   // The voice-over follows the narration voice and shows names, not ids.

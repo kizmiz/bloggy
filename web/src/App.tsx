@@ -1111,6 +1111,9 @@ export default function App() {
   });
   const [audioScript, setAudioScript] = useState("");
   const [audioVoice, setAudioVoice] = useState("");
+  const [savedDefaultVoice, setSavedDefaultVoice] = useState("");
+  const [voiceDefaultBusy, setVoiceDefaultBusy] = useState(false);
+  const [voiceDefaultNotice, setVoiceDefaultNotice] = useState<string | null>(null);
   const [videoIncludeAudio, setVideoIncludeAudio] = useState(false);
   const [videoVoiceId, setVideoVoiceId] = useState("");
   const [ttsVoices, setTtsVoices] = useState<TTSVoicesState | null>(null);
@@ -1410,6 +1413,7 @@ export default function App() {
     setPendingSelection(null);
     setPublishNotice(null);
     setMetricsNotice(null);
+    setVoiceDefaultNotice(null);
     // Video voice pairing is per-run: clear the previous run's choice so the pairing
     // effect applies this run's narration voice once its detail loads.
     pairedVoiceRunRef.current = null;
@@ -2161,6 +2165,25 @@ export default function App() {
     }
   }
 
+  // Remember the picked voice so narration and video voice-overs start with it.
+  async function saveDefaultVoice() {
+    if (!audioVoice) return;
+    setVoiceDefaultBusy(true);
+    setError(null);
+    try {
+      await api("/api/v1/connectors/tts/voice", {
+        method: "POST",
+        body: JSON.stringify({ voice: audioVoice }),
+      });
+      setSavedDefaultVoice(audioVoice);
+      setVoiceDefaultNotice(`New runs will start with ${voiceName(audioVoice)}.`);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setVoiceDefaultBusy(false);
+    }
+  }
+
   // Test the saved WordPress sign-in before the editor clicks Publish (server caches briefly).
   const loadWpCheck = useCallback(async (refresh = false) => {
     setWpChecking(true);
@@ -2648,6 +2671,9 @@ export default function App() {
     const match = voiceOptions.find((v) => v.id === id);
     return match?.name || id;
   };
+  // The voice new runs start with: the saved default, seen through the last save.
+  const defaultVoice =
+    savedDefaultVoice || ttsVoices?.default_voice || elevenlabsStatus?.voice || "";
   const ttsProviderName = ttsVoices?.provider
     ? TTS_PROVIDER_NAMES[ttsVoices.provider] || ttsVoices.provider
     : "ElevenLabs";
@@ -3785,6 +3811,22 @@ export default function App() {
                           >
                             Manage in Connectors
                           </button>
+                          {audioVoice && audioVoice !== defaultVoice ? (
+                            <button
+                              type="button"
+                              onClick={() => void saveDefaultVoice()}
+                              disabled={voiceDefaultBusy}
+                              title="Narration and video voice-overs start with this voice"
+                              className="pb-2 text-xs text-[var(--blue)] underline underline-offset-4 disabled:opacity-40"
+                            >
+                              {voiceDefaultBusy ? "Saving…" : "Use this voice by default"}
+                            </button>
+                          ) : null}
+                          {voiceDefaultNotice ? (
+                            <span role="status" className="pb-2 text-xs text-[var(--live)]">
+                              {voiceDefaultNotice}
+                            </span>
+                          ) : null}
                         </div>
                         <label className="mt-3 block text-xs text-[var(--muted)]">
                           Narration script
