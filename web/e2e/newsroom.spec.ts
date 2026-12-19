@@ -166,6 +166,12 @@ test("init → research accept → draft → feedback → refine → video", asy
   await page.getByRole("link", { name: "Download MP4" }).click();
   expect((await mp4).suggestedFilename()).toBe("cache-safe-prompt-layouts.mp4");
 
+  // Narration alone gives the article an audio player on top, or a plain audio download.
+  await page.getByRole("button", { name: "Generate script" }).click();
+  await expect(page.getByLabel("Narration script")).not.toHaveValue("");
+  await page.getByRole("button", { name: "Synthesize audio" }).click();
+  await expect(page.locator('audio[src*="/audio/file"]')).toBeVisible({ timeout: 15_000 });
+
   // Publishing lives in one place and is honest about what it can do right now.
   await page.getByRole("tab", { name: "Publish", exact: true }).click();
   await expect(page.getByText("WordPress is not connected.")).toBeVisible();
@@ -178,6 +184,11 @@ test("init → research accept → draft → feedback → refine → video", asy
   const bundle = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download bundle (.zip)" }).click();
   expect((await bundle).suggestedFilename()).toBe("cache-safe-prompt-layouts-bundle.zip");
+  const narrationMp3 = page.waitForEvent("download");
+  await page.getByRole("link", { name: "Download the audio file" }).click();
+  expect((await narrationMp3).suggestedFilename()).toBe(
+    "cache-safe-prompt-layouts-narration.mp3",
+  );
   await expect(page.getByText("Not published yet.")).toBeVisible();
 
   // The wire describes events in words instead of repeating their type.

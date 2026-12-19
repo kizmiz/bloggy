@@ -4279,16 +4279,25 @@ export default function App() {
                             ) : null}
                           </div>
                           {audio?.has_audio ? (
-                            <label className="mt-3 flex cursor-pointer items-center gap-2 text-xs text-[var(--body)]">
-                              <input
-                                type="checkbox"
-                                checked={publishIncludeAudio}
-                                onChange={(event) =>
-                                  setPublishIncludeAudio(event.target.checked)
-                                }
-                              />
-                              <span>Put the narration audio player at the top of the post</span>
-                            </label>
+                            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--body)]">
+                              <label className="flex cursor-pointer items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={publishIncludeAudio}
+                                  onChange={(event) =>
+                                    setPublishIncludeAudio(event.target.checked)
+                                  }
+                                />
+                                <span>Put the narration audio player at the top of the post</span>
+                              </label>
+                              <a
+                                href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
+                                download
+                                className="text-[var(--blue)] underline underline-offset-4"
+                              >
+                                Download the audio file
+                              </a>
+                            </div>
                           ) : narrationHint ? (
                             <div className="mt-3">{narrationHint}</div>
                           ) : null}

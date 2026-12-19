@@ -162,7 +162,9 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   --target wordpress --mode draft|publish` (or `--target manual --url ...` to mark published).
   WordPress publishing sends the excerpt, category, tags (created if missing) and SEO meta
   (Yoast/Rank Math description and focus keyword) with the post. When the run has narration,
-  the post gets an audio player at the top; the video stays on your machine. Raw `<script>` or
+  the post gets an audio player at the top; the video stays on your machine. The Publish view
+  also offers the narration as a plain audio file download ("Download the audio file") next to
+  the audio-player checkbox. Raw `<script>` or
   JSON-LD blocks a draft may contain are never published; the parsed structured data is in the
   export bundle as `seo/structured-data.json`.
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
