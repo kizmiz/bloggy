@@ -610,6 +610,38 @@ def test_instruction_history_explains_each_revision(db: str) -> None:
     assert about["source"]["url"] == source["url"]
     assert about["source"]["domain"] and "www." not in about["source"]["domain"]
 
+    # Decisions the refiner names are shown exactly as recorded, however many there are and
+    # whatever numbers its plain-language reason happens to contain.
+    extra = [
+        service.submit_feedback(
+            run["id"],
+            target_type="research",
+            target_id=None,
+            verdict="note",
+            comment=f"Note {index}",
+        )["id"]
+        for index in range(6)
+    ]
+    assert note_id == 2  # the reason below mentions "2 years"; it must not be read as an id
+    service.prompts.apply(
+        RefinementProposal(
+            message="Name many decisions",
+            operations=[
+                FragmentOperation(
+                    op="add",
+                    agent_role="researcher",
+                    text="Say how old each source is.",
+                    rationale="The editor kept asking for sources from the last 2 years.",
+                    feedback_ids=[note_id, *extra],
+                )
+            ],
+        ),
+        provenance=[*batch, *extra, *source_feedback],
+    )
+    aged = next(f for f in service.prompts.snapshot() if f["text"].startswith("Say how old"))
+    named = service.prompts.fragment_history(aged["id"])["versions"][0]["decisions"]
+    assert [item["id"] for item in named] == [note_id, *extra]  # all seven, not one or none
+
     # With nothing cited, a small batch is shown whole and a large one not at all.
     assert _decision_ids("General tidy-up.", batch) == batch
     assert _decision_ids("General tidy-up.", list(range(1, 9))) == []

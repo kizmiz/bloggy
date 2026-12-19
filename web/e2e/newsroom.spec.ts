@@ -93,10 +93,23 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(learned.getByText(/^Learned on /)).toBeVisible();
   await expect(learned.getByText("Test feedback.")).toBeVisible();
   await expect(learned.getByText("“Name the query in the heading.”", { exact: false })).toBeVisible();
+  // A decision opens its run on the view it was made in: research decisions on Research.
+  await learned
+    .getByRole("button", { name: "Research accepted on Cache-safe prompt layouts" })
+    .click();
+  await expect(page).toHaveURL(new RegExp(`#/research/${runId}$`));
+  await expect(page.getByRole("tab", { name: /^Research/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.getByRole("button", { name: "Prompts" }).click();
   await learned
     .getByRole("button", { name: "Section note on Cache-safe prompt layouts" })
     .click();
-  await expect(page).toHaveURL(new RegExp(`#/research/${runId}$`));
+  await expect(page.getByRole("tab", { name: /^Draft/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await page.getByRole("button", { name: "Prompts" }).click();
 
   // The editor can write, reword and retire instructions by hand.

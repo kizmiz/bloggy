@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -275,6 +276,9 @@ class PromptFragmentVersion(Base):
     text: Mapped[str] = mapped_column(Text, default="")
     rationale: Mapped[str] = mapped_column(Text, default="")
     provenance: Mapped[list] = mapped_column(JSON, default=list)
+    # True when `provenance` is exactly the decisions named for this revision, rather than
+    # every decision the refiner was shown (how early revisions were recorded).
+    named_sources: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 

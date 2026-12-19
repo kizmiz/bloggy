@@ -987,6 +987,7 @@ class PromptRepository:
         text: str,
         rationale: str = "",
         provenance: list[int] | None = None,
+        named_sources: bool = False,
         version: int = 1,
     ) -> PromptFragment:
         fragment = PromptFragment(
@@ -1006,6 +1007,7 @@ class PromptRepository:
                 text=text,
                 rationale=rationale,
                 provenance=provenance or [],
+                named_sources=named_sources,
             )
         )
         self.session.commit()
@@ -1019,6 +1021,7 @@ class PromptRepository:
         text: str,
         rationale: str = "",
         provenance: list[int] | None = None,
+        named_sources: bool = False,
     ) -> PromptFragment:
         fragment.text = text
         fragment.updated_at = utcnow()
@@ -1039,6 +1042,7 @@ class PromptRepository:
                 text=text,
                 rationale=rationale,
                 provenance=provenance or [],
+                named_sources=named_sources,
             )
         )
         self.session.commit()

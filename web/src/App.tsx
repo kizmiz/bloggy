@@ -1133,6 +1133,8 @@ export default function App() {
   const [wpNotice, setWpNotice] = useState<{ text: string; warning: boolean } | null>(null);
   const selectedRef = useRef<number | null>(null);
   const pairedVoiceRunRef = useRef<number | null>(null);
+  // A link that opens a run on a particular view (a research decision opens Research).
+  const pendingRunViewRef = useRef<{ runId: number; view: RunView } | null>(null);
   selectedRef.current = selectedId;
   const lastEventIdRef = useRef(0);
   const refreshTimerRef = useRef<number | null>(null);
@@ -1393,7 +1395,12 @@ export default function App() {
   }, [articleSectionKey]);
 
   useEffect(() => {
-    if (detail?.id) setReviewTab(detail.article ? "draft" : "research");
+    if (!detail?.id) return;
+    const pending = pendingRunViewRef.current;
+    pendingRunViewRef.current = null;
+    setReviewTab(
+      pending?.runId === detail.id ? pending.view : detail.article ? "draft" : "research",
+    );
   }, [detail?.id, detail?.article?.id]);
 
   useEffect(() => {
@@ -1793,6 +1800,16 @@ export default function App() {
     } finally {
       setInstructionBusy(false);
     }
+  }
+
+  // Open a run from elsewhere in the app, optionally on the view the link is about.
+  function openRun(runId: number, view?: RunView) {
+    if (view) {
+      if (detail?.id === runId) setReviewTab(view);
+      else pendingRunViewRef.current = { runId, view };
+    }
+    setSelectedId(runId);
+    setTab("research");
   }
 
   // Open or close the history of one instruction; it is fetched when first opened.
@@ -4964,10 +4981,14 @@ export default function App() {
                                             <li key={decision.id} className="text-xs leading-5">
                                               <button
                                                 type="button"
-                                                onClick={() => {
-                                                  setSelectedId(decision.run_id);
-                                                  setTab("research");
-                                                }}
+                                                onClick={() =>
+                                                  openRun(
+                                                    decision.run_id,
+                                                    decision.stage === "research"
+                                                      ? "research"
+                                                      : "draft",
+                                                  )
+                                                }
                                                 title={decision.run_title || undefined}
                                                 className="text-left text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
                                               >

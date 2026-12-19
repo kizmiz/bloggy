@@ -160,10 +160,10 @@ class PromptStore:
         before = self.snapshot()
         considered = set(provenance)
 
-        def sources(operation: FragmentOperation) -> list[int]:
+        def sources(operation: FragmentOperation) -> tuple[list[int], bool]:
             # The decisions the refiner named for this operation, else the whole batch.
             named = [item for item in operation.feedback_ids if item in considered]
-            return named or provenance
+            return (named, True) if named else (provenance, False)
 
         with session_scope() as session:
             repo = PromptRepository(session, self.tenant_id)
@@ -190,7 +190,8 @@ class PromptStore:
                         agent_role=operation.agent_role,
                         text=operation.text.strip(),
                         rationale=operation.rationale,
-                        provenance=sources(operation),
+                        provenance=sources(operation)[0],
+                        named_sources=sources(operation)[1],
                     )
                 elif operation.op == "revise" and operation.fragment_id and operation.text.strip():
                     fragment = repo.fragment(operation.fragment_id)
@@ -199,7 +200,8 @@ class PromptStore:
                             fragment,
                             text=operation.text.strip(),
                             rationale=operation.rationale,
-                            provenance=sources(operation),
+                            provenance=sources(operation)[0],
+                            named_sources=sources(operation)[1],
                         )
                 elif operation.op == "retire" and operation.fragment_id:
                     fragment = repo.fragment(operation.fragment_id)
@@ -280,8 +282,14 @@ class PromptStore:
             if fragment is None:
                 raise LookupError(f"Instruction {fragment_id} not found")
             versions = repo.versions(fragment_id)
+            # A revision that names its decisions is shown as recorded; only the early
+            # ones, which stored the whole batch, are narrowed down from their rationale.
             wanted = {
-                version.id: _decision_ids(version.rationale or "", list(version.provenance or []))
+                version.id: (
+                    list(version.provenance or [])
+                    if version.named_sources
+                    else _decision_ids(version.rationale or "", list(version.provenance or []))
+                )
                 for version in versions
             }
             rows = FeedbackRepository(session, self.tenant_id).by_ids(
