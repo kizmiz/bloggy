@@ -2801,7 +2801,14 @@ export default function App() {
       <header className="border-b border-[var(--rule)]">
         <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-6 py-4">
           <div className="flex min-w-0 flex-wrap items-baseline gap-x-8 gap-y-2">
-            <span className="serif text-2xl font-semibold tracking-tight">Bloggy</span>
+            <button
+              type="button"
+              onClick={() => setTab("write")}
+              title="Go to Write"
+              className="serif cursor-pointer text-2xl font-semibold tracking-tight"
+            >
+              Bloggy
+            </button>
             <nav aria-label="Sections" className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
               {(
                 [

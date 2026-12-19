@@ -133,8 +133,16 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(reworded).toHaveCount(0);
   await expect(page.getByText("Open with a direct answer.")).toBeVisible();
 
+  // The logo is the way back to the Write tab from anywhere.
+  await page.getByRole("button", { name: "Bloggy", exact: true }).click();
+  await expect(page).toHaveURL(/#\/write$/);
+  await expect(page.getByRole("button", { name: "Write" })).toHaveAttribute(
+    "aria-current",
+    "page",
+  );
+
   // Back to the run and render the video.
-  await page.getByRole("button", { name: "Research" }).click();
+  await page.getByRole("button", { name: "Research", exact: true }).click();
   await page.getByRole("tab", { name: "Voice and video" }).click();
   await expect(page.getByRole("button", { name: "Render video" })).toBeVisible();
   await page.getByRole("button", { name: "Render video" }).click();
