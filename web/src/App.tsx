@@ -2734,10 +2734,10 @@ export default function App() {
   return (
     <div className="min-h-screen flex flex-col pb-20">
       <header className="border-b border-[var(--rule)]">
-        <div className="mx-auto w-full max-w-6xl px-6 py-4 flex items-center justify-between gap-6">
-          <div className="flex items-baseline gap-8">
+        <div className="mx-auto flex w-full max-w-6xl flex-wrap items-center justify-between gap-x-6 gap-y-2 px-6 py-4">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-x-8 gap-y-2">
             <span className="serif text-2xl font-semibold tracking-tight">Bloggy</span>
-            <nav aria-label="Sections" className="flex gap-6 text-sm">
+            <nav aria-label="Sections" className="flex flex-wrap gap-x-6 gap-y-1 text-sm">
               {(
                 [
                   ["write", "Write"],

@@ -166,3 +166,41 @@ test("rejected briefs leave the active list; the sign-in form guides the approva
   await page.getByPlaceholder("https://site.example").fill("https://blog.example");
   await expect(approve).toBeEnabled();
 });
+
+test("a run fits a phone screen in all four views", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  const skip = page.getByRole("button", { name: "Skip for now" });
+  if (await skip.isVisible().catch(() => false)) await skip.click();
+
+  await page.getByLabel("Draft directly").check();
+  await page.locator("#topic").fill("a draft read on a phone");
+  await page.getByRole("button", { name: "Start research" }).click();
+  await expect(page.getByRole("button", { name: "Accept article" })).toBeVisible({
+    timeout: 15_000,
+  });
+
+  // Names the elements that stick out past the right edge, so a failure says what to fix.
+  const overflowing = () =>
+    page.evaluate(() => {
+      const limit = document.documentElement.clientWidth + 1;
+      if (document.documentElement.scrollWidth <= limit) return [];
+      return [...document.querySelectorAll("body *")]
+        .filter((el) => el.getBoundingClientRect().right > limit)
+        .slice(0, 6)
+        .map((el) => {
+          const text = (el.textContent ?? "").trim().replace(/\s+/g, " ").slice(0, 50);
+          return `${el.tagName.toLowerCase()}.${String(el.className).slice(0, 60)} "${text}"`;
+        });
+    });
+  for (const view of ["Draft", "Voice and video", "Publish", "Research"]) {
+    await page.getByRole("tab", { name: view, exact: true }).click();
+    expect(await overflowing(), `${view} view overflows sideways`).toEqual([]);
+  }
+  // The verdict stays one tap away on a small screen too.
+  await page
+    .getByRole("contentinfo", { name: "Newsroom desk" })
+    .getByRole("button", { name: "Give your verdict" })
+    .click();
+  await expect(page.locator("#verdict")).toBeInViewport();
+});
