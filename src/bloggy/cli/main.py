@@ -1369,10 +1369,16 @@ def prompts_why(
             action = _DECISION_WORDS.get(decision.get("verdict") or "", "note")
             note = (decision.get("comment") or "; ".join(decision.get("reasons") or "")).strip()
             title = (decision.get("run_title") or "").strip()
+            source = decision.get("source") or {}
+            about = (
+                f" ({source.get('domain') or '-'}: {(source.get('title') or '')[:60]})"
+                if source
+                else ""
+            )
             typer.echo(
                 f"  From run #{decision['run_id']}"
                 + (f" ({title[:60]})" if title else "")
-                + f": {decision['target_type']} {action}"
+                + f": {decision['target_type']} {action}{about}"
                 + (f", \"{note[:120]}\"" if note else "")
             )
 

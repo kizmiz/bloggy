@@ -5,6 +5,7 @@ from __future__ import annotations
 import difflib
 import re
 from typing import Any
+from urllib.parse import urlsplit
 
 from bloggy.agents.schemas import FragmentOperation, RefinementProposal
 from bloggy.core.db import session_scope
@@ -14,6 +15,7 @@ from bloggy.core.repositories import (
     FeedbackRepository,
     PromptRepository,
     RunRepository,
+    SourceRepository,
     feedback_to_dict,
 )
 
@@ -296,6 +298,18 @@ class PromptStore:
                 row.id: {**feedback_to_dict(row), "run_title": titles.get(row.run_id, "")}
                 for row in rows
             }
+            # A source decision only means something next to the source it was about.
+            source_repo = SourceRepository(session, self.tenant_id)
+            for row in rows:
+                if row.target_type != "source" or not str(row.target_id or "").isdigit():
+                    continue
+                source = source_repo.get(int(row.target_id))
+                if source is not None:
+                    decisions[row.id]["source"] = {
+                        "title": source.title or "",
+                        "url": source.url,
+                        "domain": (urlsplit(source.url).hostname or "").removeprefix("www."),
+                    }
             return {
                 **_fragment_dict(fragment, *_latest(repo, fragment.id)),
                 "active": bool(fragment.active),

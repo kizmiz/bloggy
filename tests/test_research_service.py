@@ -578,6 +578,38 @@ def test_instruction_history_explains_each_revision(db: str) -> None:
         1,
     ]
 
+    # A source decision is shown with the source it was about.
+    source = service.get_run(run["id"])["sources"][0]
+    service.update_source(run["id"], source["id"], status="rejected", note="Too old")
+    with session_scope() as session:
+        source_feedback = [
+            row.id
+            for row in FeedbackRepository(session).for_run(run["id"])
+            if row.target_type == "source"
+        ]
+    service.prompts.apply(
+        RefinementProposal(
+            message="Distrust old pages",
+            operations=[
+                FragmentOperation(
+                    op="add",
+                    agent_role="researcher",
+                    text="Check the publication date of every page.",
+                    rationale="The editor dropped a source as too old.",
+                    feedback_ids=source_feedback,
+                )
+            ],
+        ),
+        provenance=[*batch, *source_feedback],
+    )
+    dated = next(
+        f for f in service.prompts.snapshot() if f["text"].startswith("Check the publication")
+    )
+    (about,) = service.prompts.fragment_history(dated["id"])["versions"][0]["decisions"]
+    assert about["target_type"] == "source" and about["verdict"] == "rejected"
+    assert about["source"]["url"] == source["url"]
+    assert about["source"]["domain"] and "www." not in about["source"]["domain"]
+
     # With nothing cited, a small batch is shown whole and a large one not at all.
     assert _decision_ids("General tidy-up.", batch) == batch
     assert _decision_ids("General tidy-up.", list(range(1, 9))) == []

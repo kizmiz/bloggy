@@ -367,7 +367,10 @@ type InstructionHistory = Fragment & {
     text: string;
     by_editor: boolean;
     rationale: string;
-    decisions: (FeedbackItem & { run_title?: string })[];
+    decisions: (FeedbackItem & {
+      run_title?: string;
+      source?: { title: string; url: string; domain: string };
+    })[];
     created_at: string | null;
   }[];
 };
@@ -4965,10 +4968,13 @@ export default function App() {
                                                   setSelectedId(decision.run_id);
                                                   setTab("research");
                                                 }}
+                                                title={decision.run_title || undefined}
                                                 className="text-left text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
                                               >
-                                                {decisionLabel(decision.target_type, decision.verdict)}{" "}
-                                                on {decision.run_title || `run ${decision.run_id}`}
+                                                {decisionLabel(decision.target_type, decision.verdict)}
+                                                {decision.source
+                                                  ? `: ${decision.source.title || decision.source.url} (${decision.source.domain})`
+                                                  : ` on ${decision.run_title || `run ${decision.run_id}`}`}
                                               </button>
                                               {note ? (
                                                 <span className="text-[var(--body)]">
