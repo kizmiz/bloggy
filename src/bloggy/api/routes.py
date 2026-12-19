@@ -1002,6 +1002,14 @@ def prompts_retire_fragment(
         raise
 
 
+@router.get("/api/v1/prompts/learning")
+def prompts_learning_status(
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return service.learning_status()
+
+
 @router.post("/api/v1/prompts/refine")
 def prompts_refine(
     body: RefineRequest,

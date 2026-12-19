@@ -1309,7 +1309,9 @@ def prompts_list(ctx: typer.Context) -> None:
 
     def run() -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("GET", "/api/v1/prompts")
+        data = client.request("GET", "/api/v1/prompts")
+        data["learning"] = client.request("GET", "/api/v1/prompts/learning")
+        return data
 
     data = _guard(run)
     if _json(ctx):
@@ -1319,6 +1321,19 @@ def prompts_list(ctx: typer.Context) -> None:
         scope = item["scope_type"] + (f":{item['scope_value']}" if item["scope_value"] else "")
         author = " (yours)" if item.get("by_editor") else ""
         typer.echo(f"#{item['id']:<4} [{scope}] {item['agent_role']}{author}: {item['text']}")
+    learning = data.get("learning") or {}
+    waiting = int(learning.get("waiting") or 0)
+    last = learning.get("last") or {}
+    if last.get("type") == "failed":
+        typer.echo(f"\nThe last update failed: {last.get('error') or 'unknown error'}")
+    if waiting and learning.get("run_id") is not None:
+        since = (last.get("at") or "")[:16].replace("T", " ")
+        noun = "decision" if waiting == 1 else "decisions"
+        typer.echo(
+            f"\n{waiting} {noun} since the last update"
+            + (f" ({since} UTC)" if since else "")
+            + f". Run `bloggy prompts refine {learning['run_id']}` to learn from them now."
+        )
 
 
 def _print_instruction_change(ctx: typer.Context, data: dict[str, Any]) -> None:

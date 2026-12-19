@@ -1932,6 +1932,7 @@ class ResearchService:
                             "reason": reason,
                             "commit": commit["id"] if commit else None,
                             "message": proposal.message,
+                            "feedback_ids": provenance,
                             "operations": len(proposal.operations),
                             "changes": changes[:20],
                             "added": sum(1 for c in changes if c["op"] == "added"),
@@ -1949,6 +1950,50 @@ class ResearchService:
                     entity_id=str(run_id),
                     payload={"error": _error_text(exc)[:300]},
                 )
+
+    def learning_status(self) -> dict[str, Any]:
+        """Decisions waiting to be learned from, and how the last instruction update went."""
+        kinds = {
+            "prompt.refined": "refined",
+            "prompt.unchanged": "unchanged",
+            "prompt.failed": "failed",
+        }
+        with session_scope() as session:
+            events = EventRepository(session, self.tenant_id)
+            last = events.latest_of_types(tuple(kinds))
+            # A failed attempt learned nothing: what has been read is set by the last
+            # update that actually ran.
+            done = events.latest_of_types(("prompt.refined", "prompt.unchanged"))
+            payload = dict(last.payload or {}) if last is not None else {}
+            last_info: dict[str, Any] | None = None
+            learned_ids: list[int] | None = None
+            since = None
+            if last is not None:
+                last_info = {
+                    "type": kinds[last.type],
+                    "event_id": last.id,
+                    "at": last.created_at.isoformat() if last.created_at else None,
+                    "message": str(payload.get("message") or ""),
+                    "error": str(payload.get("error") or ""),
+                }
+            if done is not None:
+                done_payload = dict(done.payload or {})
+                raw_ids = done_payload.get("feedback_ids")
+                if isinstance(raw_ids, list):
+                    learned_ids = [int(item) for item in raw_ids if str(item).isdigit()]
+                since = done.created_at
+            feedback = FeedbackRepository(session, self.tenant_id)
+            waiting = feedback.waiting_since(learned_ids=learned_ids, since=since)
+            # A manual update is filed under the run of the newest waiting decision,
+            # or the newest decision of all when nothing new is waiting.
+            latest = waiting or feedback.waiting_since(learned_ids=None, since=None)
+            run_id = latest[-1].run_id if latest else None
+        return {
+            "waiting": len(waiting),
+            "waiting_ids": [row.id for row in waiting],
+            "run_id": run_id,
+            "last": last_info,
+        }
 
     def edit_instruction(
         self,

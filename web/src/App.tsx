@@ -375,6 +375,19 @@ type InstructionHistory = Fragment & {
     created_at: string | null;
   }[];
 };
+// Decisions waiting to be learned from, and how the last instruction update went.
+type LearningStatus = {
+  waiting: number;
+  waiting_ids: number[];
+  run_id: number | null;
+  last: {
+    type: "refined" | "unchanged" | "failed";
+    event_id: number;
+    at: string | null;
+    message: string;
+    error: string;
+  } | null;
+};
 type EventItem = {
   id: number;
   type: string;
@@ -1061,6 +1074,9 @@ export default function App() {
   } | null>(null);
   const [retiringInstruction, setRetiringInstruction] = useState<number | null>(null);
   const [instructionBusy, setInstructionBusy] = useState(false);
+  const [learning, setLearning] = useState<LearningStatus | null>(null);
+  const [learningBusy, setLearningBusy] = useState(false);
+  const [learningNotice, setLearningNotice] = useState<string | null>(null);
   const [instructionWhy, setInstructionWhy] = useState<{
     id: number;
     data: InstructionHistory | null;
@@ -1478,15 +1494,8 @@ export default function App() {
 
   useEffect(() => {
     if (tab === "prompts") {
-      Promise.all([
-        api<{ commits: Commit[] }>("/api/v1/prompts/timeline"),
-        api<{ fragments: Fragment[] }>("/api/v1/prompts"),
-      ])
-        .then(([timeline, active]) => {
-          setCommits(timeline.commits);
-          setFragments(active.fragments);
-        })
-        .catch((exc) => setError(cleanErrorText(exc)));
+      setLearningNotice(null);
+      refreshPrompts().catch((exc) => setError(cleanErrorText(exc)));
     }
   }, [tab]);
 
@@ -1782,12 +1791,50 @@ export default function App() {
   }
 
   async function refreshPrompts() {
-    const [timeline, active] = await Promise.all([
+    const [timeline, active, status] = await Promise.all([
       api<{ commits: Commit[] }>("/api/v1/prompts/timeline"),
       api<{ fragments: Fragment[] }>("/api/v1/prompts"),
+      api<LearningStatus>("/api/v1/prompts/learning"),
     ]);
     setCommits(timeline.commits);
     setFragments(active.fragments);
+    setLearning(status);
+  }
+
+  // Learn from the decisions made since the last update, then show what changed.
+  async function updateInstructions() {
+    if (!learning?.run_id || learningBusy) return;
+    const before = learning.last?.event_id ?? 0;
+    setLearningBusy(true);
+    setError(null);
+    setLearningNotice(null);
+    try {
+      await api("/api/v1/prompts/refine", {
+        method: "POST",
+        body: JSON.stringify({ run_id: learning.run_id }),
+      });
+      const deadline = Date.now() + 120_000;
+      while (Date.now() < deadline) {
+        await new Promise((resolve) => window.setTimeout(resolve, 1500));
+        const next = await api<LearningStatus>("/api/v1/prompts/learning");
+        const last = next.last;
+        if (!last || last.event_id <= before) continue;
+        await refreshPrompts();
+        if (last.type === "failed") {
+          setError(`The update failed: ${last.error || "unknown error"}`);
+        } else if (last.type === "refined") {
+          setLearningNotice(`Instructions updated: ${last.message}`);
+        } else {
+          setLearningNotice(`Nothing needed changing: ${last.message}`);
+        }
+        return;
+      }
+      setError("The update is taking longer than expected. Reload to see the result.");
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setLearningBusy(false);
+    }
   }
 
   // Add, reword or retire an instruction; the server commits it like any other change.
@@ -4903,6 +4950,57 @@ export default function App() {
             The instructions Bloggy has learned. Every change is a commit, and checking out an
             earlier one is itself a commit, so nothing is lost.
           </p>
+          {learning ? (
+            <div className="mt-4 flex flex-wrap items-center gap-x-4 gap-y-2 text-sm">
+              {learningBusy ? (
+                <span className="text-[var(--body)]">Reading your recent decisions…</span>
+              ) : learning.waiting > 0 && learning.run_id !== null ? (
+                <>
+                  <span className="text-[var(--body)]">
+                    {plural(learning.waiting, "decision")} since the last update
+                    {learning.last?.at ? ` on ${formatWhen(learning.last.at)}` : ""}.
+                    {learning.last?.type === "failed"
+                      ? ` The last update failed${learning.last.error ? `: ${learning.last.error}` : "."}`
+                      : ""}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => void updateInstructions()}
+                    className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                  >
+                    {learning.last?.type === "failed"
+                      ? "Try the update again"
+                      : "Update instructions now"}
+                  </button>
+                </>
+              ) : learning.last?.type === "failed" ? (
+                <>
+                  <span className="text-[var(--red)]">
+                    The last update failed{learning.last.error ? `: ${learning.last.error}` : "."}
+                  </span>
+                  {learning.run_id !== null ? (
+                    <button
+                      type="button"
+                      onClick={() => void updateInstructions()}
+                      className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                    >
+                      Try the update again
+                    </button>
+                  ) : null}
+                </>
+              ) : learning.last ? (
+                <span className="text-xs text-[var(--muted)]">
+                  Up to date with your decisions. Last update{" "}
+                  {formatWhen(learning.last.at)}.
+                </span>
+              ) : null}
+              {learningNotice ? (
+                <span role="status" className="text-[var(--live)]">
+                  {learningNotice}
+                </span>
+              ) : null}
+            </div>
+          ) : null}
 
           <div className="mt-8 grid gap-10 md:grid-cols-[1fr_1.1fr]">
             <section>

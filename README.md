@@ -88,7 +88,7 @@ bloggy list
 # Costs and learned instructions
 bloggy costs
 bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-change
-bloggy prompts refine 2
+bloggy prompts refine 2                     # learn from recent decisions now (`prompts list` says how many wait)
 bloggy prompts add "Open with a worked example." --role drafter   # your own standing order
 bloggy prompts edit 3 "New wording" | retire 3                    # correct what was learned
 bloggy prompts why 3                          # each revision, its reason and your decisions

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
+
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
@@ -127,6 +129,14 @@ class EventRepository:
             .limit(1)
         )
         return int(value or 0)
+
+    def latest_of_types(self, types: tuple[str, ...]) -> Event | None:
+        return self.session.scalar(
+            select(Event)
+            .where(Event.tenant_id == self.tenant_id, Event.type.in_(types))
+            .order_by(Event.id.desc())
+            .limit(1)
+        )
 
 
 class JobRepository:
@@ -863,6 +873,33 @@ class FeedbackRepository:
                 )
             )
         )
+
+    def waiting_since(
+        self, *, learned_ids: list[int] | None, since: datetime | None
+    ) -> list[Feedback]:
+        """Decisions made after the last instruction update.
+
+        Newer updates record the ids they looked at; older ones only have a timestamp.
+        """
+        rows = list(
+            self.session.scalars(
+                select(Feedback)
+                .where(Feedback.tenant_id == self.tenant_id)
+                .order_by(Feedback.id)
+            )
+        )
+        if learned_ids is not None:
+            top = max(learned_ids, default=0)
+            return [row for row in rows if row.id > top]
+        if since is None:
+            return rows
+        cutoff = since if since.tzinfo else since.replace(tzinfo=UTC)
+
+        def when(row: Feedback) -> datetime:
+            value = row.created_at
+            return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+        return [row for row in rows if when(row) > cutoff]
 
     def delete_for_target(self, run_id: int, target_type: str, target_id: str) -> int:
         rows = list(

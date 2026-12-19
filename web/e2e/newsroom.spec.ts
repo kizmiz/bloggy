@@ -59,32 +59,21 @@ test("init → research accept → draft → feedback → refine → video", asy
   await storyboard.getByRole("button", { name: "Send" }).first().click();
   await expect(storyboard.locator("input").first()).toHaveValue("");
 
-  // Trigger refinement through the same authenticated API the UI uses.
   const runId = Number(new URL(page.url()).hash.split("/").pop());
   expect(runId).toBeGreaterThan(0);
-  const status = await page.evaluate(async (id) => {
-    const response = await fetch("/api/v1/prompts/refine", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ run_id: id }),
-    });
-    return response.status;
-  }, runId);
-  expect(status).toBe(200);
 
-  await expect
-    .poll(async () => {
-      return page.evaluate(async () => {
-        const response = await fetch("/api/v1/prompts/timeline");
-        const body = await response.json();
-        return body.commits.length;
-      });
-    })
-    .toBeGreaterThanOrEqual(2);
-
-  // Prompts tab shows the learned instruction and commit.
+  // The Prompts page says how many decisions are waiting and learns from them on demand.
   await page.getByRole("button", { name: "Prompts" }).click();
-  await expect(page.getByText("Learn from recent decisions")).toBeVisible();
+  await expect(page.getByText(/^\d+ decisions? since the last update/)).toBeVisible();
+  await page.getByRole("button", { name: "Update instructions now" }).click();
+  await expect(page.getByRole("status")).toHaveText(
+    "Instructions updated: Learn from recent decisions",
+    { timeout: 20_000 },
+  );
+  await expect(page.getByText("Up to date with your decisions.", { exact: false })).toBeVisible();
+  await expect(
+    page.locator("li").filter({ hasText: "Learn from recent decisions" }),
+  ).toBeVisible();
   await expect(page.getByText("Open with a direct answer.")).toBeVisible();
 
   // Every learned instruction can explain itself: its reason and the decisions behind it.

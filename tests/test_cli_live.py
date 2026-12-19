@@ -348,6 +348,7 @@ def test_live_prompts_add_edit_retire(live: LiveCli) -> None:
     assert "Lead with a worked example." in why
     assert "Revision 2, written by you" in why and "Revision 1, written by you" in why
     assert live.json("prompts", "why", str(fragment["id"]))["versions"][0]["by_editor"] is True
+    assert live.json("prompts", "list")["learning"]["waiting"] == 0
 
     retired = live.json("prompts", "retire", str(fragment["id"]))
     assert all(item["id"] != fragment["id"] for item in retired["fragments"])

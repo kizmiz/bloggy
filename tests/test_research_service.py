@@ -15,7 +15,12 @@ from fakes import (
 from bloggy.agents.schemas import FragmentOperation, RefinementProposal, SeoIssue
 from bloggy.core.config import Config, Defaults
 from bloggy.core.db import session_scope
-from bloggy.core.repositories import ArticleRepository, BriefRepository, SnapshotRepository
+from bloggy.core.repositories import (
+    ArticleRepository,
+    BriefRepository,
+    EventRepository,
+    SnapshotRepository,
+)
 from bloggy.providers.search.base import SearchError
 from bloggy.services.research import InvalidState, NotFound, ResearchService
 
@@ -671,3 +676,88 @@ def test_instruction_history_endpoint(app_client, auth: dict[str, str]) -> None:
     assert body["text"] == "Open with a worked example." and body["active"] is True
     assert body["versions"][0]["by_editor"] is True
     assert app_client.get("/api/v1/prompts/fragments/9999", headers=auth).status_code == 404
+
+
+def test_learning_status_counts_decisions_waiting_for_the_next_update(db: str) -> None:
+    operation = FragmentOperation(
+        op="add",
+        scope_type="global",
+        agent_role="drafter",
+        text="Open with a direct answer.",
+        rationale="The editor asked for it.",
+    )
+    service = make_service(db, refiner=fake_refiner_factory([operation]))
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+
+    # Nothing to learn from yet.
+    empty = service.learning_status()
+    assert empty == {"waiting": 0, "waiting_ids": [], "run_id": None, "last": None}
+
+    first = service.submit_feedback(
+        run["id"], target_type="article", target_id=None, verdict="reject", comment="Answer first."
+    )
+    second = service.submit_feedback(
+        run["id"],
+        target_type="article",
+        target_id=None,
+        verdict="note",
+        comment="Shorter sentences.",
+    )
+    before = service.learning_status()
+    assert before["waiting"] == 2 and before["waiting_ids"] == [first["id"], second["id"]]
+    assert before["run_id"] == run["id"] and before["last"] is None
+
+    # Once learned, the decisions it looked at stop waiting; new ones wait again.
+    service._refine_safe(run["id"], "test")
+    after = service.learning_status()
+    assert after["waiting"] == 0 and after["waiting_ids"] == []
+    assert after["last"]["type"] == "refined"
+    assert after["last"]["message"] == "Learn from recent decisions"
+    assert after["run_id"] == run["id"]
+
+    third = service.submit_feedback(
+        run["id"], target_type="article", target_id=None, verdict="note", comment="Add a summary."
+    )
+    waiting = service.learning_status()
+    assert waiting["waiting"] == 1 and waiting["waiting_ids"] == [third["id"]]
+
+    # An update that changes nothing still counts as having read the decisions.
+    quiet = make_service(db)
+    quiet._refine_safe(run["id"], "test")
+    settled = quiet.learning_status()
+    assert settled["waiting"] == 0 and settled["last"]["type"] == "unchanged"
+
+    # Updates recorded before decision ids were kept fall back to their timestamp.
+    with session_scope() as session:
+        EventRepository(session).append(
+            "prompt.unchanged",
+            entity="run",
+            entity_id=str(run["id"]),
+            payload={"message": "Old-style update"},
+        )
+    old_style = quiet.learning_status()
+    assert old_style["waiting"] == 0 and old_style["last"]["message"] == "Old-style update"
+    quiet.submit_feedback(
+        run["id"], target_type="article", target_id=None, verdict="note", comment="Later note."
+    )
+    assert quiet.learning_status()["waiting"] == 1
+
+    # A failed update is reported with its error, and the decisions stay waiting.
+    with session_scope() as session:
+        EventRepository(session).append(
+            "prompt.failed",
+            entity="run",
+            entity_id=str(run["id"]),
+            payload={"error": "model unavailable"},
+        )
+    failed = quiet.learning_status()
+    assert failed["last"]["type"] == "failed" and failed["last"]["error"] == "model unavailable"
+    assert failed["waiting"] == 1
+
+
+def test_learning_status_endpoint(app_client, auth: dict[str, str]) -> None:
+    response = app_client.get("/api/v1/prompts/learning", headers=auth)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["waiting"] == 0 and "last" in body and "run_id" in body

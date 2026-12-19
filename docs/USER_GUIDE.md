@@ -45,6 +45,10 @@ Instructions you write are marked as yours, and the Refiner does not reword or r
 "Why?" on an instruction (or `bloggy prompts why <id>`) shows every revision with its reason and
 the decisions of yours it came from, each linked to its run.
 
+The Prompts tab also says how many decisions were made since the last update, with an "Update
+instructions now" button to learn from them straight away; `bloggy prompts list` prints the same
+count with the `bloggy prompts refine <run>` command to run.
+
 Decisions are weighted rather than treated equally. With an `OPENROUTER_API_KEY` (in `.env`, the
 environment, keychain, or `bloggy init --openrouter-api-key <key>`), Bloggy asks the decision model
 `liquid/d1.3` how significant, durable and broad each decision is. The weight (0.1–4.0), rationale,

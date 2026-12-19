@@ -54,6 +54,27 @@ from bloggy.services.video import VideoService  # noqa: E402
 from bloggy.video.renderer import RenderCancelled, RenderOutput  # noqa: E402
 
 
+def _once_refiner(operations):
+    """A fake refiner that proposes each addition only until it is already active."""
+    inner = fake_refiner_factory(operations)
+
+    def refiner(*, feedback, fragments, profile, config, **kwargs):
+        active = {fragment.get("text") for fragment in fragments}
+        fresh = [op for op in operations if op.op != "add" or op.text not in active]
+        if not fresh:
+            return inner(feedback=feedback, fragments=fragments, profile=profile, config=config)[
+                0
+            ].model_copy(update={"operations": []}), {
+                "input_tokens": 60,
+                "output_tokens": 30,
+                "total_tokens": 90,
+                "cost_usd": 0.0005,
+            }
+        return inner(feedback=feedback, fragments=fragments, profile=profile, config=config)
+
+    return refiner
+
+
 class FakeTTS:
     name = "elevenlabs"
     capabilities = capabilities_for("elevenlabs")
@@ -139,7 +160,7 @@ def main() -> int:
         researcher=fake_researcher_factory(),
         drafter=drafter_with_json_ld(),
         seo=fake_seo_factory(),
-        refiner=fake_refiner_factory(
+        refiner=_once_refiner(
             [
                 FragmentOperation(
                     op="add",
