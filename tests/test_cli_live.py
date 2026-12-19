@@ -197,6 +197,8 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
         time.sleep(0.1)
     assert len(timeline["commits"]) >= 2
     assert live.json("prompts", "list")["fragments"]
+    listed = live.cli("prompts", "list").stdout
+    assert "Last update" in listed and "Learn from recent decisions (1 added)" in listed
     live.cli("prompts", "diff", "1", "2")
     live.cli("prompts", "tag", "2", "before-tone-change")
     live.cli("prompts", "checkout", "1")

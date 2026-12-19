@@ -714,6 +714,10 @@ def test_learning_status_counts_decisions_waiting_for_the_next_update(db: str) -
     assert after["waiting"] == 0 and after["waiting_ids"] == []
     assert after["last"]["type"] == "refined"
     assert after["last"]["message"] == "Learn from recent decisions"
+    assert after["last"]["added"] == 1 and after["last"]["revised"] == 0
+    assert after["last"]["retired"] == 0
+    assert [change["op"] for change in after["last"]["changes"]] == ["added"]
+    assert after["last"]["changes"][0]["text"] == "Open with a direct answer."
     assert after["run_id"] == run["id"]
 
     third = service.submit_feedback(
@@ -727,6 +731,7 @@ def test_learning_status_counts_decisions_waiting_for_the_next_update(db: str) -
     quiet._refine_safe(run["id"], "test")
     settled = quiet.learning_status()
     assert settled["waiting"] == 0 and settled["last"]["type"] == "unchanged"
+    assert settled["last"]["changes"] == [] and settled["last"]["added"] == 0
 
     # Updates recorded before decision ids were kept fall back to their timestamp.
     with session_scope() as session:

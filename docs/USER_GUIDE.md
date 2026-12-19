@@ -47,7 +47,8 @@ the decisions of yours it came from, each linked to its run.
 
 The Prompts tab also says how many decisions were made since the last update, with an "Update
 instructions now" button to learn from them straight away; `bloggy prompts list` prints the same
-count with the `bloggy prompts refine <run>` command to run.
+count with the `bloggy prompts refine <run>` command to run. After an update, both say what
+changed ("2 added, 1 revised").
 
 Decisions are weighted rather than treated equally. With an `OPENROUTER_API_KEY` (in `.env`, the
 environment, keychain, or `bloggy init --openrouter-api-key <key>`), Bloggy asks the decision model

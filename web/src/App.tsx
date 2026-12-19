@@ -386,8 +386,22 @@ type LearningStatus = {
     at: string | null;
     message: string;
     error: string;
+    added: number;
+    revised: number;
+    retired: number;
+    skipped_editor: number;
+    changes: { op: string; id: number; text: string }[];
   } | null;
 };
+// "2 added, 1 revised" for the last update, or "" when nothing changed.
+function learningChangeSummary(last: LearningStatus["last"]): string {
+  if (!last || last.type !== "refined") return "";
+  const parts: string[] = [];
+  if (last.added) parts.push(`${last.added} added`);
+  if (last.revised) parts.push(`${last.revised} revised`);
+  if (last.retired) parts.push(`${last.retired} retired`);
+  return parts.join(", ");
+}
 type EventItem = {
   id: number;
   type: string;
@@ -1823,7 +1837,10 @@ export default function App() {
         if (last.type === "failed") {
           setError(`The update failed: ${last.error || "unknown error"}`);
         } else if (last.type === "refined") {
-          setLearningNotice(`Instructions updated: ${last.message}`);
+          const summary = learningChangeSummary(last);
+          setLearningNotice(
+            `Instructions updated: ${last.message}${summary ? ` (${summary})` : ""}`,
+          );
         } else {
           setLearningNotice(`Nothing needed changing: ${last.message}`);
         }
@@ -4990,8 +5007,11 @@ export default function App() {
                 </>
               ) : learning.last ? (
                 <span className="text-xs text-[var(--muted)]">
-                  Up to date with your decisions. Last update{" "}
-                  {formatWhen(learning.last.at)}.
+                  Up to date with your decisions. Last update {formatWhen(learning.last.at)}
+                  {learning.last.type === "refined"
+                    ? `: ${learningChangeSummary(learning.last) || "no instructions changed"}`
+                    : ""}
+                  .
                 </span>
               ) : null}
               {learningNotice ? (

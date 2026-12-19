@@ -1969,12 +1969,26 @@ class ResearchService:
             learned_ids: list[int] | None = None
             since = None
             if last is not None:
+                raw_changes = payload.get("changes")
                 last_info = {
                     "type": kinds[last.type],
                     "event_id": last.id,
                     "at": last.created_at.isoformat() if last.created_at else None,
                     "message": str(payload.get("message") or ""),
                     "error": str(payload.get("error") or ""),
+                    "added": int(payload.get("added") or 0),
+                    "revised": int(payload.get("revised") or 0),
+                    "retired": int(payload.get("retired") or 0),
+                    "skipped_editor": int(payload.get("skipped_editor") or 0),
+                    "changes": [
+                        {
+                            "op": str(item.get("op") or ""),
+                            "id": int(item.get("id") or 0),
+                            "text": str(item.get("text") or ""),
+                        }
+                        for item in (raw_changes if isinstance(raw_changes, list) else [])
+                        if isinstance(item, dict)
+                    ],
                 }
             if done is not None:
                 done_payload = dict(done.payload or {})

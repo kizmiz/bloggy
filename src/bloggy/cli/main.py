@@ -1326,6 +1326,14 @@ def prompts_list(ctx: typer.Context) -> None:
     last = learning.get("last") or {}
     if last.get("type") == "failed":
         typer.echo(f"\nThe last update failed: {last.get('error') or 'unknown error'}")
+    elif last.get("type") == "refined" and not waiting:
+        summary = _change_summary(last)
+        since = (last.get("at") or "")[:16].replace("T", " ")
+        typer.echo(
+            f"\nLast update{f' ({since} UTC)' if since else ''}: "
+            f"{last.get('message') or 'Instructions updated'}"
+            f" ({summary or 'no instructions changed'})."
+        )
     if waiting and learning.get("run_id") is not None:
         since = (last.get("at") or "")[:16].replace("T", " ")
         noun = "decision" if waiting == 1 else "decisions"
@@ -1334,6 +1342,16 @@ def prompts_list(ctx: typer.Context) -> None:
             + (f" ({since} UTC)" if since else "")
             + f". Run `bloggy prompts refine {learning['run_id']}` to learn from them now."
         )
+
+
+def _change_summary(last: dict[str, Any]) -> str:
+    """'2 added, 1 revised' for the last instruction update, or '' when nothing changed."""
+    parts = []
+    for key in ("added", "revised", "retired"):
+        count = int(last.get(key) or 0)
+        if count:
+            parts.append(f"{count} {key}")
+    return ", ".join(parts)
 
 
 def _print_instruction_change(ctx: typer.Context, data: dict[str, Any]) -> None:

@@ -67,7 +67,7 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.getByText(/^\d+ decisions? since the last update/)).toBeVisible();
   await page.getByRole("button", { name: "Update instructions now" }).click();
   await expect(page.getByRole("status")).toHaveText(
-    "Instructions updated: Learn from recent decisions",
+    "Instructions updated: Learn from recent decisions (1 added)",
     { timeout: 20_000 },
   );
   await expect(page.getByText("Up to date with your decisions.", { exact: false })).toBeVisible();
