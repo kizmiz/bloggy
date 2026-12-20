@@ -395,6 +395,24 @@ type LearningStatus = {
     changes: { op: string; id: number; text: string }[];
   } | null;
 };
+// What the refiner would do with the waiting decisions, before anything is applied.
+type RefinePreviewOperation = {
+  op: string;
+  fragment_id: number | null;
+  agent_role: string;
+  scope_type: string;
+  scope_value: string;
+  text: string;
+  rationale: string;
+  feedback_ids: number[];
+  current_text: string;
+};
+type RefinePreview = {
+  run_id: number;
+  message: string;
+  operations: RefinePreviewOperation[];
+  new_decisions: number;
+};
 // "2 added, 1 revised" for the last update, or "" when nothing changed.
 function learningChangeSummary(last: LearningStatus["last"]): string {
   if (!last || last.type !== "refined") return "";
@@ -1105,6 +1123,8 @@ export default function App() {
   const [learning, setLearning] = useState<LearningStatus | null>(null);
   const [learningBusy, setLearningBusy] = useState(false);
   const [learningNotice, setLearningNotice] = useState<string | null>(null);
+  const [refinePreview, setRefinePreview] = useState<RefinePreview | null>(null);
+  const [refinePreviewBusy, setRefinePreviewBusy] = useState(false);
   const [instructionWhy, setInstructionWhy] = useState<{
     id: number;
     data: InstructionHistory | null;
@@ -1527,6 +1547,7 @@ export default function App() {
   useEffect(() => {
     if (tab === "prompts") {
       setLearningNotice(null);
+      setRefinePreview(null);
       refreshPrompts().catch((exc) => setError(cleanErrorText(exc)));
     }
   }, [tab]);
@@ -1833,6 +1854,25 @@ export default function App() {
     setLearning(status);
   }
 
+  // Ask the refiner what it would change, without applying anything.
+  async function previewInstructions() {
+    if (!learning?.run_id || refinePreviewBusy) return;
+    setRefinePreviewBusy(true);
+    setError(null);
+    try {
+      setRefinePreview(
+        await api<RefinePreview>("/api/v1/prompts/refine/preview", {
+          method: "POST",
+          body: JSON.stringify({ run_id: learning.run_id }),
+        }),
+      );
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setRefinePreviewBusy(false);
+    }
+  }
+
   // Learn from the decisions made since the last update, then show what changed.
   async function updateInstructions() {
     if (!learning?.run_id || learningBusy) return;
@@ -1840,6 +1880,7 @@ export default function App() {
     setLearningBusy(true);
     setError(null);
     setLearningNotice(null);
+    setRefinePreview(null);
     try {
       await api("/api/v1/prompts/refine", {
         method: "POST",
@@ -5054,15 +5095,29 @@ export default function App() {
                       ? ` The last update failed${learning.last.error ? `: ${learning.last.error}` : "."}`
                       : ""}
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => void updateInstructions()}
-                    className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
-                  >
-                    {learning.last?.type === "failed"
-                      ? "Try the update again"
-                      : "Update instructions now"}
-                  </button>
+                  {refinePreview ? null : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void updateInstructions()}
+                        className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                      >
+                        {learning.last?.type === "failed"
+                          ? "Try the update again"
+                          : "Update instructions now"}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void previewInstructions()}
+                        disabled={refinePreviewBusy}
+                        className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                      >
+                        {refinePreviewBusy
+                          ? "Reading your decisions…"
+                          : "See what it would change"}
+                      </button>
+                    </>
+                  )}
                 </>
               ) : learning.last?.type === "failed" ? (
                 <>
@@ -5093,6 +5148,65 @@ export default function App() {
                   {learningNotice}
                 </span>
               ) : null}
+            </div>
+          ) : null}
+
+          {refinePreview ? (
+            <div className="mt-4 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <p className="text-sm text-[var(--ink)]">
+                  {refinePreview.operations.length
+                    ? "What the next update would do"
+                    : "Nothing to change yet"}
+                </p>
+                <span className="text-xs text-[var(--muted)]">{refinePreview.message}</span>
+              </div>
+              {refinePreview.operations.length ? (
+                <ul className="mt-2 space-y-2">
+                  {refinePreview.operations.map((item, index) => (
+                    <li key={index} className="text-sm leading-6">
+                      <p className="text-xs text-[var(--muted)]">
+                        {item.op === "add"
+                          ? `Add — ${instructionAudience(
+                              item.agent_role,
+                              item.scope_type,
+                              item.scope_value,
+                            )}`
+                          : item.op === "revise"
+                            ? `Revise instruction ${item.fragment_id}`
+                            : `Retire instruction ${item.fragment_id}`}
+                      </p>
+                      <p>{item.text || item.current_text}</p>
+                      {item.op === "revise" && item.current_text ? (
+                        <p className="text-xs text-[var(--muted)]">
+                          was: {shorten(item.current_text, 160)}
+                        </p>
+                      ) : null}
+                      {item.rationale ? (
+                        <p className="text-xs text-[var(--body)]">why: {item.rationale}</p>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                {refinePreview.operations.length ? (
+                  <button
+                    type="button"
+                    onClick={() => void updateInstructions()}
+                    className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                  >
+                    Update instructions now
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => setRefinePreview(null)}
+                  className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)]"
+                >
+                  Discard
+                </button>
+              </div>
             </div>
           ) : null}
 

@@ -708,6 +708,44 @@ def test_refiner_sees_which_decisions_are_new(db: str) -> None:
     assert flags[first["id"]] is False and flags[second["id"]] is True
 
 
+def test_refine_preview_shows_operations_without_applying(db: str) -> None:
+    operation = FragmentOperation(
+        op="add",
+        scope_type="global",
+        agent_role="drafter",
+        text="Open with a direct answer.",
+        rationale="The editor asked for it.",
+        feedback_ids=[],
+    )
+    service = make_service(db, refiner=fake_refiner_factory([operation]))
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    service.submit_feedback(
+        run["id"], target_type="article", target_id=None, verdict="reject", comment="Answer first."
+    )
+
+    preview = service.refine_preview(run["id"])
+    assert preview["new_decisions"] == 1
+    (shown,) = preview["operations"]
+    assert shown["op"] == "add" and shown["text"] == "Open with a direct answer."
+    assert shown["rationale"] == "The editor asked for it."
+
+    # Nothing was applied: no fragment, no prompt event, the decision still waits.
+    assert service.prompts.snapshot() == []
+    assert service.learning_status()["waiting"] == 1
+    with session_scope() as session:
+        prompt_events = [
+            event for event in EventRepository(session).since(0) if event.type.startswith("prompt.")
+        ]
+    assert prompt_events == []
+
+    # Applying afterwards still works and learns the same instruction.
+    service._refine_safe(run["id"], "test")
+    (applied,) = service.prompts.snapshot()
+    assert applied["text"] == "Open with a direct answer."
+    assert service.learning_status()["waiting"] == 0
+
+
 def test_learning_status_counts_decisions_waiting_for_the_next_update(db: str) -> None:
     operation = FragmentOperation(
         op="add",
@@ -796,3 +834,28 @@ def test_learning_status_endpoint(app_client, auth: dict[str, str]) -> None:
     assert response.status_code == 200
     body = response.json()
     assert body["waiting"] == 0 and "last" in body and "run_id" in body
+
+
+def test_refine_preview_endpoint(db: str, app_client, auth: dict[str, str]) -> None:
+    operation = FragmentOperation(
+        op="add",
+        scope_type="global",
+        agent_role="drafter",
+        text="Open with a direct answer.",
+        rationale="The editor asked for it.",
+    )
+    service = make_service(db, refiner=fake_refiner_factory([operation]))
+    app_client.app.state.research_service = service
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    service.submit_feedback(
+        run["id"], target_type="article", target_id=None, verdict="reject", comment="Answer first."
+    )
+
+    response = app_client.post(
+        "/api/v1/prompts/refine/preview", headers=auth, json={"run_id": run["id"]}
+    )
+    assert response.status_code == 200
+    body = response.json()
+    assert body["message"] == "Learn from recent decisions"
+    assert body["operations"][0]["text"] == "Open with a direct answer."

@@ -1045,6 +1045,19 @@ def prompts_refine(
     return {"queued": True}
 
 
+@router.post("/api/v1/prompts/refine/preview")
+def prompts_refine_preview(
+    body: RefineRequest,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.refine_preview(body.run_id)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
 @router.get("/api/v1/costs")
 def costs(
     days: int = 30,

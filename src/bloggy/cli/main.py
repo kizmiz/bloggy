@@ -1588,6 +1588,48 @@ def prompts_refine(
     typer.echo("Refinement queued.")
 
 
+@prompts_app.command("preview")
+def prompts_preview(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(...),
+) -> None:
+    """Show what the refiner would change, without applying it."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "POST", "/api/v1/prompts/refine/preview", json_body={"run_id": run_id}
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    typer.echo(data["message"])
+    operations = data.get("operations") or []
+    if not operations:
+        typer.echo("Nothing to change yet.")
+        return
+    for item in operations:
+        scope = item.get("scope_type") + (
+            f":{item['scope_value']}" if item.get("scope_value") else ""
+        )
+        if item["op"] == "add":
+            typer.echo(f"add for {scope} {item['agent_role']}: {item['text']}")
+        elif item["op"] == "revise":
+            typer.echo(f"revise #{item['fragment_id']}: {item['text']}")
+            if item.get("current_text"):
+                typer.echo(f"  was: {item['current_text']}")
+        else:
+            typer.echo(f"retire #{item['fragment_id']}: {item.get('current_text') or ''}")
+        if item.get("rationale"):
+            typer.echo(f"  why: {item['rationale']}")
+        ids = item.get("feedback_ids") or []
+        if ids:
+            typer.echo(f"  from decisions: {', '.join(str(i) for i in ids)}")
+    typer.echo("Run `bloggy prompts refine <run_id>` to apply these changes.")
+
+
 @app.command()
 def source(
     ctx: typer.Context,

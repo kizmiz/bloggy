@@ -187,6 +187,12 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     )
     assert len(live.json("versions", str(draft_id))["versions"]) >= 1
 
+    # The refiner can be asked what it would change before anything is applied.
+    preview = live.cli("prompts", "preview", str(draft_id)).stdout
+    assert "Open with a direct answer." in preview
+    assert "Nothing to change yet." not in preview
+    assert live.json("prompts", "list")["fragments"] == []
+
     live.cli("prompts", "refine", str(draft_id))
     deadline = time.time() + 5
     timeline: dict = {}

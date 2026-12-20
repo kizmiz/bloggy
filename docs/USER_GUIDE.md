@@ -45,7 +45,10 @@ Instructions you write are marked as yours, and the Refiner does not reword or r
 "Why?" on an instruction (or `bloggy prompts why <id>`) shows every revision with its reason and
 the decisions of yours it came from, each linked to its run.
 
-The Prompts tab also says how many decisions were made since the last update, with an "Update
+"See what it would change" (or `bloggy prompts preview <run>`) asks the Refiner what it would do
+with the waiting decisions and shows each instruction it would add, revise or retire, with its
+reason, before anything is applied. The Prompts tab also says how many decisions were made since
+the last update, with an "Update
 instructions now" button to learn from them straight away; `bloggy prompts list` prints the same
 count with the `bloggy prompts refine <run>` command to run. After an update, both say what
 changed ("2 added, 1 revised"), and the instructions it added or revised are tagged "added in

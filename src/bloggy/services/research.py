@@ -1820,113 +1820,160 @@ class ResearchService:
             return [int(item) for item in raw_ids if str(item).isdigit()], None
         return None, done.created_at
 
+    def _refine_context(
+        self, session
+    ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], dict[str, Any] | None, dict[str, Any]]:
+        """Assemble the weighted decisions and current fragments the refiner sees."""
+        feedback_rows = FeedbackRepository(
+            session, self.tenant_id
+        ).recent_for_learning(20, max_sources=8)
+        # Say which decisions arrived since the last update, so the refiner
+        # teaches them instead of re-reading everything as equally new.
+        learned_ids, since = self._learned_boundary(session)
+        new_ids = {
+            row.id
+            for row in FeedbackRepository(session, self.tenant_id).waiting_since(
+                learned_ids=learned_ids, since=since
+            )
+        }
+        source_repo = SourceRepository(session, self.tenant_id)
+        run_ids_to_load: set[int] = set()
+        for row in feedback_rows:
+            run_ids_to_load.add(row.run_id)
+            for rid in row.related_run_ids or []:
+                run_ids_to_load.add(int(rid))
+        evidence: dict[int, dict[str, Any]] = {}
+        for rid in run_ids_to_load:
+            run_row = RunRepository(session, self.tenant_id).get(
+                rid, include_deleted=True
+            )
+            article_row = ArticleRepository(session, self.tenant_id).get_for_run(rid)
+            brief_row = BriefRepository(session, self.tenant_id).get_for_run(rid)
+            category = (
+                (article_row.category if article_row else "")
+                or (brief_row.category if brief_row else "")
+            )
+            tags = list(
+                (article_row.tags if article_row and article_row.tags else None)
+                or (brief_row.tags if brief_row and brief_row.tags else None)
+                or []
+            )
+            evidence[rid] = {
+                "topic": run_row.topic if run_row else "",
+                "category": category,
+                "tags": tags,
+                "brief_angle": brief_row.angle if brief_row else "",
+            }
+        feedback = []
+        for row in feedback_rows:
+            meta = dict(row.weight_meta or {})
+            stage = infer_feedback_stage(
+                row.target_type, getattr(row, "stage", None)
+            )
+            related_ids = [int(rid) for rid in (row.related_run_ids or [])]
+            is_combined = len(related_ids) > 1
+            primary_ev = evidence.get(row.run_id, {})
+            cats = list(getattr(row, "categories", None) or [])
+            quoted = (getattr(row, "quote", "") or "").strip()
+            entry: dict[str, Any] = {
+                "id": row.id,
+                "run_id": row.run_id,
+                "new": row.id in new_ids,
+                "stage": stage,
+                "target_type": row.target_type,
+                "target_id": row.target_id,
+                "verdict": row.verdict,
+                "categories": cats,
+                "category_labels": category_labels(cats),
+                "reasons": row.reasons,
+                "comment": row.comment,
+                "weight": round(float(row.weight or 1.0), 3),
+                "weight_source": row.weight_source or "default",
+                "weight_basis": meta.get("rationale") or "",
+                "scope_hint": meta.get("scope") or "global",
+                "topic": primary_ev.get("topic", ""),
+                "category": primary_ev.get("category", ""),
+                "tags": primary_ev.get("tags", []),
+                **_source_evidence(source_repo, row),
+            }
+            if quoted:
+                entry["quote"] = quoted
+            if meta.get("section_heading"):
+                entry["section_heading"] = meta["section_heading"]
+            if is_combined:
+                entry["is_combined"] = True
+                entry["related_run_ids"] = related_ids
+                entry["combined_runs"] = [
+                    {
+                        "run_id": rid,
+                        "topic": evidence.get(rid, {}).get("topic", ""),
+                        "category": evidence.get(rid, {}).get("category", ""),
+                        "tags": evidence.get(rid, {}).get("tags", []),
+                        "brief_angle": evidence.get(rid, {}).get("brief_angle", ""),
+                    }
+                    for rid in related_ids
+                ]
+            if meta.get("significance") is not None:
+                entry["significance"] = meta["significance"]
+            if meta.get("scope_confidence") is not None:
+                entry["scope_confidence"] = meta["scope_confidence"]
+            feedback.append(entry)
+        known_scopes = self._known_scopes(session)
+        profile = ProfileRepository(session, self.tenant_id).get()
+        profile_dict = profile_to_dict(profile) if profile else None
+        # Word counts let the refiner see which instructions have grown past one idea.
+        fragments = [
+            {**fragment, "words": len(str(fragment.get("text") or "").split())}
+            for fragment in self.prompts.snapshot()
+        ]
+        return feedback, fragments, profile_dict, known_scopes
+
+    def refine_preview(self, run_id: int) -> dict[str, Any]:
+        """Ask the refiner what it would change, without touching the instructions."""
+        self._refresh_config()
+        with _refine_lock:
+            with session_scope() as session:
+                feedback, fragments, profile_dict, known_scopes = self._refine_context(session)
+            proposal, usage = self.refiner(
+                feedback=feedback,
+                fragments=fragments,
+                profile=profile_dict,
+                config=self.config,
+                known_scopes=known_scopes,
+            )
+        self._record_agent(run_id, "refiner", usage)
+        snapshot_by_id = {int(item.get("id") or 0): item for item in fragments}
+        operations = []
+        for op in proposal.operations:
+            current = snapshot_by_id.get(int(op.fragment_id or 0)) if op.fragment_id else None
+            operations.append(
+                {
+                    "op": op.op,
+                    "fragment_id": op.fragment_id,
+                    "agent_role": op.agent_role,
+                    "scope_type": op.scope_type,
+                    "scope_value": op.scope_value,
+                    "text": op.text,
+                    "rationale": op.rationale,
+                    "feedback_ids": list(op.feedback_ids),
+                    "current_text": (current or {}).get("text") or "",
+                }
+            )
+        return {
+            "run_id": run_id,
+            "message": proposal.message,
+            "operations": operations,
+            "new_decisions": sum(1 for item in feedback if item.get("new")),
+        }
+
     def _refine_locked(self, run_id: int, reason: str) -> None:
         self._refresh_config()
         try:
             with _refine_lock:
                 with session_scope() as session:
-                    feedback_rows = FeedbackRepository(
-                        session, self.tenant_id
-                    ).recent_for_learning(20, max_sources=8)
-                    # Say which decisions arrived since the last update, so the refiner
-                    # teaches them instead of re-reading everything as equally new.
-                    learned_ids, since = self._learned_boundary(session)
-                    new_ids = {
-                        row.id
-                        for row in FeedbackRepository(session, self.tenant_id).waiting_since(
-                            learned_ids=learned_ids, since=since
-                        )
-                    }
-                    source_repo = SourceRepository(session, self.tenant_id)
-                    run_ids_to_load: set[int] = set()
-                    for row in feedback_rows:
-                        run_ids_to_load.add(row.run_id)
-                        for rid in row.related_run_ids or []:
-                            run_ids_to_load.add(int(rid))
-                    evidence: dict[int, dict[str, Any]] = {}
-                    for rid in run_ids_to_load:
-                        run_row = RunRepository(session, self.tenant_id).get(
-                            rid, include_deleted=True
-                        )
-                        article_row = ArticleRepository(session, self.tenant_id).get_for_run(rid)
-                        brief_row = BriefRepository(session, self.tenant_id).get_for_run(rid)
-                        category = (
-                            (article_row.category if article_row else "")
-                            or (brief_row.category if brief_row else "")
-                        )
-                        tags = list(
-                            (article_row.tags if article_row and article_row.tags else None)
-                            or (brief_row.tags if brief_row and brief_row.tags else None)
-                            or []
-                        )
-                        evidence[rid] = {
-                            "topic": run_row.topic if run_row else "",
-                            "category": category,
-                            "tags": tags,
-                            "brief_angle": brief_row.angle if brief_row else "",
-                        }
-                    feedback = []
-                    for row in feedback_rows:
-                        meta = dict(row.weight_meta or {})
-                        stage = infer_feedback_stage(
-                            row.target_type, getattr(row, "stage", None)
-                        )
-                        related_ids = [int(rid) for rid in (row.related_run_ids or [])]
-                        is_combined = len(related_ids) > 1
-                        primary_ev = evidence.get(row.run_id, {})
-                        cats = list(getattr(row, "categories", None) or [])
-                        quoted = (getattr(row, "quote", "") or "").strip()
-                        entry: dict[str, Any] = {
-                            "id": row.id,
-                            "run_id": row.run_id,
-                            "new": row.id in new_ids,
-                            "stage": stage,
-                            "target_type": row.target_type,
-                            "target_id": row.target_id,
-                            "verdict": row.verdict,
-                            "categories": cats,
-                            "category_labels": category_labels(cats),
-                            "reasons": row.reasons,
-                            "comment": row.comment,
-                            "weight": round(float(row.weight or 1.0), 3),
-                            "weight_source": row.weight_source or "default",
-                            "weight_basis": meta.get("rationale") or "",
-                            "scope_hint": meta.get("scope") or "global",
-                            "topic": primary_ev.get("topic", ""),
-                            "category": primary_ev.get("category", ""),
-                            "tags": primary_ev.get("tags", []),
-                            **_source_evidence(source_repo, row),
-                        }
-                        if quoted:
-                            entry["quote"] = quoted
-                        if meta.get("section_heading"):
-                            entry["section_heading"] = meta["section_heading"]
-                        if is_combined:
-                            entry["is_combined"] = True
-                            entry["related_run_ids"] = related_ids
-                            entry["combined_runs"] = [
-                                {
-                                    "run_id": rid,
-                                    "topic": evidence.get(rid, {}).get("topic", ""),
-                                    "category": evidence.get(rid, {}).get("category", ""),
-                                    "tags": evidence.get(rid, {}).get("tags", []),
-                                    "brief_angle": evidence.get(rid, {}).get("brief_angle", ""),
-                                }
-                                for rid in related_ids
-                            ]
-                        if meta.get("significance") is not None:
-                            entry["significance"] = meta["significance"]
-                        if meta.get("scope_confidence") is not None:
-                            entry["scope_confidence"] = meta["scope_confidence"]
-                        feedback.append(entry)
-                    known_scopes = self._known_scopes(session)
-                    profile = ProfileRepository(session, self.tenant_id).get()
-                    profile_dict = profile_to_dict(profile) if profile else None
-                # Word counts let the refiner see which instructions have grown past one idea.
-                fragments = [
-                    {**fragment, "words": len(str(fragment.get("text") or "").split())}
-                    for fragment in self.prompts.snapshot()
-                ]
+                    feedback, fragments, profile_dict, known_scopes = self._refine_context(
+                        session
+                    )
                 proposal, usage = self.refiner(
                     feedback=feedback,
                     fragments=fragments,

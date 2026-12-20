@@ -65,6 +65,13 @@ test("init → research accept → draft → feedback → refine → video", asy
   // The Prompts page says how many decisions are waiting and learns from them on demand.
   await page.getByRole("button", { name: "Prompts" }).click();
   await expect(page.getByText(/^\d+ decisions? since the last update/)).toBeVisible();
+  // The editor can see what the refiner would change before applying it.
+  await page.getByRole("button", { name: "See what it would change" }).click();
+  await expect(page.getByText("What the next update would do")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByText("Open with a direct answer.", { exact: true })).toBeVisible();
+  await expect(page.getByText("why: Test feedback.")).toBeVisible();
+  await page.getByRole("button", { name: "Discard" }).click();
+  await expect(page.getByText("What the next update would do")).toHaveCount(0);
   await page.getByRole("button", { name: "Update instructions now" }).click();
   await expect(page.getByRole("status")).toHaveText(
     "Instructions updated: Learn from recent decisions (1 added)",
