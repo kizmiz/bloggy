@@ -45,7 +45,7 @@ from bloggy.core.config import (  # noqa: E402
     save_config,
     write_runtime,
 )
-from bloggy.providers.tts import TTSResult, capabilities_for  # noqa: E402
+from bloggy.providers.tts import TTSResult, Voice, capabilities_for  # noqa: E402
 from bloggy.services.audio import AudioService  # noqa: E402
 from bloggy.services.performance import PerformanceService  # noqa: E402
 from bloggy.services.research import ResearchService  # noqa: E402
@@ -83,7 +83,8 @@ class FakeTTS:
         return TTSResult(audio=b"fake audio", chars=len(script), cost_usd=0.001, format=fmt)
 
     def list_voices(self):
-        return []
+        # Same voices the browser-side route mock serves, so a render can pair with "ben".
+        return [Voice(id="ada", name="Ada"), Voice(id="ben", name="Ben")]
 
 
 class FakeTelegramTransport:
@@ -173,10 +174,22 @@ def main() -> int:
         ),
         assets=LocalAssetStore(),
     )
+    def fake_audio_builder(clips, total_s, out: Path) -> Path:
+        out.write_bytes(b"synced-voiceover")
+        return out
+
+    def fake_audio_muxer(video_path: Path, audio_path: Path, out: Path) -> Path:
+        out.write_bytes(video_path.read_bytes() + b"+audio")
+        return out
+
     video_service = VideoService(
         config=fake_config,
         renderer=FakeRenderer(),
         assets=LocalAssetStore(),
+        # Voice-over renders run on the fake provider and fake ffmpeg, like the audio service.
+        tts_factory=lambda name, cfg: FakeTTS(),
+        audio_builder=fake_audio_builder,
+        audio_muxer=fake_audio_muxer,
     )
     app.state.video_service = video_service
     audio_service = AudioService(

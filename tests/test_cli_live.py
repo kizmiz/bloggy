@@ -334,6 +334,23 @@ def test_live_mcp_export_tools(
     assert Path(default_bundle["path"]).resolve() == expected.resolve()
     assert (expected / "article.md").exists()
 
+    # Agents publish through MCP with the same audio and video options as the CLI.
+    published = asyncio.run(
+        call(
+            "bloggy_publish",
+            {
+                "run_id": run_id,
+                "target": "manual",
+                "mode": "manual",
+                "url": "https://example.com/mcp-post",
+                "include_audio": True,
+                "include_video": True,
+            },
+        )
+    )
+    assert published["status"] == "published"
+    assert published["url"] == "https://example.com/mcp-post"
+
     # A run without an article errors instead of writing an empty bundle.
     from mcp.server.mcpserver.exceptions import UnexpectedToolError
 

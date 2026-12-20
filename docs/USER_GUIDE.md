@@ -188,6 +188,9 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   export bundle as `seo/structured-data.json`. When the draft, the narration or the render
   changed since the post went up, the Publish view says so in one line ("Since the last
   publish, the draft changed and a new render is ready. Update the post to match.").
+  When the render carries the voice-over, the Publish view says the audio player on top of it
+  would repeat it. Agents get the same options on the MCP `bloggy_publish` tool
+  (`include_audio`, `include_video`).
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
   `--refresh` reads view counts from WordPress once you install the small
   `wordpress/bloggy-stats.php` plugin (copy it into `wp-content/mu-plugins/`). It reads Jetpack

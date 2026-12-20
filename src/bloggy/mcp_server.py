@@ -540,18 +540,32 @@ def build_server() -> MCPServer:
         client.ensure_daemon()
         return client.request("GET", "/api/v1/wordpress/check?refresh=true", timeout=90.0)
 
-    @server.tool(description="Publish an article to WordPress or mark it published manually.")
+    @server.tool(
+        description=(
+            "Publish an article to WordPress or mark it published manually. "
+            "include_audio attaches the ready narration as an audio block on top; "
+            "include_video also uploads the finished video above it."
+        )
+    )
     def bloggy_publish(
         run_id: int,
         target: str = "wordpress",
         mode: str = "draft",
         url: str | None = None,
+        include_audio: bool = True,
+        include_video: bool = False,
     ) -> dict[str, Any]:
         client.ensure_daemon()
         return client.request(
             "POST",
             f"/api/v1/runs/{run_id}/publish",
-            json_body={"target": target, "mode": mode, "url": url},
+            json_body={
+                "target": target,
+                "mode": mode,
+                "url": url,
+                "include_audio": include_audio,
+                "include_video": include_video,
+            },
             timeout=300.0,
         )
 

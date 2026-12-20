@@ -4517,6 +4517,12 @@ export default function App() {
                                   </a>
                                 </div>
                               ) : null}
+                              {video?.has_audio && publishIncludeVideo && audio?.has_audio ? (
+                                <p className="text-[var(--muted)]">
+                                  The video on top already carries this voice-over; the audio
+                                  player would repeat it.
+                                </p>
+                              ) : null}
                             </div>
                           ) : narrationHint ? (
                             <div className="mt-3">{narrationHint}</div>

@@ -194,6 +194,8 @@ test("init → research accept → draft → feedback → refine → video", asy
   // The voice-over follows the narration voice and shows names, not ids.
   await expect(page.locator("select").filter({ hasText: "Ada" }).last()).toHaveValue("ben");
   await sync.uncheck();
+  // Render with the voice-over muxed in, so the post can carry it.
+  await sync.check();
   await page.unroute("**/api/v1/connectors/tts/voices*");
   await expect(page.getByRole("button", { name: "Render video" })).toBeVisible();
   await page.getByRole("button", { name: "Render video" }).click();
@@ -236,6 +238,9 @@ test("init → research accept → draft → feedback → refine → video", asy
   );
   // A chosen video can ride on top of the post, above the narration player.
   await expect(page.getByLabel("Put the video at the top of the post")).toBeVisible();
+  await expect(
+    page.getByText("The video on top already carries this voice-over; the audio player would repeat it."),
+  ).toBeVisible();
   await expect(page.getByText("Not published yet.")).toBeVisible();
 
   // Marking it published by hand and recording numbers keeps everything in one place.
