@@ -216,7 +216,7 @@ export function Composer({
             disabled={!canSend}
             aria-label={busy ? "Starting research" : "Start research"}
             title="Start research"
-            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--ink)] text-[var(--paper)] transition-colors disabled:bg-[var(--band)] disabled:text-[var(--muted)]"
+            className="flex h-10 w-10 shrink-0 items-center justify-center btn-primary rounded-full transition-colors disabled:bg-[var(--band)] disabled:text-[var(--muted)]"
           >
             {busy ? (
               <span className="h-4 w-4 animate-spin rounded-full border-2 border-current border-t-transparent" />

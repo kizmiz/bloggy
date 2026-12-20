@@ -30,6 +30,44 @@ body {
   font-family: Charter, "Iowan Old Style", Georgia, serif;
 }
 
+/* Action colours: red removes or rejects, green accepts or publishes, blue runs or saves.
+   Tints come from the palette tokens so the proof-desk look stays intact. */
+.btn-danger,
+.btn-approve,
+.btn-primary {
+  font-weight: 600;
+  transition:
+    background-color 120ms ease,
+    border-color 120ms ease;
+}
+.btn-danger {
+  background: var(--red);
+  border-color: var(--red);
+  color: #fff;
+}
+.btn-danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--red) 85%, black);
+  border-color: color-mix(in srgb, var(--red) 85%, black);
+}
+.btn-approve {
+  background: var(--live);
+  border-color: var(--live);
+  color: #fff;
+}
+.btn-approve:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--live) 85%, black);
+  border-color: color-mix(in srgb, var(--live) 85%, black);
+}
+.btn-primary {
+  background: var(--blue);
+  border-color: var(--blue);
+  color: #fff;
+}
+.btn-primary:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--blue) 85%, black);
+  border-color: color-mix(in srgb, var(--blue) 85%, black);
+}
+
 ::selection {
   background: var(--blue);
   color: var(--paper);

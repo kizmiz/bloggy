@@ -3106,7 +3106,7 @@ export default function App() {
           disabled={
             busy || (!sectionCategories.length && !sectionComment.trim() && !sectionQuote.trim())
           }
-          className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+          className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
         >
           Send section feedback
         </button>
@@ -3385,7 +3385,7 @@ export default function App() {
                   <button
                     onClick={saveProfile}
                     disabled={profileBusy}
-                    className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                    className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                   >
                     {profileBusy ? "Saving…" : "Save and start writing"}
                   </button>
@@ -3665,7 +3665,7 @@ export default function App() {
                         !combinedReasons.length &&
                         !combinedComment.trim())
                     }
-                    className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-xs text-[var(--paper)] disabled:opacity-40"
+                    className="rounded-full btn-primary px-4 py-1.5 text-xs disabled:opacity-40"
                   >
                     Save combined feedback
                   </button>
@@ -3684,7 +3684,7 @@ export default function App() {
                       type="button"
                       onClick={() => submitCombinedResearchFeedback("reject")}
                       disabled={busy}
-                      className="rounded-full border border-[var(--rule)] bg-[var(--paper)] px-4 py-1.5 text-xs text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                      className="rounded-full btn-danger rounded-full px-4 py-1.5 text-xs disabled:opacity-40"
                     >
                       Reject all selected
                     </button>
@@ -3731,7 +3731,7 @@ export default function App() {
                       Delete this run? Its memory is kept.
                       <button
                         onClick={deleteRun}
-                        className="rounded-full bg-[var(--red)] px-3 py-1 text-white"
+                        className="btn-danger rounded-full px-3 py-1"
                       >
                         Delete
                       </button>
@@ -3745,7 +3745,7 @@ export default function App() {
                   ) : (
                     <button
                       onClick={() => setConfirmDelete(true)}
-                      className="text-xs text-[var(--muted)] hover:text-[var(--red)]"
+                      className="text-xs font-semibold text-[var(--red)] hover:underline"
                     >
                       Delete
                     </button>
@@ -3841,7 +3841,7 @@ export default function App() {
                     <button
                       onClick={retryDraft}
                       disabled={busy}
-                      className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                      className="mt-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                     >
                       {detail.error ? "Retry draft" : "Start draft"}
                     </button>
@@ -3857,7 +3857,7 @@ export default function App() {
                     <button
                       onClick={() => void redraftArticle()}
                       disabled={busy}
-                      className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                      className="mt-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                     >
                       Redraft with these notes
                     </button>
@@ -3919,7 +3919,7 @@ export default function App() {
                       <button
                         onClick={redoResearch}
                         disabled={busy}
-                        className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                        className="mt-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                       >
                         Research again with these notes
                       </button>
@@ -3936,7 +3936,7 @@ export default function App() {
                       <button
                         onClick={retryResearch}
                         disabled={busy}
-                        className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                        className="mt-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                       >
                         Retry research
                       </button>
@@ -4036,7 +4036,7 @@ export default function App() {
                                       ?.scrollIntoView({ behavior: "smooth", block: "center" });
                                   }, 60);
                                 }}
-                                className="rounded-full bg-[var(--ink)] px-3 py-1 text-[var(--paper)]"
+                                className="rounded-full btn-primary px-3 py-1 text-[var(--paper)]"
                               >
                                 Give feedback on this passage
                               </button>
@@ -4374,7 +4374,7 @@ export default function App() {
                           <button
                             onClick={synthesizeAudio}
                             disabled={busy || audioActive}
-                            className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                            className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                           >
                             {audioActive ? "Synthesizing…" : "Synthesize audio"}
                           </button>
@@ -4579,7 +4579,7 @@ export default function App() {
                               {videoActive ? (
                                 <button
                                   onClick={cancelVideo}
-                                  className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)]"
+                                  className="rounded-full btn-danger rounded-full px-4 py-1.5 text-sm"
                                 >
                                   Cancel render
                                 </button>
@@ -4592,7 +4592,7 @@ export default function App() {
                                     (videoIncludeAudio &&
                                       (!ttsVoices?.connected || !videoVoiceId))
                                   }
-                                  className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                                  className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                                 >
                                   {video?.status === "ready" ? "Re-render video" : "Render video"}
                                 </button>
@@ -4811,7 +4811,7 @@ export default function App() {
                               onClick={() => publishArticle("wordpress", "publish")}
                               disabled={busy || wpLiveBlocked}
                               title={wpLiveBlocked ? (wpCheck?.problem ?? undefined) : undefined}
-                              className="flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                              className="btn-approve flex items-center gap-2 rounded-full px-4 py-1.5 text-sm disabled:opacity-40"
                             >
                               <WordPressIcon size={16} />
                               {wpLive ? "Update live post" : "Publish live"}
@@ -5053,7 +5053,7 @@ export default function App() {
                                   <button
                                     onClick={() => applyProposal(proposal.id)}
                                     disabled={busy}
-                                    className="rounded-full bg-[var(--ink)] px-3 py-1 text-xs text-[var(--paper)] disabled:opacity-40"
+                                    className="rounded-full btn-primary px-3 py-1 text-xs disabled:opacity-40"
                                   >
                                     Apply as new version
                                   </button>
@@ -5346,14 +5346,14 @@ export default function App() {
                               <button
                                 onClick={() => decideArticle("accept")}
                                 disabled={busy}
-                                className="rounded-full bg-[var(--ink)] px-5 py-2 text-sm text-[var(--paper)] disabled:opacity-40"
+                                className="btn-approve rounded-full px-5 py-2 text-sm disabled:opacity-40"
                               >
                                 Accept article
                               </button>
                               <button
                                 onClick={() => decideArticle("reject")}
                                 disabled={busy}
-                                className="rounded-full border border-[var(--rule)] px-5 py-2 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                                className="rounded-full btn-danger rounded-full px-5 py-2 text-sm disabled:opacity-40"
                               >
                                 Reject article
                               </button>
@@ -5464,7 +5464,7 @@ export default function App() {
                             <button
                               onClick={() => decide("accept")}
                               disabled={busy}
-                              className="rounded-full bg-[var(--ink)] px-5 py-2 text-sm text-[var(--paper)] disabled:opacity-40"
+                              className="rounded-full btn-primary px-5 py-2 text-sm disabled:opacity-40"
                             >
                               Accept research
                             </button>
@@ -5473,7 +5473,7 @@ export default function App() {
                             <button
                               onClick={() => decide("reject")}
                               disabled={busy}
-                              className="rounded-full border border-[var(--rule)] px-5 py-2 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                              className="rounded-full btn-danger rounded-full px-5 py-2 text-sm disabled:opacity-40"
                             >
                               Reject research
                             </button>
@@ -5648,7 +5648,7 @@ export default function App() {
                       <button
                         type="button"
                         onClick={() => void updateInstructions()}
-                        className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                        className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                       >
                         {learning.last?.type === "failed"
                           ? "Try the update again"
@@ -5676,7 +5676,7 @@ export default function App() {
                     <button
                       type="button"
                       onClick={() => void updateInstructions()}
-                      className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                      className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                     >
                       Try the update again
                     </button>
@@ -5780,7 +5780,7 @@ export default function App() {
                   <button
                     type="button"
                     onClick={() => void updateInstructions()}
-                    className="rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                    className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                   >
                     Update instructions now
                   </button>
@@ -5859,7 +5859,7 @@ export default function App() {
                                   !editingInstruction.text.trim() ||
                                   editingInstruction.text.trim() === fragment.text.trim()
                                 }
-                                className="rounded-full bg-[var(--ink)] px-3 py-1 text-[var(--paper)] disabled:opacity-40"
+                                className="rounded-full btn-primary px-3 py-1 disabled:opacity-40"
                               >
                                 Save wording
                               </button>
@@ -5885,7 +5885,7 @@ export default function App() {
                                   )
                                 }
                                 disabled={instructionBusy}
-                                className="rounded-full bg-[var(--red)] px-3 py-1 text-white disabled:opacity-40"
+                                className="btn-danger rounded-full px-3 py-1 disabled:opacity-40"
                               >
                                 Retire instruction
                               </button>
@@ -6047,7 +6047,7 @@ export default function App() {
                   type="button"
                   onClick={() => void addInstruction()}
                   disabled={instructionBusy || !instructionDraft.text.trim()}
-                  className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                  className="mt-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                 >
                   Add instruction
                 </button>
@@ -6455,7 +6455,7 @@ export default function App() {
                     <button
                       onClick={disconnectElevenLabs}
                       disabled={busy}
-                      className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                      className="rounded-full btn-danger rounded-full px-4 py-1.5 text-sm disabled:opacity-40"
                     >
                       Disconnect
                     </button>
@@ -6513,7 +6513,7 @@ export default function App() {
                   <button
                     onClick={connectElevenLabs}
                     disabled={busy || !elevenlabsForm.api_key.trim()}
-                    className="mt-4 flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                    className="mt-4 flex items-center gap-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                   >
                     <ElevenLabsIcon size={16} />
                     Connect ElevenLabs
@@ -6583,7 +6583,7 @@ export default function App() {
                     <button
                       onClick={disconnectWordPress}
                       disabled={busy}
-                      className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--red)] hover:text-[var(--red)] disabled:opacity-40"
+                      className="rounded-full btn-danger rounded-full px-4 py-1.5 text-sm disabled:opacity-40"
                     >
                       Disconnect
                     </button>
@@ -6712,7 +6712,7 @@ export default function App() {
                   <button
                     onClick={connectWordPress}
                     disabled={busy}
-                    className="mt-4 flex items-center gap-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
+                    className="mt-4 flex items-center gap-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
                   >
                     <WordPressIcon size={16} />
                     {wpForm.mode === "rest" ? "Verify and connect" : "Connect WP-CLI"}
