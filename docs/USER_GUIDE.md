@@ -129,6 +129,7 @@ bloggy costs
 bloggy prompts list | timeline | diff 1 2 | checkout 1 | tag 2 before-tone-change
 bloggy prompts refine 1
 bloggy video 1 --wait
+bloggy video-download 1 --subtitles  # saves <title>.mp4 and .srt locally
 bloggy video-cancel 1
 bloggy video-setup
 bloggy profile show

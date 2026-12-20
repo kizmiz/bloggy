@@ -226,6 +226,23 @@ def test_live_cli_commands(live: LiveCli, tmp_path: Path) -> None:
     live.cli("video", str(draft_id), "--quality", "draft", "--wait")
     video = live.json("show", str(draft_id))["video"]
     assert video["has_preview"] is True
+    # The rendered video and its subtitles can be saved locally, like the narration.
+    video_out = tmp_path / "video.mp4"
+    live.cli(
+        "video-download",
+        str(draft_id),
+        "--quality",
+        "preview",
+        "--subtitles",
+        "--out",
+        str(video_out),
+    )
+    assert video_out.read_bytes()
+    assert (tmp_path / "video.srt").read_bytes()
+    video_json = live.json(
+        "video-download", str(draft_id), "--quality", "preview", "--out", str(tmp_path / "v2.mp4")
+    )
+    assert video_json["bytes"] > 0 and video_json["path"].endswith(".mp4")
 
     # Audio narration, training export, publishing, metrics, proposals, digest, Telegram.
     live.cli("audio-script", str(draft_id), "--generate")

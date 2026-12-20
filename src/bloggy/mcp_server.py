@@ -482,6 +482,49 @@ def build_server() -> MCPServer:
 
     @server.tool(
         description=(
+            "Download a rendered video for a run to a local file (final or preview "
+            "quality), optionally its .srt subtitles too. Returns saved paths and sizes."
+        )
+    )
+    def bloggy_download_video(
+        run_id: int,
+        quality: str = "final",
+        subtitles: bool = False,
+        out_path: str | None = None,
+    ) -> dict[str, Any]:
+        from pathlib import Path as _Path
+
+        if quality not in ("final", "preview"):
+            raise ValueError("quality must be final or preview")
+        client.ensure_daemon()
+        run = client.request("GET", f"/api/v1/runs/{run_id}")
+        title = str((run.get("article") or {}).get("title") or "")
+        from bloggy.services.export import file_stem
+
+        stem = file_stem(title, run_id)
+        target = _Path(out_path) if out_path else _Path(f"{stem}.mp4")
+        data = client.request_bytes(
+            "GET", f"/api/v1/runs/{run_id}/video/file?kind={quality}"
+        )
+        target.write_bytes(data)
+        result = {
+            "run_id": run_id,
+            "path": str(target),
+            "bytes": len(data),
+            "quality": quality,
+        }
+        if subtitles:
+            srt = client.request_bytes(
+                "GET", f"/api/v1/runs/{run_id}/video/file?kind=subtitles"
+            )
+            srt_target = target.with_suffix(".srt")
+            srt_target.write_bytes(srt)
+            result["subtitles_path"] = str(srt_target)
+            result["subtitles_bytes"] = len(srt)
+        return result
+
+    @server.tool(
+        description=(
             "Export the drafted article as Markdown with YAML frontmatter. "
             "Writes it to out_path when given, otherwise returns the document."
         )

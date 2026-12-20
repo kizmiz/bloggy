@@ -1882,6 +1882,71 @@ def audio(
         time.sleep(1.0)
 
 
+@app.command("video-download")
+def video_download(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    quality: str = typer.Option("final", "--quality", help="final or preview."),
+    subtitles: bool = typer.Option(
+        False, "--subtitles", help="Also save the .srt subtitles next to the video."
+    ),
+    out: Path | None = typer.Option(
+        None,
+        "--out",
+        help="Output path (default: <article-title>.mp4 in the current directory).",
+    ),
+) -> None:
+    """Download the rendered explainer video (and optionally its subtitles)."""
+    if quality not in ("final", "preview"):
+        typer.echo("--quality must be final or preview.", err=True)
+        raise typer.Exit(code=1)
+
+    def fetch_title() -> str:
+        client.ensure_daemon()
+        run = client.request("GET", f"/api/v1/runs/{run_id}")
+        return str((run.get("article") or {}).get("title") or "")
+
+    def fetch_video() -> bytes:
+        client.ensure_daemon()
+        return client.request_bytes(
+            "GET", f"/api/v1/runs/{run_id}/video/file?kind={quality}"
+        )
+
+    def fetch_subtitles() -> bytes:
+        client.ensure_daemon()
+        return client.request_bytes("GET", f"/api/v1/runs/{run_id}/video/file?kind=subtitles")
+
+    title = _guard(fetch_title)
+    from bloggy.services.export import file_stem
+
+    stem = file_stem(title, run_id)
+    target = out or Path(f"{stem}{'' if quality == 'final' else '-preview'}.mp4")
+    data = _guard(fetch_video)
+    target.write_bytes(data)
+    subtitle_path: str | None = None
+    subtitle_bytes = 0
+    if subtitles:
+        srt = _guard(fetch_subtitles)
+        srt_target = target.with_suffix(".srt")
+        srt_target.write_bytes(srt)
+        subtitle_path, subtitle_bytes = str(srt_target), len(srt)
+    if _json(ctx):
+        payload: dict[str, Any] = {
+            "run_id": run_id,
+            "path": str(target),
+            "bytes": len(data),
+            "quality": quality,
+        }
+        if subtitle_path:
+            payload["subtitles_path"] = subtitle_path
+            payload["subtitles_bytes"] = subtitle_bytes
+        typer.echo(json.dumps(payload, indent=2))
+    else:
+        typer.echo(f"Video for run #{run_id} saved to {target} ({len(data)} bytes).")
+        if subtitle_path:
+            typer.echo(f"Subtitles saved to {subtitle_path} ({subtitle_bytes} bytes).")
+
+
 @app.command("audio-download")
 def audio_download(
     ctx: typer.Context,
