@@ -231,7 +231,9 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   was made, both views say so (`behind_draft` on the run's `audio` and `video`), and the
   Publish view warns before an out-of-date voice or video goes on top of the post. The Publish view
   also offers the narration as a plain audio file download ("Download the audio file") next to
-  the audio-player checkbox. Downloaded MP3s (the UI links, `bloggy audio-download`, MCP
+  the audio-player checkbox. The players on the post carry a caption with their running time:
+  "Listen to this article (6 min)." above the narration, "Watch the narrated explainer (3 min)."
+  under a voiced video. Downloaded MP3s (the UI links, `bloggy audio-download`, MCP
   `bloggy_download_audio`) come tagged as a podcast episode: the article's title, your name and
   publication, the summary, the live post's link and the first figure (or the video still) as
   cover art. Raw `<script>` or

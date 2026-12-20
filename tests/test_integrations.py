@@ -897,6 +897,9 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     assert video_name.endswith(".mp4") and video_data == b"fake-video-mp4"
     published_html = wp.published[0][1]
     assert '<!-- wp:video {"id":102} -->' in published_html
+    # Each player says what it is, so readers know the audio is the article read aloud.
+    assert "Listen to this article" in published_html
+    assert "Watch the explainer" in published_html
     assert "<video controls src=" in published_html
     assert published_html.index("<!-- wp:video") < published_html.index("<!-- wp:audio")
 
@@ -970,6 +973,11 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     assert stilled["featured_figure"] is None and stilled["featured_video_still"] is True
     assert wp.last_kwargs["featured_media"] == still_id
     assert stilled["video_poster_url"].endswith("-video-still.png")
+    assert "Watch the narrated explainer" in wp.published[-1][1]
+    # The downloaded narration uses the same still as its cover art (no figures here).
+    tagged, mime, fmt = audio_service.download(run_id)
+    assert mime == "audio/mpeg" and fmt == "mp3"
+    assert b"\x00image/png\x00\x03\x00\x89PNG still" in tagged
     uploads_after = len(wp.uploads)
     reused = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
     assert reused["video_reused"] is True and len(wp.uploads) == uploads_after
@@ -2329,3 +2337,15 @@ def test_packaging_sentence_names_what_the_post_carried() -> None:
     assert _packaging_sentence(
         {"video_on_top": True, "video_voiced": False, "narration_player": True, "figures": 0}
     ) == "The post went out with the silent video on top and the narration player."
+
+
+def test_wordpress_players_carry_a_caption_with_their_running_time() -> None:
+    from bloggy.services.performance import _wordpress_audio_block, _wordpress_video_block
+
+    audio = _wordpress_audio_block("https://s.example/a.mp3", 5, 372.0)
+    assert '<figcaption class="wp-element-caption">Listen to this article (6 min).' in audio
+    assert "Listen to this article.</figcaption>" in _wordpress_audio_block("https://s/a.mp3")
+    assert "(1 min)" in _wordpress_audio_block("https://s/a.mp3", None, 20.0)
+    video = _wordpress_video_block("https://s/v.mp4", 7, None, 185.0, True)
+    assert "Watch the narrated explainer (3 min).</figcaption>" in video
+    assert "Watch the explainer.</figcaption>" in _wordpress_video_block("https://s/v.mp4")

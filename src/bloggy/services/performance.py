@@ -120,19 +120,44 @@ def _strip_duplicate_h1(markdown: str, title: str) -> str:
     return markdown
 
 
-def _wordpress_audio_block(source_url: str, media_id: int | None = None) -> str:
-    """Render a native WordPress audio block (audio only, never video)."""
+def _minutes_label(duration_s: float | None) -> str:
+    """Round a running time to whole minutes for a caption ("1 min", "6 min")."""
+    if not duration_s or duration_s <= 0:
+        return ""
+    return f"{max(1, round(duration_s / 60))} min"
+
+
+def _caption(text: str) -> str:
+    return f'<figcaption class="wp-element-caption">{html_lib.escape(text)}</figcaption>'
+
+
+def _wordpress_audio_block(
+    source_url: str, media_id: int | None = None, duration_s: float | None = None
+) -> str:
+    """Render a native WordPress audio block (audio only, never video).
+
+    The caption tells readers what the player is: the article read aloud, and how long.
+    """
     safe_url = html_lib.escape(source_url, quote=True)
     attrs = f' {{"id":{int(media_id)}}}' if media_id else ""
+    minutes = _minutes_label(duration_s)
+    caption = _caption(
+        f"Listen to this article ({minutes})." if minutes else "Listen to this article."
+    )
     return (
         f"<!-- wp:audio{attrs} -->\n"
-        f'<figure class="wp-block-audio"><audio controls src="{safe_url}"></audio></figure>\n'
+        f'<figure class="wp-block-audio"><audio controls src="{safe_url}"></audio>'
+        f"{caption}</figure>\n"
         "<!-- /wp:audio -->"
     )
 
 
 def _wordpress_video_block(
-    source_url: str, media_id: int | None = None, poster_url: str | None = None
+    source_url: str,
+    media_id: int | None = None,
+    poster_url: str | None = None,
+    duration_s: float | None = None,
+    voiced: bool = False,
 ) -> str:
     """Render a native WordPress video block for the article's explainer video.
 
@@ -141,10 +166,13 @@ def _wordpress_video_block(
     safe_url = html_lib.escape(source_url, quote=True)
     attrs = f' {{"id":{int(media_id)}}}' if media_id else ""
     poster = f' poster="{html_lib.escape(poster_url, quote=True)}"' if poster_url else ""
+    minutes = _minutes_label(duration_s)
+    lead = "Watch the narrated explainer" if voiced else "Watch the explainer"
+    caption = _caption(f"{lead} ({minutes})." if minutes else f"{lead}.")
     return (
         f"<!-- wp:video{attrs} -->\n"
         f'<figure class="wp-block-video"><video controls{poster} src="{safe_url}"></video>'
-        "</figure>\n"
+        f"{caption}</figure>\n"
         "<!-- /wp:video -->"
     )
 
@@ -559,6 +587,9 @@ class PerformanceService:
         audio_format: str = "mp3"
         video_key: str | None = None
         poster_key: str | None = None
+        audio_duration: float | None = None
+        video_duration: float | None = None
+        video_voiced = False
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -609,10 +640,13 @@ class PerformanceService:
                 if ready_audio is not None and ready_audio.audio_key:
                     audio_key = ready_audio.audio_key
                     audio_format = ready_audio.format or "mp3"
+                    audio_duration = ready_audio.duration_s
             if target == "wordpress" and include_video:
                 if ready_video is not None and ready_video.final_key:
                     video_key = ready_video.final_key
                     poster_key = ready_video.thumbnail_key or None
+                    video_duration = ready_video.duration_s
+                    video_voiced = bool(ready_video.audio_key)
 
         if target == "manual":
             if not url:
@@ -735,7 +769,11 @@ class PerformanceService:
                 body_md, figure_rows, figure_urls, figure_uploads
             )
             if audio_reused and audio_url:
-                content = _wordpress_audio_block(audio_url, audio_media_id) + "\n\n" + content
+                content = (
+                    _wordpress_audio_block(audio_url, audio_media_id, audio_duration)
+                    + "\n\n"
+                    + content
+                )
             elif (
                 audio_key
                 and hasattr(client, "upload_media")
@@ -756,7 +794,9 @@ class PerformanceService:
                     raw_id = (media or {}).get("id")
                     audio_media_id = int(raw_id) if isinstance(raw_id, int) else None
                     content = (
-                        _wordpress_audio_block(uploaded_url, (media or {}).get("id"))
+                        _wordpress_audio_block(
+                            uploaded_url, (media or {}).get("id"), audio_duration
+                        )
                         + "\n\n"
                         + content
                     )
@@ -791,7 +831,9 @@ class PerformanceService:
                 )
             if video_url:
                 content = (
-                    _wordpress_video_block(video_url, video_media_id, poster_url)
+                    _wordpress_video_block(
+                        video_url, video_media_id, poster_url, video_duration, video_voiced
+                    )
                     + "\n\n"
                     + content
                 )
