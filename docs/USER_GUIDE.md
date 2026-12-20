@@ -196,7 +196,11 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   and an audio player; "Hear this voice" plays a short sample in the picked voice
   (`POST /api/v1/connectors/tts/preview`, nothing stored) before you commit to a full narration,
   and "Use this voice by default" next to the voice picker remembers the chosen
-  voice so new runs (and video voice-overs) start with it.
+  voice so new runs (and video voice-overs) start with it. The narration takes a note
+  ("Narration script" row, `bloggy feedback <run> --target audio --comment ...`) with the same
+  pre-set buttons; the note carries the voice and script so the refiner can add instructions
+  for the narrator agent (one of the roles on the Prompts tab), and the next generated script
+  follows them.
 - **Training export**: `bloggy train export --format jsonl|anthropic|openai [--status approved]
   --out file.jsonl` builds instruction, revision and preference pairs locally; rejected drafts
   only appear as preference negatives, never as targets.

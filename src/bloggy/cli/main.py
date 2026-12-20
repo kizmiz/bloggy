@@ -1440,7 +1440,7 @@ def prompts_why(
 def prompts_add(
     ctx: typer.Context,
     text: str = typer.Argument(..., help="The instruction, written to the agent."),
-    role: str = typer.Option("drafter", "--role", help="researcher, drafter or seo."),
+    role: str = typer.Option("drafter", "--role", help="researcher, drafter, seo or narrator."),
     category: str | None = typer.Option(
         None, "--category", help="Apply only to this category (drafter and seo)."
     ),

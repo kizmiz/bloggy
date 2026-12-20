@@ -20,7 +20,7 @@ from bloggy.core.repositories import (
 )
 
 SCOPE_RANK = {"global": 0, "category": 1, "tag": 2}
-AGENT_ROLES = ("researcher", "drafter", "seo")
+AGENT_ROLES = ("researcher", "drafter", "seo", "narrator")
 # Rationale recorded on a version the editor wrote by hand. The refiner sees such
 # instructions flagged `by_editor` and treats them as standing orders.
 EDITOR_RATIONALE = "Written by the editor."

@@ -231,9 +231,16 @@ test("init → research accept → draft → feedback → refine → video", asy
 
   // Narration alone gives the article an audio player on top, or a plain audio download.
   await page.getByRole("button", { name: "Generate script" }).click();
-  await expect(page.getByLabel("Narration script")).not.toHaveValue("");
+  await expect(
+    page.getByRole("textbox", { name: "Narration script", exact: true }),
+  ).not.toHaveValue("");
   await page.getByRole("button", { name: "Synthesize audio" }).click();
   await expect(page.locator('audio[src*="/audio/file"]')).toBeVisible({ timeout: 15_000 });
+  // The narration takes a note, which the learning loop keeps for the narrator.
+  const narrationNote = page.getByLabel("Note on Narration script");
+  await narrationNote.fill("Open with the puzzle, drop the welcome.");
+  await narrationNote.press("Enter");
+  await expect(narrationNote).toHaveValue("");
   // The run list says at a glance which drafts have narration, video or are published.
   const runItem = page
     .locator("aside")

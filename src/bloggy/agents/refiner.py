@@ -43,8 +43,12 @@ Decision weights:
 Rules:
 - Bloggy has a two-stage editorial process: `stage: "research"` covers brief/source decisions
   (route lessons primarily to `researcher` fragments) and `stage: "draft"` covers article,
-  section, scene, visual, audio and figure decisions (route lessons primarily to `drafter` or
-  `seo`).
+  section, scene, visual, audio and figure decisions (route lessons primarily to `drafter`,
+  `seo` or `narrator`).
+- Audio decisions (`target_type: "audio"`) carry the `audio` they judged: its `voice`,
+  `format`, `duration_s` and the start of the narration `script`. Lessons about the spoken
+  script (hook, pacing, length, numbers as words, what to leave out) and the chosen voice
+  belong to the `narrator`, which writes the narration script.
 - Figure decisions (`target_type: "figure"`) carry the `figure` they judged: its `engine`
   (`image` = picture from an image model, `manim` = exact drawn diagram), `alt` and `prompt`.
   Lessons about which figures to ask for, which engine to use, and how to write image prompts
@@ -64,8 +68,8 @@ Rules:
 - When a lesson sharpens an idea a fragment already covers, revise that fragment. When it is
   a new idea, add a new fragment: never append a new idea to an existing fragment.
 - Each fragment is one idea in one or two sentences (aim for under 45 words), written as an
-  instruction to an agent (researcher, drafter or seo), so the editor can review, reword or
-  retire each lesson on its own.
+  instruction to an agent (researcher, drafter, seo or narrator), so the editor can review,
+  reword or retire each lesson on its own.
 - Each fragment carries its `words` count. When feedback leads you to change a fragment that
   has grown past about 60 words, do not extend it further: revise it down to the idea the
   feedback is about and add its other ideas as separate fragments, keeping their meaning.
@@ -75,7 +79,8 @@ Rules:
   it alone, do not add a fragment that conflicts with it, and name the conflict in the commit
   message so the editor can decide.
 - Scope a lesson to global, category or tag when the evidence supports it; default to global.
-- Researcher fragments must always be global; category/tag scope only helps drafter and seo.
+- Researcher fragments must always be global; category/tag scope only helps drafter, seo and
+  narrator.
 - For each operation, put the ids of the decisions that justify it in `feedback_ids`. Write
   the `rationale` for the editor, who reads it next to those decisions: one or two plain
   sentences on what they decided and what the instruction now asks for.

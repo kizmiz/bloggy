@@ -1998,6 +1998,8 @@ class ResearchService:
                 entry["section_heading"] = meta["section_heading"]
             if meta.get("figure"):
                 entry["figure"] = meta["figure"]
+            if meta.get("audio"):
+                entry["audio"] = meta["audio"]
             if is_combined:
                 entry["is_combined"] = True
                 entry["related_run_ids"] = related_ids
@@ -2460,6 +2462,7 @@ class ResearchService:
         section_heading: str | None = None
         quote_matched = False
         figure_info: dict[str, Any] | None = None
+        audio_info: dict[str, Any] | None = None
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -2479,6 +2482,21 @@ class ResearchService:
                     "alt": figure_row.alt,
                     "prompt": (figure_row.prompt or "")[:400],
                 }
+            if target_type == "audio":
+                track = AudioRepository(session, self.tenant_id).latest_for_run(run_id)
+                if track is None:
+                    raise InvalidState(f"Run {run_id} has no narration to comment on yet.")
+                # What the narration was, so the narrator and refiner know what the note is about.
+                audio_info = {
+                    "id": track.id,
+                    "voice": track.voice,
+                    "provider": track.provider,
+                    "format": track.format,
+                    "duration_s": track.duration_s,
+                    "script": (track.script or "")[:600],
+                }
+                if not resolved_target_id:
+                    resolved_target_id = str(track.id)
             if target_type in ("article", "section") and (
                 target_id or section or clean_quote
             ):
@@ -2508,6 +2526,8 @@ class ResearchService:
             )
             if figure_info:
                 context["figure"] = figure_info
+            if audio_info:
+                context["audio"] = audio_info
         weight, weight_usage = self._weigh(
             target_type=resolved_target_type,
             verdict=verdict,
@@ -2524,6 +2544,8 @@ class ResearchService:
             extra_meta["quote_matched"] = quote_matched
         if figure_info:
             extra_meta["figure"] = figure_info
+        if audio_info:
+            extra_meta["audio"] = audio_info
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -3337,7 +3359,7 @@ class ResearchService:
                 }
                 for fragment in self.prompts.active_for(role, scope_category, scope_tags)
             ]
-            for role in ("researcher", "drafter", "seo")
+            for role in ("researcher", "drafter", "seo", "narrator")
         }
         return {
             **run_data,

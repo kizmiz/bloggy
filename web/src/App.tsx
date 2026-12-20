@@ -332,7 +332,7 @@ type RunDetail = RunSummary & {
   metrics: Metric | null;
   proposals: Proposal[];
   instructions?: Record<
-    "researcher" | "drafter" | "seo",
+    "researcher" | "drafter" | "seo" | "narrator",
     { id: number; text: string; by_editor: boolean }[]
   >;
   versions: Version[];
@@ -576,6 +576,7 @@ const ROLE_LABEL: Record<string, string> = {
   researcher: "the researcher",
   drafter: "the drafter",
   seo: "the SEO specialist",
+  narrator: "the narrator",
 };
 
 /** Who a learned instruction is for and where it applies, e.g. "For the drafter, in Agents". */
@@ -875,7 +876,9 @@ function SectionNote({
               ? "Note on this scene"
               : targetType === "figure"
                 ? "What should this figure do better?"
-                : "Note on this section"
+                : targetType === "audio"
+                  ? "Note on the narration"
+                  : "Note on this section"
           }
           aria-label={`Note on ${block.heading}`}
           className="min-w-0 flex-1 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-3 py-1.5 text-sm placeholder:text-[var(--muted)]"
@@ -4422,6 +4425,17 @@ export default function App() {
                             </p>
                           </div>
                         ) : null}
+                        {audio && (audio.script || audio.has_audio) ? (
+                          <ul className="mt-3">
+                            <SectionNote
+                              runId={detail.id}
+                              block={{ id: String(audio.id), heading: "Narration script" }}
+                              targetType="audio"
+                              categories={draftCategoryOptions}
+                              onSent={() => loadDetail(detail.id)}
+                            />
+                          </ul>
+                        ) : null}
                       </section>
                     ) : null}
 
@@ -5267,8 +5281,8 @@ export default function App() {
                           <summary className="cursor-pointer select-none text-sm text-[var(--muted)]">
                             What the agents were told for this run
                           </summary>
-                          <div className="mt-3 grid gap-4 md:grid-cols-3">
-                            {(["researcher", "drafter", "seo"] as const).map((role) => (
+                          <div className="mt-3 grid gap-4 md:grid-cols-4">
+                            {(["researcher", "drafter", "seo", "narrator"] as const).map((role) => (
                               <div key={role}>
                                 <h3 className="text-xs text-[var(--muted)]">
                                   {ROLE_LABEL[role] ?? role}
@@ -6043,6 +6057,7 @@ export default function App() {
                     <option value="researcher">the researcher</option>
                     <option value="drafter">the drafter</option>
                     <option value="seo">the SEO specialist</option>
+                    <option value="narrator">the narrator</option>
                   </select>
                 </div>
                 <textarea

@@ -326,8 +326,8 @@ def build_server() -> MCPServer:
 
     @server.tool(
         description=(
-            "Add a standing instruction for an agent (researcher, drafter or seo), in the "
-            "editor's words. Only when the editor asks for it. The refiner will not reword "
+            "Add a standing instruction for an agent (researcher, drafter, seo or narrator), "
+            "in the editor's words. Only when the editor asks for it. The refiner will not reword "
             "or retire it. scope_type is global, category or tag."
         )
     )

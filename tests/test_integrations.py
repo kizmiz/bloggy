@@ -177,6 +177,76 @@ def test_audio_service_generates_script_synthesizes_and_records_cost(db: str, ho
     assert "narrator" in detail["agent_usage"]
 
 
+def test_narration_notes_reach_the_narrator_and_the_refiner(db: str, home: Path) -> None:
+    run_id = _drafted_run(db)
+    seen: dict = {}
+
+    def capturing_refiner(*, feedback, fragments, profile, config, **kwargs):
+        seen["feedback"] = feedback
+        return fake_refiner_factory()(
+            feedback=feedback, fragments=fragments, profile=profile, config=config
+        )
+
+    def capturing_narrator(**kwargs):
+        seen.setdefault("prompts", []).append(kwargs.get("system_prompt") or "")
+        return _fake_narrator(**kwargs)
+
+    research = _research(db)
+    research.refiner = capturing_refiner
+    # No narration yet, so there is nothing to comment on.
+    with pytest.raises(InvalidState):
+        research.submit_feedback(
+            run_id, target_type="audio", target_id=None, verdict="note", comment="x"
+        )
+
+    service = AudioService(
+        config=_config(),
+        narrator=capturing_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=LocalAssetStore(home / "assets"),
+    )
+    service.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    first = _wait_audio(service, run_id, "ready")
+
+    note = research.submit_feedback(
+        run_id,
+        target_type="audio",
+        target_id=None,
+        verdict="note",
+        categories=["tone_style"],
+        comment="Open with the puzzle, drop the welcome.",
+    )
+    assert note["stage"] == "draft"
+    assert note["target_id"] == str(first["id"])
+    # The note carries what the narration was, so the refiner can teach the narrator.
+    assert note["weight_meta"]["audio"]["voice"] == "v1"
+    assert note["weight_meta"]["audio"]["script"].startswith("Hello and welcome")
+
+    research.refine_preview(run_id)
+    (entry,) = [item for item in seen["feedback"] if item["target_type"] == "audio"]
+    assert entry["audio"]["voice"] == "v1"
+    assert entry["audio"]["script"].startswith("Hello and welcome")
+
+    # A narrator instruction is kept for the narrator and reaches its next script prompt.
+    research.prompts.editor_change(
+        op="add",
+        agent_role="narrator",
+        text="Open the narration with the puzzle, never a greeting.",
+    )
+    assert research.get_run(run_id)["instructions"]["narrator"]
+    service.generate_script(run_id, provider="elevenlabs", voice="v1")
+    deadline = time.time() + 5
+    second = None
+    while time.time() < deadline:
+        track = service.get_audio(run_id)["audio"]
+        if track and track["id"] != first["id"] and track["status"] == "script_ready":
+            second = track
+            break
+        time.sleep(0.02)
+    assert second is not None
+    assert "Open the narration with the puzzle" in seen["prompts"][-1]
+
+
 def test_audio_file_falls_back_to_video_voiceover_without_narration(db: str, home: Path) -> None:
     from bloggy.core.db import session_scope
     from bloggy.core.repositories import ArticleRepository, VideoRepository

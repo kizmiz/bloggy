@@ -222,7 +222,9 @@ class FragmentOperation(BaseModel):
     fragment_id: int | None = None
     scope_type: str = Field(default="global", description="global, category or tag")
     scope_value: str = ""
-    agent_role: str = Field(default="drafter", description="researcher, drafter or seo")
+    agent_role: str = Field(
+        default="drafter", description="researcher, drafter, seo or narrator"
+    )
     text: str = ""
     rationale: str = Field(
         default="", description="Why, in one or two plain sentences the editor can read"

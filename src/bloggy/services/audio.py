@@ -398,8 +398,11 @@ class AudioService:
                 "summary": article.summary if article else "",
                 "markdown": display_markdown(article.markdown) if article else "",
             }
+            category = article.category if article else ""
+            tags = list(article.tags or []) if article else []
+        # Narration notes teach the narrator: its learned fragments follow the article's scope.
         system_text, fragment_ids = self.prompts.assemble(
-            narrator_system_prompt(profile_dict), "narrator"
+            narrator_system_prompt(profile_dict), "narrator", category, tags
         )
         script, usage = self.narrator(
             article=article_dict,
