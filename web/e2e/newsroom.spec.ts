@@ -374,6 +374,12 @@ test("a run fits a phone screen in all four views", async ({ page }) => {
   const skip = page.getByRole("button", { name: "Skip for now" });
   if (await skip.isVisible().catch(() => false)) await skip.click();
 
+  // The docs are one click away from the app.
+  await expect(page.getByRole("link", { name: "Docs" })).toHaveAttribute(
+    "href",
+    "https://kizmiz.github.io/bloggy/",
+  );
+
   await page.getByLabel("Draft directly").check();
   await page.locator("#topic").fill("a draft read on a phone");
   await page.getByRole("button", { name: "Start research" }).click();

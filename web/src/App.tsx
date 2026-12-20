@@ -3302,6 +3302,15 @@ export default function App() {
                   {label}
                 </button>
               ))}
+              <a
+                href="https://kizmiz.github.io/bloggy/"
+                target="_blank"
+                rel="noreferrer"
+                title="Bloggy docs: visual tour, user guide and setup"
+                className="border-b border-transparent pb-0.5 text-[var(--muted)] hover:text-[var(--ink)]"
+              >
+                Docs
+              </a>
             </nav>
           </div>
           <div className="flex items-center gap-2 text-sm text-[var(--muted)]">

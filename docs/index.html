@@ -5,10 +5,10 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
       name="description"
-      content="Bloggy docs: a local-first research and drafting studio. Ship SLOP — Self-Learning Orchestrated Publishing."
+      content="See Bloggy in action: the composer, the research and article gates, figures, voice and video, WordPress publishing, the desk and the self-learning loop."
     />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
-    <title>Bloggy docs</title>
+    <title>Bloggy: see it in action</title>
     <style>
       :root {
         --paper: #edede8;
@@ -26,32 +26,63 @@
         margin: 0;
         background: var(--paper);
         color: var(--ink);
-        font: 16px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        font: 16px/1.7 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
         -webkit-font-smoothing: antialiased;
       }
       .serif {
         font-family: Charter, "Iowan Old Style", Georgia, serif;
         letter-spacing: -0.01em;
       }
-      main { width: min(760px, 90vw); margin: 0 auto; padding: 64px 0 96px; }
-      header { display: flex; align-items: center; gap: 16px; }
-      header img { width: 56px; height: 53px; image-rendering: pixelated; }
-      h1 { font-size: clamp(38px, 6vw, 56px); line-height: 1.05; margin: 28px 0 12px; font-weight: 600; }
-      .lede { font-size: 19px; line-height: 1.6; color: var(--body); max-width: 58ch; margin: 0; }
-      .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 14px; margin-top: 40px; }
-      .card {
+      .layout {
+        display: grid;
+        grid-template-columns: 200px minmax(0, 1fr);
+        gap: 48px;
+        width: min(1180px, 94vw);
+        margin: 0 auto;
+        padding: 48px 0 96px;
+      }
+      .side { position: sticky; top: 32px; align-self: start; font-size: 14px; }
+      .brand { display: flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink); }
+      .brand img { width: 40px; height: 38px; image-rendering: pixelated; }
+      .brand span { font-size: 21px; font-weight: 600; }
+      .tag { margin: 10px 0 22px; font-size: 13px; line-height: 1.5; color: var(--muted); }
+      .side h2 { font-size: 12px; font-weight: 500; color: var(--muted); margin: 22px 0 6px; }
+      .side ul { list-style: none; padding: 0; margin: 0; }
+      .side li { margin: 2px 0; }
+      .side a.page {
         display: block;
-        padding: 18px 20px;
-        border: 1px solid var(--rule);
-        border-radius: 16px;
-        background: var(--field);
-        color: inherit;
+        padding: 5px 10px;
+        border-radius: 999px;
+        color: var(--body);
         text-decoration: none;
       }
-      .card:hover, .card:focus-visible { border-color: var(--blue); }
-      .card h2 { font-size: 17px; margin: 0 0 4px; }
-      .card p { margin: 0; font-size: 14px; line-height: 1.55; color: var(--body); }
-      .foot { margin-top: 48px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
+      .side a.page:hover { background: var(--band); color: var(--ink); }
+      .side a.page[aria-current="page"] { background: var(--ink); color: var(--paper); }
+      main { min-width: 0; }
+      @media (max-width: 860px) {
+        .layout { grid-template-columns: 1fr; gap: 8px; padding-top: 28px; }
+        .side { position: static; }
+        .side ul { display: flex; flex-wrap: wrap; gap: 4px; }
+        .side h2 { margin-top: 12px; }
+      }
+      .top { display: flex; align-items: center; gap: 12px; font-size: 15px; }
+      .top img { width: 36px; height: 34px; image-rendering: pixelated; }
+      .top a { color: var(--muted); text-decoration: none; }
+      .top a:hover { color: var(--ink); }
+      h1 { font-size: clamp(34px, 5vw, 48px); line-height: 1.06; margin: 32px 0 12px; font-weight: 600; }
+      .lede { font-size: 19px; line-height: 1.6; color: var(--body); max-width: 62ch; margin: 0; }
+      h2 { font-size: 26px; line-height: 1.2; margin: 64px 0 10px; font-weight: 600; }
+      h2 .num {
+        color: var(--muted);
+        font-weight: 400;
+        margin-right: 10px;
+        font-variant-numeric: tabular-nums;
+      }
+      h3 { font-size: 17px; margin: 28px 0 6px; }
+      p, li { color: var(--body); }
+      p { margin: 10px 0; max-width: 68ch; }
+      ul, ol { padding-left: 22px; max-width: 68ch; }
+      li { margin: 5px 0; }
       a { color: var(--blue); }
       code {
         font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -60,54 +91,344 @@
         padding: 2px 6px;
         border-radius: 5px;
       }
-      @media (prefers-reduced-motion: reduce) {
-        * { animation: none !important; transition: none !important; }
+      figure { margin: 20px 0 26px; }
+      .shot {
+        border: 1px solid var(--rule);
+        border-radius: 14px;
+        overflow: hidden;
+        background: var(--field);
+        box-shadow: 0 1px 0 rgba(26, 29, 33, 0.04), 0 10px 28px rgba(26, 29, 33, 0.06);
+      }
+      .shot img { display: block; width: 100%; height: auto; }
+      .chrome {
+        display: flex;
+        align-items: center;
+        gap: 6px;
+        padding: 9px 14px;
+        border-bottom: 1px solid var(--rule);
+        background: var(--band);
+      }
+      .chrome span { width: 9px; height: 9px; border-radius: 50%; background: var(--rule); }
+      .chrome em {
+        font-style: normal;
+        margin-left: 10px;
+        font-size: 12px;
+        color: var(--muted);
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      }
+      figcaption { margin-top: 10px; font-size: 13px; line-height: 1.55; color: var(--muted); max-width: 70ch; }
+      .diagram {
+        border: 1px solid var(--rule);
+        border-radius: 14px;
+        background: var(--field);
+        padding: 18px 16px 10px;
+        margin: 20px 0 8px;
+      }
+      .diagram svg { display: block; width: 100%; height: auto; }
+      .toc { display: flex; flex-wrap: wrap; gap: 8px 18px; margin-top: 22px; font-size: 14px; }
+      .toc a { color: var(--muted); text-decoration: none; }
+      .toc a:hover { color: var(--ink); }
+      .note {
+        border-left: 2px solid var(--blue);
+        padding: 2px 0 2px 16px;
+        margin: 20px 0;
+        color: var(--body);
+      }
+      .foot {
+        margin-top: 64px;
+        padding-top: 20px;
+        border-top: 1px solid var(--rule);
+        font-size: 13px;
+        color: var(--muted);
+      }
+      @media (max-width: 640px) {
+        h2 { margin-top: 44px; }
       }
     </style>
   </head>
   <body>
+    <div class="layout">
+    <aside class="side" aria-label="Docs">
+      <a class="brand serif" href="./"><img src="favicon.svg" alt="" /><span>Bloggy</span></a>
+      <p class="tag">Ship SLOP: Self-Learning Orchestrated Publishing.</p>
+      <nav aria-label="Docs pages">
+        <ul>
+          <li><a class="page" href="./" aria-current="page">See Bloggy in action</a></li>
+          <li><a class="page" href="setup.html">Setup</a></li>
+          <li><a class="page" href="guide.html">User guide</a></li>
+          <li><a class="page" href="hermes.html">Hermes integration</a></li>
+        </ul>
+        <h2>Elsewhere</h2>
+        <ul>
+          <li><a class="page" href="https://github.com/kizmiz/bloggy#readme">README</a></li>
+          <li><a class="page" href="https://github.com/kizmiz/bloggy">Source on GitHub</a></li>
+        </ul>
+      </nav>
+    </aside>
     <main>
-      <header>
-        <img src="favicon.svg" alt="" />
-        <span class="serif" style="font-size: 22px; font-weight: 600">Bloggy</span>
-      </header>
-      <h1 class="serif">Ship SLOP.</h1>
+      <h1 class="serif">See Bloggy in action</h1>
       <p class="lede">
-        Self-Learning Orchestrated Publishing. Bloggy is a local-first research and drafting
-        studio: you are the chief editor, and the agents research, draft, check SEO/AEO fit, render
-        an explainer video, and learn from every decision you make.
+        A visual tour of the studio: one title in, a researched and drafted article out — with
+        figures, a voice-over and explainer video, a WordPress post, live stats, and a learning
+        loop that makes the next article better.
       </p>
 
-      <div class="cards">
-        <a class="card" href="setup.html">
-          <h2 class="serif">Setup</h2>
-          <p>Prompt your coding agent to install Bloggy, or follow the manual and Docker steps.</p>
-        </a>
-        <a class="card" href="tour.html">
-          <h2 class="serif">Visual tour</h2>
-          <p>Screenshots and a recorded walkthrough of the composer, gates, figures, voice and video, publishing and the learning loop.</p>
-        </a>
-        <a class="card" href="guide.html">
-          <h2 class="serif">User guide</h2>
-          <p>First run, the two review gates, web UI tour, CLI reference, video, audio, publishing, tracing and troubleshooting.</p>
-        </a>
-        <a class="card" href="hermes.html">
-          <h2 class="serif">Hermes integration</h2>
-          <p>Agentic and manual setup for the Hermes plugin and MCP server.</p>
-        </a>
-        <a class="card" href="https://github.com/kizmiz/bloggy#readme">
-          <h2 class="serif">README</h2>
-          <p>Quick start, CLI examples, Docker one-line deployment and development commands.</p>
-        </a>
-        <a class="card" href="https://github.com/kizmiz/bloggy">
-          <h2 class="serif">Source</h2>
-          <p>Code, issues and releases on GitHub. Everything runs locally under <code>~/.bloggy</code>.</p>
-        </a>
+      <nav class="toc" aria-label="Tour sections">
+        <a href="#loop">The loop</a>
+        <a href="#write">Write</a>
+        <a href="#research">Research gate</a>
+        <a href="#draft">Draft and figures</a>
+        <a href="#voice">Voice and video</a>
+        <a href="#publish">Publish and measure</a>
+        <a href="#learn">Desk and learning</a>
+      </nav>
+
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373</em></div>
+          <img
+            src="img/research-run.gif"
+            width="1518"
+            height="784"
+            alt="Typing a topic into Bloggy's composer; the app opens the Research view with the brief ready for review."
+          />
+        </div>
+        <figcaption>
+          Type a title, hit send. The Researcher returns a brief with an angle, thesis, outline
+          and sources — and the first gate is yours to pass.
+        </figcaption>
+      </figure>
+
+      <h2 class="serif" id="loop">The loop</h2>
+      <p>
+        Every run moves through two gates you approve, then media, publishing and measurement.
+        Your decisions at every step feed back into the agents as small, versioned instructions.
+      </p>
+      <div class="diagram" role="img" aria-label="Bloggy loop: topic, research gate, draft with SEO and figures, voice and video, publish, metrics, and learned instructions back to the agents.">
+        <svg viewBox="0 0 900 250" xmlns="http://www.w3.org/2000/svg" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, sans-serif">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="#6a7176" />
+            </marker>
+            <marker id="arrowBlue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+              <path d="M0 0 L10 5 L0 10 z" fill="#2b4c8c" />
+            </marker>
+          </defs>
+          <!-- Row 1 -->
+          <rect x="16" y="36" width="110" height="58" rx="14" fill="#f6f6f2" stroke="#d3d3cc" stroke-width="1.5"/>
+          <text x="71" y="62" text-anchor="middle" font-size="15" fill="#1a1d21">Topic</text>
+          <text x="71" y="80" text-anchor="middle" font-size="11" fill="#6a7176">title + notes</text>
+
+          <line x1="126" y1="65" x2="156" y2="65" stroke="#6a7176" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="160" y="36" width="146" height="58" rx="14" fill="#f6f6f2" stroke="#2b4c8c" stroke-width="1.5"/>
+          <text x="233" y="62" text-anchor="middle" font-size="15" fill="#1a1d21">Research gate</text>
+          <text x="233" y="80" text-anchor="middle" font-size="11" fill="#6a7176">brief, sources, verdict</text>
+
+          <line x1="306" y1="65" x2="336" y2="65" stroke="#6a7176" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="340" y="36" width="220" height="58" rx="14" fill="#f6f6f2" stroke="#2b4c8c" stroke-width="1.5"/>
+          <text x="450" y="62" text-anchor="middle" font-size="15" fill="#1a1d21">Draft · SEO/AEO · Figures</text>
+          <text x="450" y="80" text-anchor="middle" font-size="11" fill="#6a7176">article gate, section notes</text>
+
+          <line x1="560" y1="65" x2="590" y2="65" stroke="#6a7176" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="594" y="36" width="152" height="58" rx="14" fill="#f6f6f2" stroke="#d3d3cc" stroke-width="1.5"/>
+          <text x="670" y="62" text-anchor="middle" font-size="15" fill="#1a1d21">Voice &amp; video</text>
+          <text x="670" y="80" text-anchor="middle" font-size="11" fill="#6a7176">narration, Manim render</text>
+
+          <line x1="746" y1="65" x2="776" y2="65" stroke="#6a7176" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="780" y="36" width="104" height="58" rx="14" fill="#f6f6f2" stroke="#1f7a5c" stroke-width="1.5"/>
+          <text x="832" y="62" text-anchor="middle" font-size="15" fill="#1a1d21">Publish</text>
+          <text x="832" y="80" text-anchor="middle" font-size="11" fill="#6a7176">WordPress</text>
+
+          <!-- Down to metrics -->
+          <line x1="832" y1="94" x2="832" y2="154" stroke="#6a7176" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <!-- Row 2 -->
+          <rect x="780" y="158" width="104" height="58" rx="14" fill="#f6f6f2" stroke="#d3d3cc" stroke-width="1.5"/>
+          <text x="832" y="184" text-anchor="middle" font-size="15" fill="#1a1d21">Metrics</text>
+          <text x="832" y="202" text-anchor="middle" font-size="11" fill="#6a7176">views, clicks, likes</text>
+
+          <line x1="780" y1="187" x2="704" y2="187" stroke="#6a7176" stroke-width="1.5" marker-end="url(#arrow)"/>
+
+          <rect x="470" y="158" width="230" height="58" rx="14" fill="#e8eef8" stroke="#2b4c8c" stroke-width="1.5"/>
+          <text x="585" y="184" text-anchor="middle" font-size="15" fill="#1a1d21">Learn · Refiner</text>
+          <text x="585" y="202" text-anchor="middle" font-size="11" fill="#6a7176">weighted decisions → instructions</text>
+
+          <path d="M470 187 C 360 187, 340 130, 404 97" fill="none" stroke="#2b4c8c" stroke-width="1.5" marker-end="url(#arrowBlue)"/>
+          <text x="336" y="152" font-size="12" fill="#2b4c8c">learned instructions</text>
+        </svg>
       </div>
+      <p class="note">
+        Every editorial decision is stored as a weighted signal — a rejected draft counts more
+        than a tiny note. The Refiner turns them into small, scoped instructions for the
+        Researcher, Drafter, SEO specialist and Narrator.
+      </p>
+
+      <h2 class="serif" id="write"><span class="num">1</span>Write the title</h2>
+      <p>
+        The Write tab is one composer: a topic, optional notes, and any images or documents you
+        drop in as references. Tick <strong>Draft directly</strong> to skip the research gate when
+        you already know the angle. The desk bar at the bottom always shows what is working and
+        which stages are done.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Write</em></div>
+          <img src="img/write.png" width="2160" height="1350" loading="lazy" alt="The Bloggy Write tab: a centred composer reading 'What are we working on?' with a topic typed in and a Draft directly checkbox." />
+        </div>
+        <figcaption>The composer. One box, one arrow — and the panda below reports each stage.</figcaption>
+      </figure>
+      <p>
+        On first launch a short profile card asks who you are and what you write about; it sets
+        the voice and audience of every draft.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — first run</em></div>
+          <img src="img/onboarding.png" width="2160" height="1350" loading="lazy" alt="The first-run profile card above the composer, asking for name, blog website, publisher and subject." />
+        </div>
+        <figcaption>First run: name, site, publisher and the subjects you write about.</figcaption>
+      </figure>
+
+      <h2 class="serif" id="research"><span class="num">2</span>Gate one: the research brief</h2>
+      <p>
+        The Researcher searches the web and returns a brief: angle, thesis, outline, key claims
+        tied to their sources, and the open questions it could not settle. Keep or drop
+        individual sources, edit the category and tags, then accept or reject. Rejecting with a
+        reason and a note teaches the Researcher what to do differently next time.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Research</em></div>
+          <img src="img/research.png" width="2160" height="1350" loading="lazy" alt="Research view showing a brief with angle, thesis, outline and key claims." />
+        </div>
+        <figcaption>The brief, scoped by category and tags.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Research</em></div>
+          <img src="img/research-verdict.png" width="2160" height="1350" loading="lazy" alt="Sources with keep, drop and unreliable buttons, and the verdict area with pre-set feedback buttons, a note box, Accept research and Reject research." />
+        </div>
+        <figcaption>
+          Sources can be kept or dropped one by one; the verdict takes pre-set reasons or your own
+          note. Blue accepts, red rejects.
+        </figcaption>
+      </figure>
+
+      <h2 class="serif" id="draft"><span class="num">3</span>Gate two: draft, SEO/AEO and figures</h2>
+      <p>
+        Accepting the brief starts the Drafter. The SEO and answer-engine specialist reviews the
+        result and sends notes back until the article is ready. You can comment on any section in
+        place — every note is saved and becomes a learning signal.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Draft</em></div>
+          <img src="img/draft.png" width="2160" height="1350" loading="lazy" alt="Draft view with the article title, category and tags, SEO score, and section cards with Feedback on section buttons." />
+        </div>
+        <figcaption>The draft with its category, tags and SEO score; each section takes a note.</figcaption>
+      </figure>
+      <p>
+        The Drafter can also call helpers for up to three figures per article: illustrative
+        pictures from an image model (<code>meta/muse-image-2</code> on OpenRouter by default) and
+        exact diagrams drawn with Manim. Figures sit in the article where they belong, and the
+        Figures list lets you reword, remake, download or note each one.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Draft</em></div>
+          <img src="img/draft-figures.png" width="2160" height="1350" loading="lazy" alt="A figure placed in the article: a diagram titled Stable blocks stay cached, showing cached and fresh blocks." />
+        </div>
+        <figcaption>Figures are placed in the article as the Drafter writes, then uploaded to WordPress once and reused.</figcaption>
+      </figure>
+
+      <h2 class="serif" id="voice"><span class="num">4</span>Voice and video go hand in hand</h2>
+      <p>
+        Pick a voice and hear a one-line sample before committing. Tick
+        <strong>Sync voice-over audio with video</strong> and the render carries the narration in
+        sync, with subtitles you can download as SRT. Voice alone works too: generate and edit the
+        narration script, synthesize the audio, and publishing puts an audio player at the top of
+        the post. Or simply download the audio file, the MP4 or the SRT.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Voice and video</em></div>
+          <img src="img/voice-video.png" width="2160" height="1350" loading="lazy" alt="Voice and video view: summary lines for video with voice-over, audio on top of the article and audio file; narration voice picker, script editor and Synthesize audio." />
+        </div>
+        <figcaption>The three ways the voice is used, spelled out at the top; the narration below.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Voice and video</em></div>
+          <img src="img/storyboard.png" width="2160" height="1350" loading="lazy" alt="Storyboard scene card with a note row, and the rendered video player with Download MP4 and Download SRT subtitles links." />
+        </div>
+        <figcaption>Storyboard scenes take notes too; the rendered video and subtitles download from here.</figcaption>
+      </figure>
+
+      <h2 class="serif" id="publish"><span class="num">5</span>Publish and measure</h2>
+      <p>
+        Publishing lives in one place. Publish live or save as a WordPress draft, with the video
+        on top of the post and the narration player beneath it — Bloggy warns when the video
+        already carries the voice-over so the audio is not repeated. Markdown, bundle and audio
+        downloads sit beside it. After publishing, metrics come back on a schedule (from the
+        site's stats endpoint or Jetpack) and become a learning signal.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Publish</em></div>
+          <img src="img/publish.png" width="2160" height="1350" loading="lazy" alt="Publish view with WordPress connect, publish buttons, checkboxes for the video and narration player, manual publish field and Performance inputs." />
+        </div>
+        <figcaption>One publish card: the post, the video, the audio player, manual links and stats.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Publish</em></div>
+          <img src="img/publish-published.png" width="2160" height="1350" loading="lazy" alt="Publish view after marking published by hand: published timestamp, the update hint when the draft changed, and the learning signal note." />
+        </div>
+        <figcaption>After publishing: the link, the change hint when the draft moves on, and the signal it recorded.</figcaption>
+      </figure>
+
+      <h2 class="serif" id="learn"><span class="num">6</span>The desk and the learning loop</h2>
+      <p>
+        The Desk organises what happened after publishing into three tabs: Performance numbers,
+        Learning signals, and Edit proposals from the managing editor. Every row opens the run it
+        came from.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Desk</em></div>
+          <img src="img/desk.png" width="2160" height="1350" loading="lazy" alt="The Desk Performance tab with totals for articles tracked, views, clicks and impressions, and a top articles table." />
+        </div>
+        <figcaption>Performance: totals and the top articles table.</figcaption>
+      </figure>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Desk</em></div>
+          <img src="img/learning.png" width="2160" height="1350" loading="lazy" alt="The Desk Learning tab listing recent learning signals with weights and categories." />
+        </div>
+        <figcaption>Learning: every signal with its weight and pre-set categories.</figcaption>
+      </figure>
+      <p>
+        The Prompts page is where the learning becomes instructions. Each learned instruction is
+        a commit; “Why?” shows the reason and the exact decisions behind it, and you can reword,
+        retire or check out an earlier version. By default Bloggy updates the instructions
+        automatically before your next piece of research.
+      </p>
+      <figure>
+        <div class="shot">
+          <div class="chrome"><span></span><span></span><span></span><em>127.0.0.1:7373 — Prompts</em></div>
+          <img src="img/prompts.png" width="2160" height="1350" loading="lazy" alt="Prompts page showing a learned instruction added in the last update, with Why?, Edit and Retire buttons, and the commit history." />
+        </div>
+        <figcaption>A learned instruction with its history; the Refiner's commit sits in the timeline.</figcaption>
+      </figure>
 
       <p class="foot">
         Bloggy runs locally at <code>http://127.0.0.1:7373</code>. Your keys stay on your machine.
       </p>
     </main>
+    </div>
   </body>
 </html>
