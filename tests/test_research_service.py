@@ -17,9 +17,11 @@ from bloggy.core.config import Config, Defaults
 from bloggy.core.db import session_scope
 from bloggy.core.repositories import (
     ArticleRepository,
+    AudioRepository,
     BriefRepository,
     EventRepository,
     SnapshotRepository,
+    VideoRepository,
 )
 from bloggy.providers.search.base import SearchError
 from bloggy.services.research import InvalidState, NotFound, ResearchService
@@ -76,6 +78,30 @@ def test_run_detail_lists_the_instructions_each_agent_was_told(db: str) -> None:
         "Name the framework in the meta description."
     ]
     assert instructions["researcher"] == []
+
+
+def test_run_list_marks_runs_with_narration_video_and_publishing(db: str) -> None:
+    service = make_service(db)
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    before = {row["id"]: row for row in service.list_runs()}[run["id"]]
+    assert before["has_audio"] is False
+    assert before["has_video"] is False
+    assert before["published"] is False
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run["id"])
+        assert article is not None
+        audio = AudioRepository(session).create(
+            run["id"], article.id, provider="elevenlabs", voice="v1", script="Hello."
+        )
+        AudioRepository(session).update(audio, status="ready", audio_key="audio/1.mp3")
+        video = VideoRepository(session).create(run["id"], article.id, scene_count=1)
+        VideoRepository(session).update(video, status="ready", final_key="video/1.mp4")
+        ArticleRepository(session).update(article, status="published")
+    after = {row["id"]: row for row in service.list_runs()}[run["id"]]
+    assert after["has_audio"] is True
+    assert after["has_video"] is True
+    assert after["published"] is True
 
 
 def test_scene_note_with_buttons_reaches_the_drafter(db: str) -> None:

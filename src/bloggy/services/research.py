@@ -2680,6 +2680,8 @@ class ResearchService:
             run_repo = RunRepository(session, self.tenant_id)
             article_repo = ArticleRepository(session, self.tenant_id)
             brief_repo = BriefRepository(session, self.tenant_id)
+            audio_repo = AudioRepository(session, self.tenant_id)
+            video_repo = VideoRepository(session, self.tenant_id)
             verdict_key = (verdict or "").strip().lower()
             if verdict_key and verdict_key not in ("accept", "reject", "published", "active"):
                 raise ValueError("verdict must be active, accept, reject or published")
@@ -2706,6 +2708,8 @@ class ResearchService:
                         run_ids
                     )
                 }
+                audio_ids = audio_repo.ready_run_ids(run_ids)
+                video_ids = video_repo.ready_run_ids(run_ids)
                 for run in runs:
                     article = articles.get(run.id)
                     brief = briefs.get(run.id)
@@ -2743,6 +2747,8 @@ class ResearchService:
                             "category": row_category,
                             "tags": row_tags,
                             "published": published,
+                            "has_audio": run.id in audio_ids,
+                            "has_video": run.id in video_ids,
                         }
                     )
                     if len(rows) >= limit:

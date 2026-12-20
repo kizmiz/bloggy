@@ -677,6 +677,19 @@ class VideoRepository:
         )
         return list(self.session.scalars(stmt))
 
+    def ready_run_ids(self, run_ids: list[int]) -> set[int]:
+        """Runs among `run_ids` that have a finished video render."""
+        if not run_ids:
+            return set()
+        rows = self.session.execute(
+            select(Video.run_id).where(
+                Video.tenant_id == self.tenant_id,
+                Video.run_id.in_(run_ids),
+                Video.status == "ready",
+            )
+        ).scalars()
+        return {int(run_id) for run_id in rows}
+
     def incomplete(self) -> list[Video]:
         return list(
             self.session.scalars(
@@ -1242,6 +1255,20 @@ class AudioRepository:
             .order_by(AudioTrack.id.desc())
             .limit(1)
         )
+
+    def ready_run_ids(self, run_ids: list[int]) -> set[int]:
+        """Runs among `run_ids` that have a synthesized narration ready to play."""
+        if not run_ids:
+            return set()
+        rows = self.session.execute(
+            select(AudioTrack.run_id).where(
+                AudioTrack.tenant_id == self.tenant_id,
+                AudioTrack.run_id.in_(run_ids),
+                AudioTrack.status == "ready",
+                AudioTrack.audio_key.is_not(None),
+            )
+        ).scalars()
+        return {int(run_id) for run_id in rows}
 
     def active_for_run(self, run_id: int) -> AudioTrack | None:
         return self.session.scalar(

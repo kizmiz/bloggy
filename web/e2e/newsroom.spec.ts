@@ -191,6 +191,13 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.getByLabel("Narration script")).not.toHaveValue("");
   await page.getByRole("button", { name: "Synthesize audio" }).click();
   await expect(page.locator('audio[src*="/audio/file"]')).toBeVisible({ timeout: 15_000 });
+  // The run list says at a glance which drafts have narration, video or are published.
+  const runItem = page
+    .locator("aside")
+    .getByRole("button", { name: /Cache-safe prompt layouts/ });
+  await expect(runItem.getByText("Narration", { exact: true })).toBeVisible();
+  await expect(runItem.getByText("Video", { exact: true })).toBeVisible();
+  await expect(runItem.getByText("Published", { exact: true })).toHaveCount(0);
 
   // Publishing lives in one place and is honest about what it can do right now.
   await page.getByRole("tab", { name: "Publish", exact: true }).click();
@@ -215,6 +222,7 @@ test("init → research accept → draft → feedback → refine → video", asy
   await page.getByLabel(/Paste the link/).fill("https://example.com/manual-post");
   await page.getByRole("button", { name: "Mark as published" }).click();
   await expect(page.getByText(/Published \(marked by hand\)/)).toBeVisible();
+  await expect(runItem.getByText("Published", { exact: true })).toBeVisible();
   await page.getByLabel("Views", { exact: true }).fill("42");
   await page.getByLabel("Clicks", { exact: true }).fill("3");
   await page.getByRole("button", { name: "Save metrics" }).click();

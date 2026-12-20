@@ -80,7 +80,8 @@ the Write tab or pass `--direct-draft` to `bloggy new`.
 
 - **Write** — one composer: type a topic, attach images/documents as references, optionally draft
   directly.
-- **Research** — the run list (Active, Rejected, Published, All) and one run at a time in four
+- **Research** — the run list (Active, Rejected, Published, All; each entry carries Published,
+  Narration and Video tags once those exist) and one run at a time in four
   views: **Research** (brief, sources, verdict), **Draft** (the article, feedback on any section
   in place, verdict), **Voice and video** (narration, storyboard, per-scene notes with the same pre-set buttons as
 sections, render and

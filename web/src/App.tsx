@@ -17,6 +17,8 @@ type RunSummary = {
   tags?: string[];
   verdict?: string | null;
   published?: boolean;
+  has_audio?: boolean;
+  has_video?: boolean;
   redone_as?: number | null;
   redo_of?: number | null;
 };
@@ -3299,6 +3301,25 @@ export default function App() {
                         >
                           {STATUS_LABEL[run.status] ?? run.status}
                         </span>
+                        {run.published || run.has_audio || run.has_video ? (
+                          <span className="mt-1 flex flex-wrap gap-1">
+                            {run.published ? (
+                              <span className="rounded-full bg-[var(--live)]/10 px-1.5 py-px text-[11px] text-[var(--live)]">
+                                Published
+                              </span>
+                            ) : null}
+                            {run.has_audio ? (
+                              <span className="rounded-full bg-[var(--band)] px-1.5 py-px text-[11px] text-[var(--body)]">
+                                Narration
+                              </span>
+                            ) : null}
+                            {run.has_video ? (
+                              <span className="rounded-full bg-[var(--band)] px-1.5 py-px text-[11px] text-[var(--body)]">
+                                Video
+                              </span>
+                            ) : null}
+                          </span>
+                        ) : null}
                       </button>
                     </li>
                   );
