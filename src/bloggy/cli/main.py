@@ -93,10 +93,15 @@ def init(
     decision_model: str | None = typer.Option(
         None, "--decision-model", help="OpenRouter decision model id (default liquid/d1.3)."
     ),
+    image_model: str | None = typer.Option(
+        None,
+        "--image-model",
+        help="OpenRouter image model for article figures (default meta/muse-image-2).",
+    ),
     openrouter_api_key: str | None = typer.Option(
         None,
         "--openrouter-api-key",
-        help="OpenRouter API key for decision-model weighting (optional).",
+        help="OpenRouter API key for decision-model weighting and image generation (optional).",
     ),
     logfire_token: str | None = typer.Option(
         None, "--logfire-token", help="Logfire token for optional trace tracking."
@@ -156,6 +161,7 @@ def init(
         model=model,
         api_key=api_key,
         decision_model=decision_model,
+        image_model=image_model,
         openrouter_api_key=openrouter_api_key,
         logfire_token=logfire_token,
         tts_provider=tts_provider,
@@ -1911,6 +1917,72 @@ def audio_download(
         typer.echo(f"Audio for run #{run_id} saved to {target} ({len(data)} bytes).")
 
 
+@app.command()
+def figures(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    regenerate: str | None = typer.Option(
+        None, "--regenerate", help="Figure key to make again, e.g. fig-1."
+    ),
+    prompt: str | None = typer.Option(
+        None, "--prompt", help="New prompt for an image figure (with --regenerate)."
+    ),
+    download: str | None = typer.Option(
+        None, "--download", help="Figure key to save to a file in the current directory."
+    ),
+) -> None:
+    """List the figures the drafter asked for, remake one, or download one."""
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        if regenerate:
+            return client.request(
+                "POST",
+                f"/api/v1/runs/{run_id}/figures/{regenerate}/regenerate",
+                json_body={"prompt": prompt},
+            )
+        return client.request("GET", f"/api/v1/runs/{run_id}/figures")
+
+    if download:
+        def fetch() -> bytes:
+            client.ensure_daemon()
+            return client.request_bytes(
+                "GET", f"/api/v1/runs/{run_id}/figures/{download}/file"
+            )
+
+        data = _guard(fetch)
+        ext = "png"
+        if data[:3] == b"\xff\xd8\xff":
+            ext = "jpg"
+        elif data[:4] == b"RIFF":
+            ext = "webp"
+        target = Path(f"run-{run_id}-{download}.{ext}")
+        target.write_bytes(data)
+        if _json(ctx):
+            typer.echo(json.dumps({"path": str(target), "bytes": len(data)}, indent=2))
+        else:
+            typer.echo(f"Figure {download} saved to {target} ({len(data)} bytes).")
+        return
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps(data, indent=2))
+        return
+    if regenerate:
+        typer.echo(f"Figure {data.get('key')} queued to be made again.")
+        return
+    rows = data.get("figures") or []
+    if not rows:
+        typer.echo("This draft asked for no figures.")
+        return
+    for row in rows:
+        engine = "Manim" if row.get("engine") == "manim" else (row.get("model") or "image model")
+        line = f"{row['key']:<8} {row['status']:<10} {engine}: {row.get('alt') or ''}"
+        typer.echo(line)
+        if row.get("error"):
+            typer.echo(f"         {row['error']}")
+
+
 @app.command("audio-script")
 def audio_script(
     ctx: typer.Context,
@@ -2214,6 +2286,10 @@ def publish(
         typer.echo(f"Publication {data.get('status')}: {data.get('url') or '-'}")
         if include_video and data.get("video_note"):
             typer.echo(f"  {data['video_note']}")
+        if data.get("figures_attached"):
+            typer.echo(f"  {data['figures_attached']} figure(s) uploaded with the post.")
+        if data.get("figure_note"):
+            typer.echo(f"  {data['figure_note']}")
     if data.get("status") == "failed":
         if not _json(ctx):
             typer.echo(data.get("error") or "Publishing failed.", err=True)

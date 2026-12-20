@@ -24,6 +24,7 @@ from bloggy.core.repositories import (
     AudioRepository,
     EventRepository,
     FeedbackRepository,
+    FigureRepository,
     PerformanceRepository,
     PromptRepository,
     ProposalRepository,
@@ -55,6 +56,7 @@ from bloggy.services.export import (
     embed_storyboard,
     file_stem,
     markdown_to_html,
+    resolve_figure_refs,
 )
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
@@ -468,7 +470,21 @@ class PerformanceService:
                 raise InvalidState("Draft an article before publishing.")
             title = article.title
             body_md = _strip_duplicate_h1(display_markdown(article.markdown), title)
-            content = markdown_to_html(body_md)
+            content = ""
+            # Finished figures go up with the post; the rest are left out of it.
+            figure_rows = [
+                {
+                    "key": row.key,
+                    "asset_key": row.asset_key,
+                    "alt": row.alt,
+                    "wp_site": row.wp_site or "",
+                    "wp_asset_key": row.wp_asset_key or "",
+                    "wp_url": row.wp_url,
+                    "wp_media_id": row.wp_media_id,
+                }
+                for row in FigureRepository(session, self.tenant_id).list_for_run(run_id)
+                if row.status == "ready" and row.asset_key
+            ]
             article_id = article.id
             article_updated_at = article.updated_at
             excerpt = article.summary or None
@@ -600,6 +616,10 @@ class PerformanceService:
                     video_reused = True
         try:
             client = self._wordpress_client()
+            figure_urls, figure_uploads, figure_note = self._upload_figures(
+                client, figure_rows, reuse_site, title, run_id
+            )
+            content = markdown_to_html(resolve_figure_refs(body_md, figure_urls))
             if audio_reused and audio_url:
                 content = _wordpress_audio_block(audio_url, audio_media_id) + "\n\n" + content
             elif (
@@ -741,6 +761,11 @@ class PerformanceService:
                     video_media_id=video_media_id,
                     video_url=video_url,
                 )
+            figure_repo = FigureRepository(session, self.tenant_id)
+            for key, upload in figure_uploads.items():
+                row = figure_repo.get(run_id, key)
+                if row is not None:
+                    figure_repo.update(row, **upload)
             if mode == "publish" or keep_live:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if article is not None:
@@ -796,6 +821,8 @@ class PerformanceService:
                 "video_url": video_url,
                 "video_reused": video_reused,
                 "video_note": video_note,
+                "figures_attached": len(figure_urls),
+                "figure_note": figure_note,
                 "learning_weight": (
                     round(float(pub_row.weight or 1.0), 3) if pub_row else None
                 ),
@@ -804,6 +831,68 @@ class PerformanceService:
         if newly_published and pub_usage:
             self._record_weigher_usage(run_id, pub_usage)
         return payload_out
+
+    def _upload_figures(
+        self,
+        client: Any,
+        rows: list[dict[str, Any]],
+        site: str,
+        title: str,
+        run_id: int,
+    ) -> tuple[dict[str, str], dict[str, dict[str, Any]], str]:
+        """Upload finished figures once per site and image; reuse earlier uploads.
+
+        Returns the URL for each figure, the upload fields to remember, and a note naming
+        any figure that could not be uploaded (the post goes out without it).
+        """
+        urls: dict[str, str] = {}
+        uploads: dict[str, dict[str, Any]] = {}
+        failed: list[str] = []
+        for row in rows:
+            key = row["key"]
+            if row["wp_url"] and row["wp_site"] == site and row["wp_asset_key"] == row["asset_key"]:
+                urls[key] = row["wp_url"]
+                continue
+            if not hasattr(client, "upload_media") or not self.assets.exists(row["asset_key"]):
+                failed.append(key)
+                continue
+            ext = row["asset_key"].rsplit(".", 1)[-1].lower()
+            mime = {"jpg": "image/jpeg", "jpeg": "image/jpeg", "webp": "image/webp"}.get(
+                ext, "image/png"
+            )
+            try:
+                with self.assets.open(row["asset_key"]) as handle:
+                    data = handle.read()
+                media = client.upload_media(
+                    f"{file_stem(title, run_id)}-{key}.{ext}",
+                    data,
+                    mime,
+                    title=row["alt"] or f"{title} ({key})",
+                )
+            except Exception:  # noqa: BLE001 - one figure must not stop the post
+                log.exception("Figure upload failed for run %s %s", run_id, key)
+                failed.append(key)
+                continue
+            uploaded = str((media or {}).get("source_url") or "").strip()
+            if not uploaded:
+                failed.append(key)
+                continue
+            raw_id = (media or {}).get("id")
+            urls[key] = uploaded
+            uploads[key] = {
+                "wp_site": site,
+                "wp_asset_key": row["asset_key"],
+                "wp_url": uploaded,
+                "wp_media_id": int(raw_id) if isinstance(raw_id, int) else None,
+            }
+        note = ""
+        if failed:
+            note = (
+                "These figures could not be uploaded and were left out of the post: "
+                + ", ".join(failed)
+                + "."
+            )
+        return urls, uploads, note
 
     def _prepare_published_weight(
         self, run_id: int, reason: str, comment: str

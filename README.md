@@ -174,6 +174,19 @@ through your local `.env`/environment — `.env` and `.env.*` are excluded by `.
 `.dockerignore`, and no keys are baked into the image. The image includes ffmpeg and Manim for
 explainer video rendering; LaTeX is optional and not bundled.
 
+## Figures
+
+The drafter can ask for up to three figures per article: illustrative images generated through
+OpenRouter (`meta/muse-image-2` by default, `bloggy init --image-model` to change; needs
+`OPENROUTER_API_KEY`) and exact diagrams, graphs and equations drawn as Manim stills. They appear
+in place on the Draft tab, upload with the WordPress post, and ship in the export bundle.
+
+```bash
+bloggy figures 2                              # what the draft asked for, and each state
+bloggy figures 2 --regenerate fig-1 --prompt "a calmer scene, no text"
+bloggy figures 2 --download fig-2
+```
+
 ## Explainer video (Manim)
 
 ```bash

@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 from bloggy.core.db import session_scope
 from bloggy.core.security import verify_token
 from bloggy.services.audio import AudioService
+from bloggy.services.figures import FigureService
 from bloggy.services.performance import PerformanceService
 from bloggy.services.research import ResearchService
 from bloggy.services.telegram import TelegramService
@@ -45,6 +46,14 @@ def get_audio_service(request: Request) -> AudioService:
     if service is None:
         service = AudioService()
         request.app.state.audio_service = service
+    return service
+
+
+def get_figure_service(request: Request) -> FigureService:
+    service = getattr(request.app.state, "figure_service", None)
+    if service is None:
+        service = FigureService()
+        request.app.state.figure_service = service
     return service
 
 

@@ -151,6 +151,32 @@ estimated duration). `bloggy video <run>` renders a fast draft preview and then 
 If rendering fails, the article stays valid; the video is marked failed with logs and a retry
 button.
 
+## Figures
+
+The drafter can ask helpers for up to three images per article (`defaults.max_figures`) and
+places each in the markdown as `![alt text](figure:fig-1)` where the reader needs it:
+
+- **Image model** (`engine: image`): illustrative pictures with no text in them, generated through
+  OpenRouter's Image API with `meta/muse-image-2` by default. Change it with
+  `bloggy init --image-model <openrouter-id>` (any model listed at
+  `https://openrouter.ai/api/v1/images/models`). Needs `OPENROUTER_API_KEY`; the cost lands on the
+  run as `images` and counts against its cost cap.
+- **Manim** (`engine: manim`): anything with exact maths, numbers, axes or labels. The drafter
+  writes a storyboard-style scene and Bloggy draws it as a crisp still on the same canvas as the
+  explainer video. Free, and works without OpenRouter.
+
+Figures are made as soon as the draft is saved (`defaults.auto_figures`). A redraft keeps every
+figure whose request did not change, so it is not paid for twice. On the Draft tab each figure
+shows in place with its caption, or its state (waiting, being made, or why it failed); the
+**Figures** list lets you reword an image prompt and make it again, redraw a Manim figure, or
+download it. From the CLI: `bloggy figures <run>` lists them, `--regenerate fig-1 [--prompt ...]`
+remakes one and `--download fig-1` saves it; agents get the MCP `bloggy_figures` tool.
+
+Publishing uploads each finished figure to the WordPress Media Library once and reuses it on
+updates; a figure with no image yet (or one the site refuses) is left out of the post instead of
+shipping a broken link. The Markdown export points figures at `figures/<key>.png`, and the bundle
+ships those files. `bloggy doctor` says whether image figures are ready.
+
 ## Tracing (optional)
 
 Add `LOGFIRE_TOKEN` to `.env` or run `bloggy init --logfire-token <token>` to send traces of agent

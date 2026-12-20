@@ -569,6 +569,27 @@ def build_server() -> MCPServer:
             timeout=300.0,
         )
 
+    @server.tool(
+        description=(
+            "List the figures the drafter asked for on a run (image-model or Manim), or "
+            "make one again with regenerate=<key>, optionally with a new prompt for an "
+            "image figure."
+        )
+    )
+    def bloggy_figures(
+        run_id: int,
+        regenerate: str | None = None,
+        prompt: str | None = None,
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        if regenerate:
+            return client.request(
+                "POST",
+                f"/api/v1/runs/{run_id}/figures/{regenerate}/regenerate",
+                json_body={"prompt": prompt},
+            )
+        return client.request("GET", f"/api/v1/runs/{run_id}/figures")
+
     @server.tool(description="Record performance metrics for a run, or refresh from WordPress.")
     def bloggy_record_metrics(
         run_id: int,

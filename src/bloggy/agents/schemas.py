@@ -153,6 +153,43 @@ class Storyboard(BaseModel):
     title: str = ""
 
 
+class FigureRequest(BaseModel):
+    """An image the drafter asks a helper to make, placed in the markdown as figure:<id>."""
+
+    id: str = Field(
+        description=(
+            "Short stable id such as 'fig-1'. Place the figure in the markdown as "
+            "![alt text](figure:fig-1) on its own line where it belongs."
+        )
+    )
+    engine: Literal["image", "manim"] = Field(
+        description=(
+            "'manim' for anything with exact maths, numbers, axes or labelled diagrams "
+            "(rendered precisely from `scene`); 'image' for an illustrative picture with no "
+            "text or numbers in it (generated from `prompt` by an image model)."
+        )
+    )
+    alt: str = Field(description="Alt text describing what the image shows, for readers")
+    caption: str = Field(default="", description="One-line caption shown under the image")
+    prompt: str = Field(
+        default="",
+        description=(
+            "For engine 'image': a concrete visual description (subject, composition, style, "
+            "lighting). Ask for no text, letters or numbers in the image."
+        ),
+    )
+    aspect_ratio: Literal["16:9", "4:3", "3:2", "1:1", "2:3", "9:16"] = Field(
+        default="16:9", description="Image shape for engine 'image'."
+    )
+    scene: StoryboardScene | None = Field(
+        default=None,
+        description=(
+            "For engine 'manim': one storyboard-style scene (graph, equation, bars, flow, "
+            "compare, steps, numberline or statement) drawn as a still. Narration may be empty."
+        ),
+    )
+
+
 class ArticleDraft(BaseModel):
     title: str = Field(description="Article title, specific and plain")
     markdown: str = Field(description="Full article in Markdown, with a short lede and sections")
@@ -160,6 +197,10 @@ class ArticleDraft(BaseModel):
     summary: str = Field(default="", description="Two-sentence summary of the article")
     category: str = Field(default="", description="One main category")
     tags: list[str] = Field(default_factory=list, description="3-6 topic tags")
+    figures: list[FigureRequest] = Field(
+        default_factory=list,
+        description="0-3 images that help the reader, each referenced in the markdown.",
+    )
 
 
 class SeoIssue(BaseModel):

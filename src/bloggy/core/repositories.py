@@ -17,6 +17,7 @@ from bloggy.core.models import (
     EditProposal,
     Event,
     Feedback,
+    Figure,
     Job,
     PerformanceMetric,
     Profile,
@@ -1302,6 +1303,106 @@ class AudioRepository:
         return audio
 
 
+class FigureRepository:
+    def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
+        self.session = session
+        self.tenant_id = tenant_id
+
+    def list_for_run(self, run_id: int) -> list[Figure]:
+        return list(
+            self.session.scalars(
+                select(Figure)
+                .where(Figure.tenant_id == self.tenant_id, Figure.run_id == run_id)
+                .order_by(Figure.id)
+            )
+        )
+
+    def get(self, run_id: int, key: str) -> Figure | None:
+        return self.session.scalar(
+            select(Figure).where(
+                Figure.tenant_id == self.tenant_id,
+                Figure.run_id == run_id,
+                Figure.key == key,
+            )
+        )
+
+    def sync_specs(self, run_id: int, article_id: int, specs: list[dict]) -> list[str]:
+        """Make the run's figures match the drafter's latest requests.
+
+        A figure whose request did not change keeps its finished image, so a redraft does
+        not pay to regenerate it. Changed requests start over; dropped ones are removed.
+        Returns the keys that need generating.
+        """
+        existing = {row.key: row for row in self.list_for_run(run_id)}
+        wanted: list[str] = []
+        pending: list[str] = []
+        for spec in specs:
+            key = str(spec.get("id") or "").strip()
+            if not key or key in wanted:
+                continue
+            wanted.append(key)
+            values = {
+                "engine": spec.get("engine") or "image",
+                "alt": spec.get("alt") or "",
+                "caption": spec.get("caption") or "",
+                "prompt": spec.get("prompt") or "",
+                "aspect_ratio": spec.get("aspect_ratio") or "16:9",
+                "scene": spec.get("scene") or None,
+            }
+            row = existing.get(key)
+            if row is None:
+                row = Figure(
+                    tenant_id=self.tenant_id,
+                    run_id=run_id,
+                    article_id=article_id,
+                    key=key,
+                    status="pending",
+                    **values,
+                )
+                self.session.add(row)
+                pending.append(key)
+                continue
+            row.article_id = article_id
+            changed = any(
+                getattr(row, field) != values[field]
+                for field in ("engine", "prompt", "aspect_ratio", "scene")
+            )
+            row.alt = values["alt"]
+            row.caption = values["caption"]
+            if changed:
+                for field in ("engine", "prompt", "aspect_ratio", "scene"):
+                    setattr(row, field, values[field])
+                row.status = "pending"
+                row.asset_key = None
+                row.error = None
+            if row.status != "ready":
+                pending.append(key)
+        for key, row in existing.items():
+            if key not in wanted:
+                self.session.delete(row)
+        self.session.commit()
+        return pending
+
+    def update(self, figure: Figure, **fields) -> Figure:  # type: ignore[no-untyped-def]
+        for key, value in fields.items():
+            if hasattr(figure, key):
+                setattr(figure, key, value)
+        figure.updated_at = utcnow()
+        self.session.commit()
+        self.session.refresh(figure)
+        return figure
+
+    def stuck(self) -> list[Figure]:
+        """Figures left generating by a daemon that stopped mid-way."""
+        return list(
+            self.session.scalars(
+                select(Figure).where(
+                    Figure.tenant_id == self.tenant_id, Figure.status == "generating"
+                )
+            )
+        )
+
+
 class PublicationRepository:
     def __init__(self, session: Session, tenant_id: str = DEFAULT_TENANT) -> None:
         self.session = session
@@ -1680,6 +1781,45 @@ def audio_to_dict(audio: AudioTrack) -> dict:
         "audio_key": audio.audio_key,
         "created_at": audio.created_at.isoformat() if audio.created_at else None,
         "updated_at": audio.updated_at.isoformat() if audio.updated_at else None,
+    }
+
+
+def figure_spec(figure: Figure) -> dict:
+    """The drafter's request for a figure, as the drafter wrote it."""
+    spec = {
+        "id": figure.key,
+        "engine": figure.engine,
+        "alt": figure.alt,
+        "caption": figure.caption,
+        "aspect_ratio": figure.aspect_ratio,
+    }
+    if figure.engine == "manim":
+        spec["scene"] = figure.scene or {}
+    else:
+        spec["prompt"] = figure.prompt
+    return spec
+
+
+def figure_to_dict(figure: Figure) -> dict:
+    return {
+        "id": figure.id,
+        "key": figure.key,
+        "run_id": figure.run_id,
+        "engine": figure.engine,
+        "alt": figure.alt,
+        "caption": figure.caption,
+        "prompt": figure.prompt,
+        "aspect_ratio": figure.aspect_ratio,
+        "scene": figure.scene,
+        "status": figure.status,
+        "model": figure.model,
+        "cost_usd": figure.cost_usd,
+        "attempts": figure.attempts,
+        "error": figure.error,
+        "has_file": bool(figure.asset_key),
+        # Changes whenever a new image is made, so the browser never shows a stale copy.
+        "version": figure.attempts,
+        "updated_at": figure.updated_at.isoformat() if figure.updated_at else None,
     }
 
 

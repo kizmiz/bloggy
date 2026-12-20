@@ -45,8 +45,10 @@ from bloggy.core.config import (  # noqa: E402
     save_config,
     write_runtime,
 )
+from bloggy.providers.images import ImageResult  # noqa: E402
 from bloggy.providers.tts import TTSResult, Voice, capabilities_for  # noqa: E402
 from bloggy.services.audio import AudioService  # noqa: E402
+from bloggy.services.figures import FigureService  # noqa: E402
 from bloggy.services.performance import PerformanceService  # noqa: E402
 from bloggy.services.research import ResearchService  # noqa: E402
 from bloggy.services.telegram import TelegramService  # noqa: E402
@@ -85,6 +87,38 @@ class FakeTTS:
     def list_voices(self):
         # Same voices the browser-side route mock serves, so a render can pair with "ben".
         return [Voice(id="ada", name="Ada"), Voice(id="ben", name="Ben")]
+
+
+def _tiny_png() -> bytes:
+    """A real 1x1 PNG, so the browser renders figures in the e2e flows."""
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        body = kind + data
+        return struct.pack(">I", len(data)) + body + struct.pack(">I", zlib.crc32(body))
+
+    header = struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0)
+    pixels = zlib.compress(b"\x00\x2b\x4c\x8c")
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", header)
+        + chunk(b"IDAT", pixels)
+        + chunk(b"IEND", b"")
+    )
+
+
+class FakeImageClient:
+    def generate(self, prompt: str, *, model: str, aspect_ratio: str = "16:9", **kwargs):
+        return ImageResult(data=_tiny_png(), media_type="image/png", cost_usd=0.04, model=model)
+
+
+class FakeStillRenderer:
+    def render(self, *, source, quality, timeout, cancel, config_quality, still, **kwargs):
+        work = Path(tempfile.mkdtemp())
+        path = work / "figure.png"
+        path.write_bytes(_tiny_png())
+        return RenderOutput(path=path, log="ok", work_dir=work)
 
 
 class FakeTelegramTransport:
@@ -126,7 +160,7 @@ class FakeRenderer:
 
 def drafter_with_json_ld():
     """A drafter that embeds FAQ schema, as the real model did, so the UI is tested with it."""
-    inner = fake_drafter_factory()
+    inner = fake_drafter_factory(figures=True)
 
     def drafter(**kwargs):
         draft, usage = inner(**kwargs)
@@ -202,6 +236,14 @@ def main() -> int:
         assets=LocalAssetStore(),
     )
     app.state.audio_service = audio_service
+    figure_service = FigureService(
+        config=fake_config,
+        assets=LocalAssetStore(),
+        image_client_factory=FakeImageClient,
+        renderer=FakeStillRenderer(),
+    )
+    app.state.figure_service = figure_service
+    app.state.research_service.on_article_ready = figure_service.on_article_ready
     app.state.performance_service = PerformanceService(
         config=fake_config,
         managing_editor=lambda **kwargs: (

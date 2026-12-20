@@ -61,6 +61,17 @@ def collect() -> list[dict[str, Any]]:
                 warn=True,
             )
         )
+    image_model = (config.image_model or "").strip() or "meta/muse-image-2"
+    checks.append(
+        _check("image figures", True, f"openrouter: {image_model}")
+        if openrouter_key
+        else _check(
+            "image figures",
+            False,
+            f"{image_model} key missing (set OPENROUTER_API_KEY; Manim figures still work)",
+            warn=True,
+        )
+    )
     try:
         engine = make_engine(config.resolved_database_url())
         with engine.connect() as connection:

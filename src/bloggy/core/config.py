@@ -66,6 +66,9 @@ class Defaults(BaseModel):
     seo_rounds: int = 2
     video_quality: str = "1080p30"
     video_timeout_s: int = 1800
+    # Figures the drafter asks for are made right after the draft is ready.
+    auto_figures: bool = True
+    max_figures: int = 3
 
 
 class Config(BaseModel):
@@ -74,6 +77,8 @@ class Config(BaseModel):
     model: str = "claude-sonnet-5-5"
     search_provider: str = "claude"
     decision_model: str = "liquid/d1.3"
+    # OpenRouter image model the drafter's "image" figures are generated with.
+    image_model: str = "meta/muse-image-2"
     host: str = DEFAULT_HOST
     port: int = DEFAULT_PORT
     database_url: str | None = None

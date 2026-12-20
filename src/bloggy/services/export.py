@@ -197,3 +197,39 @@ def render_article_document(article: dict[str, Any]) -> str:
     if fence:
         body = f"{body.rstrip()}\n\n{fence}\n"
     return f"{render_frontmatter(article)}\n\n{body}"
+
+
+FIGURE_REF = re.compile(r"!\[([^\]]*)\]\(figure:([A-Za-z0-9_-]+)\)")
+
+FIGURE_MEDIA_TYPES = {
+    "png": "image/png",
+    "jpg": "image/jpeg",
+    "jpeg": "image/jpeg",
+    "webp": "image/webp",
+}
+
+
+def figure_keys_in(markdown: str) -> list[str]:
+    """Figure keys referenced in the markdown, in order of appearance."""
+    seen: list[str] = []
+    for match in FIGURE_REF.finditer(markdown or ""):
+        if match.group(2) not in seen:
+            seen.append(match.group(2))
+    return seen
+
+
+def resolve_figure_refs(markdown: str, urls: dict[str, str]) -> str:
+    """Point figure refs at real image URLs; drop the ones with no image yet.
+
+    Publishing and exports must never ship a ``figure:`` link a reader cannot open.
+    """
+
+    def _swap(match: re.Match[str]) -> str:
+        url = urls.get(match.group(2))
+        if not url:
+            return ""
+        return f"![{match.group(1)}]({url})"
+
+    resolved = FIGURE_REF.sub(_swap, markdown or "")
+    # A figure that sat on its own line leaves an empty paragraph behind; tidy it.
+    return re.sub(r"\n{3,}", "\n\n", resolved)

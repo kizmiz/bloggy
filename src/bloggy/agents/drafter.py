@@ -73,7 +73,18 @@ Rules:
     a visual reveal. Captions are exported to external `.srt` (never burned into the video).
   - `duration`: estimated seconds (0 lets Bloggy estimate from `narration`).
   - `visual`: concrete description of what moves on screen.
-- Return the title, the full Markdown, a two-sentence summary, category, tags and storyboard.
+- Figures: you may ask helpers for 0-3 images that genuinely help the reader (skip them when
+  they would only decorate). List each in `figures` and place it in the markdown on its own line
+  as `![alt text](figure:fig-1)`, right where the reader needs it.
+  - `engine: "manim"` for exact content: a graph, an equation, a bar comparison, a flow or a
+    labelled diagram. Fill `scene` like a storyboard scene; it is drawn as a crisp still on the
+    same black canvas as the video, so numbers and maths come out exactly right.
+  - `engine: "image"` for an illustrative picture with no text in it (a scene, a metaphor, an
+    object). Write a concrete visual `prompt` and ask for no words, letters or numbers: image
+    models garble text. Never use it for a chart or anything with figures the reader must trust.
+  - Write real `alt` text, and a short `caption` when it adds context.
+- Return the title, the full Markdown, a two-sentence summary, category, tags, storyboard and
+  any figures.
 """
 
 
@@ -126,6 +137,11 @@ def _volatile_prompt(
         )
     if previous:
         blocks.append("Current draft:\n" + previous.get("markdown", ""))
+        if previous.get("figures"):
+            blocks.append(
+                "Current figures (return the ones you keep in `figures`, unchanged unless the "
+                "notes call for a change):\n" + json.dumps(previous["figures"], indent=2)
+            )
     if seo_notes:
         blocks.append(
             "SEO/AEO review to address:\n" + json.dumps(seo_notes, indent=2)

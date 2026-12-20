@@ -40,6 +40,9 @@ config.background_color = "#000000"
 TITLE = $title
 USE_TEX = $use_tex
 SCENES = $scenes
+# A still keeps the finished scene on screen instead of fading out, so its last
+# frame is the figure.
+STILL = $still
 
 CYAN = "#58C4DD"
 AMBER = "#F7D96F"
@@ -280,6 +283,9 @@ class BloggyExplainer(Scene):
                 self._statement(scene)
             # Never burn in narration captions; external .srt subtitles are exported separately.
             self._source_line(scene)
+            if STILL:
+                self.wait(0.2)
+                return
             fade_target = scene_end - FADE_RT
             self._wait_until(fade_target)
             if self.mobjects:
@@ -766,18 +772,24 @@ def compile_storyboard(
     *,
     title: str = "",
     use_tex: bool = False,
+    still: bool = False,
 ) -> CompiledStoryboard:
-    """Compile a validated storyboard into a single Manim scene file."""
+    """Compile a validated storyboard into a single Manim scene file.
+
+    ``still`` draws the first scene without a title card and leaves it on screen, for
+    rendering one figure as an image.
+    """
     normalized = normalize_storyboard(storyboard, fallback_title=title)
-    scenes = normalized["scenes"]
+    scenes = normalized["scenes"][:1] if still else normalized["scenes"]
     source = SCENE_TEMPLATE.substitute(
         scenes=repr(scenes),
-        title=repr(title or normalized["title"]),
+        title=repr("" if still else (title or normalized["title"])),
         use_tex=repr(bool(use_tex)),
+        still=repr(bool(still)),
     )
     return CompiledStoryboard(
         source=source,
         spec=normalized,
         scene_count=len(scenes),
-        duration_s=total_duration(normalized),
+        duration_s=total_duration({**normalized, "scenes": scenes}),
     )

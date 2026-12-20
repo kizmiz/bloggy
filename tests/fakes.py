@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from bloggy.agents.schemas import (
     ArticleDraft,
+    FigureRequest,
     KeyClaim,
     RefinementProposal,
     ResearchBrief,
@@ -94,10 +95,44 @@ def fake_researcher_factory(captured: dict | None = None):
     return researcher
 
 
-def fake_drafter_factory(captured: dict | None = None):
+FIGURE_MARKDOWN = (
+    "\n\n![A stack of prompt blocks with the stable ones glowing](figure:fig-1)\n\n"
+    "![Cached versus fresh tokens per turn](figure:fig-2)"
+)
+
+
+def fake_figures() -> list[FigureRequest]:
+    """One image-model figure and one Manim figure, as a real draft might ask for."""
+    return [
+        FigureRequest(
+            id="fig-1",
+            engine="image",
+            alt="A stack of prompt blocks with the stable ones glowing",
+            caption="Stable blocks first, volatile last.",
+            prompt="A neat stack of translucent blocks, the lower ones glowing, no text.",
+        ),
+        FigureRequest(
+            id="fig-2",
+            engine="manim",
+            alt="Cached versus fresh tokens per turn",
+            caption="Toy numbers.",
+            scene=StoryboardScene(
+                heading="Cached versus fresh",
+                narration="",
+                visual="Two bars compare cached and fresh tokens.",
+                kind="bars",
+                items=["cached", "fresh"],
+                values=[900, 100],
+                source="toy data — illustrative",
+            ),
+        ),
+    ]
+
+
+def fake_drafter_factory(captured: dict | None = None, *, figures: bool = False):
     def drafter(*, topic, brief, sources, profile, config, **kwargs):
         if captured is not None:
-            captured.update(topic=topic, brief=brief, sources=sources)
+            captured.update(topic=topic, brief=brief, sources=sources, **kwargs)
         return (
             ArticleDraft(
                 title="Cache-safe prompt layouts",
@@ -108,7 +143,9 @@ def fake_drafter_factory(captured: dict | None = None):
                     "## Why order matters\n\n"
                     "A cache matches an exact prefix, so one early volatile token costs you "
                     "the whole prefix."
+                    + (FIGURE_MARKDOWN if figures else "")
                 ),
+                figures=fake_figures() if figures else [],
                 summary="A practical layout for cacheable agent prompts.",
                 category="Agents",
                 tags=["prompt caching", "cost"],

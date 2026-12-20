@@ -368,6 +368,43 @@ class Publication(Base):
     )
 
 
+class Figure(Base):
+    """An image the drafter asked for: made by an image model or drawn with Manim."""
+
+    __tablename__ = "figures"
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "run_id", "key", name="uq_figures_tenant_run_key"),
+        Index("ix_figures_tenant_run", "tenant_id", "run_id"),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    tenant_id: Mapped[str] = mapped_column(String(64), default=DEFAULT_TENANT, index=True)
+    run_id: Mapped[int] = mapped_column(Integer, index=True)
+    article_id: Mapped[int] = mapped_column(Integer)
+    key: Mapped[str] = mapped_column(String(64))
+    engine: Mapped[str] = mapped_column(String(16), default="image")
+    alt: Mapped[str] = mapped_column(Text, default="")
+    caption: Mapped[str] = mapped_column(Text, default="")
+    prompt: Mapped[str] = mapped_column(Text, default="")
+    aspect_ratio: Mapped[str] = mapped_column(String(16), default="16:9")
+    scene: Mapped[dict | None] = mapped_column(JSON, nullable=True)
+    status: Mapped[str] = mapped_column(String(32), default="pending")
+    asset_key: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    model: Mapped[str] = mapped_column(String(200), default="")
+    cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # The copy uploaded to WordPress, so an update reuses it instead of uploading again.
+    wp_site: Mapped[str] = mapped_column(String(500), default="")
+    wp_asset_key: Mapped[str] = mapped_column(String(500), default="")
+    wp_media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    wp_url: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class PerformanceMetric(Base):
     __tablename__ = "performance_metrics"
     __table_args__ = (Index("ix_metrics_tenant_run", "tenant_id", "run_id"),)

@@ -19,6 +19,7 @@ from bloggy.core.migrate import PROJECT_ROOT, upgrade
 from bloggy.core.security import ensure_token
 from bloggy.core.telemetry import setup_telemetry
 from bloggy.services.audio import AudioService
+from bloggy.services.figures import FigureService
 from bloggy.services.performance import PerformanceService
 from bloggy.services.research import ResearchService
 from bloggy.services.telegram import TelegramService
@@ -216,6 +217,11 @@ def create_app() -> FastAPI:
     audio_service = AudioService()
     app.state.audio_service = audio_service
     audio_service.recover_incomplete()
+    figure_service = FigureService()
+    app.state.figure_service = figure_service
+    # The drafter's figure requests are made as soon as a draft is saved.
+    service.on_article_ready = figure_service.on_article_ready
+    figure_service.recover_incomplete()
     performance_service = PerformanceService()
     app.state.performance_service = performance_service
     telegram_service = TelegramService(

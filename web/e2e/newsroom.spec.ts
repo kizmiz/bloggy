@@ -33,6 +33,20 @@ test("init → research accept → draft → feedback → refine → video", asy
   const desk = page.getByRole("contentinfo", { name: "Newsroom desk" });
   await expect(desk).toBeVisible();
 
+  // The figures the drafter asked for show in place: one from the image model, one drawn
+  // with Manim, each with its caption, and each can be made again from the Figures list.
+  const figures = page.getByRole("region", { name: "Figures" });
+  await expect(page.locator('img[src*="/figures/fig-1/file"]')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('img[src*="/figures/fig-2/file"]')).toBeVisible();
+  await expect(page.getByText("Stable blocks first, volatile last.")).toBeVisible();
+  await expect(figures.getByText("Image model meta/muse-image-2")).toBeVisible();
+  await expect(figures.getByText("Drawn with Manim", { exact: true })).toBeVisible();
+  await figures.getByLabel("Prompt for fig-1").fill("A calmer stack of blocks, no text.");
+  await figures.getByRole("button", { name: "Make fig-1 again" }).click();
+  await expect(page.locator('img[src*="/figures/fig-1/file?v=2"]')).toBeVisible({
+    timeout: 15_000,
+  });
+
   // The draft view holds the article and its verdict only: media and publishing have
   // their own views, so nothing is duplicated on one long page.
   await expect(page.getByRole("heading", { name: "Storyboard and video" })).toHaveCount(0);

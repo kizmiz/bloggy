@@ -396,7 +396,9 @@ class ManimRenderer:
         cancel: Callable[[], bool],
         on_progress: Callable[[int], None] | None = None,
         config_quality: str = "1080p30",
+        still: bool = False,
     ) -> RenderOutput:
+        """Render the scene to an MP4, or with ``still`` save only its last frame as a PNG."""
         python = resolve_render_python()
         if python is None:
             raise RenderError(
@@ -446,6 +448,7 @@ class ManimRenderer:
             f"{width},{height}",
             "-o",
             "bloggy_explainer",
+            *(["-s"] if still else []),
             str(scene_path),
         ]
         try:
@@ -503,6 +506,13 @@ class ManimRenderer:
         if proc.returncode != 0:
             tail = log.strip().splitlines()[-1] if log.strip() else "no output"
             raise RenderError(f"Manim exited with code {proc.returncode}: {tail}", log=log)
+        if still:
+            pngs = sorted(media_dir.rglob("*.png"), key=lambda item: item.stat().st_mtime)
+            if not pngs:
+                raise RenderError("Manim finished but produced no image.", log=log)
+            if on_progress:
+                on_progress(100)
+            return RenderOutput(path=pngs[-1], log=log, work_dir=work_dir)
         mp4s = sorted(media_dir.rglob("*.mp4"), key=lambda item: item.stat().st_mtime)
         if not mp4s:
             raise RenderError("Manim finished but produced no video file.", log=log)

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { defaultUrlTransform } from "react-markdown";
 import { Composer } from "./Composer";
 import { ElevenLabsIcon } from "./ElevenLabsIcon";
 import { describeEvent } from "./events";
@@ -90,6 +90,23 @@ type Scene = {
   answer_index?: number | null;
 };
 type Storyboard = { title?: string; scenes?: Scene[] };
+// An image the drafter asked for: made by the OpenRouter image model or drawn with Manim.
+type FigureItem = {
+  id: number;
+  key: string;
+  engine: "image" | "manim";
+  alt: string;
+  caption: string;
+  prompt: string;
+  aspect_ratio: string;
+  status: "pending" | "generating" | "ready" | "failed";
+  model: string;
+  cost_usd: number;
+  attempts: number;
+  error: string | null;
+  has_file: boolean;
+  version: number;
+};
 type Video = {
   id: number;
   run_id: number;
@@ -298,6 +315,7 @@ type AgentUsage = Record<string, { cost_usd?: number | null; total_tokens?: numb
 type RunDetail = RunSummary & {
   brief: Brief | null;
   article: Article | null;
+  figures?: FigureItem[];
   video: Video | null;
   audio: AudioTrack | null;
   publication: Publication | null;
@@ -675,6 +693,98 @@ function cleanErrorText(input: unknown): string {
   // Collapse excessive whitespace and clamp runaway payloads.
   const compact = text.replace(/\s+/g, " ").trim();
   return compact.length > 420 ? `${compact.slice(0, 417)}...` : compact;
+}
+
+function figureUrl(runId: number, figure: FigureItem, download = false): string {
+  return `/api/v1/runs/${runId}/figures/${figure.key}/file?v=${figure.version}${download ? "&download=1" : ""}`;
+}
+
+function figureMaker(figure: FigureItem): string {
+  return figure.engine === "manim" ? "Manim" : figure.model || "the image model";
+}
+
+// Article markdown with figure:<key> images shown as the figure, or as its current state.
+function ArticleMarkdown({
+  markdown,
+  runId,
+  figures,
+  onRemake,
+}: {
+  markdown: string;
+  runId: number;
+  figures: FigureItem[];
+  onRemake: (key: string) => void;
+}) {
+  return (
+    <ReactMarkdown
+      urlTransform={(url) => (url.startsWith("figure:") ? url : defaultUrlTransform(url))}
+      components={{
+        img: ({ src, alt }) => {
+          const source = typeof src === "string" ? src : "";
+          if (!source.startsWith("figure:")) return <img src={source} alt={alt ?? ""} />;
+          const key = source.slice("figure:".length);
+          const figure = figures.find((item) => item.key === key);
+          if (figure?.status === "ready" && figure.has_file) {
+            return (
+              <span className="my-6 block">
+                <img
+                  src={figureUrl(runId, figure)}
+                  alt={figure.alt || alt || ""}
+                  className="block w-full rounded-xl border border-[var(--rule)]"
+                />
+                {figure.caption ? (
+                  <span className="mt-2 block text-sm leading-6 text-[var(--muted)]">
+                    {figure.caption}
+                  </span>
+                ) : null}
+              </span>
+            );
+          }
+          return (
+            <span
+              role="img"
+              aria-label={`Figure ${key}: ${alt ?? ""}`}
+              className="my-6 flex aspect-video w-full flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--rule)] bg-[var(--field)] px-6 text-center text-sm leading-6 text-[var(--muted)]"
+            >
+              <span className="text-[var(--body)]">{alt}</span>
+              {!figure ? (
+                <span>No figure was requested for {key}.</span>
+              ) : figure.status === "failed" ? (
+                <>
+                  <span className="text-[var(--red)]">
+                    {figureMaker(figure)} could not make this figure
+                    {figure.error ? `: ${figure.error}` : "."}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => onRemake(key)}
+                    className="text-xs text-[var(--blue)] underline underline-offset-4"
+                  >
+                    Try again
+                  </button>
+                </>
+              ) : figure.status === "generating" ? (
+                <span>Making this figure with {figureMaker(figure)}…</span>
+              ) : (
+                <>
+                  <span>Waiting to be made with {figureMaker(figure)}.</span>
+                  <button
+                    type="button"
+                    onClick={() => onRemake(key)}
+                    className="text-xs text-[var(--blue)] underline underline-offset-4"
+                  >
+                    Make it now
+                  </button>
+                </>
+              )}
+            </span>
+          );
+        },
+      }}
+    >
+      {markdown}
+    </ReactMarkdown>
+  );
 }
 
 function InlineError({
@@ -1199,6 +1309,8 @@ export default function App() {
   const [savedDefaultVoice, setSavedDefaultVoice] = useState("");
   const [voiceDefaultBusy, setVoiceDefaultBusy] = useState(false);
   const [voiceDefaultNotice, setVoiceDefaultNotice] = useState<string | null>(null);
+  const [figurePrompts, setFigurePrompts] = useState<Record<string, string>>({});
+  const [figureBusy, setFigureBusy] = useState<string | null>(null);
   const [voicePreviewUrl, setVoicePreviewUrl] = useState("");
   const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
   const [videoIncludeAudio, setVideoIncludeAudio] = useState(false);
@@ -1502,6 +1614,7 @@ export default function App() {
     setPublishNotice(null);
     setMetricsNotice(null);
     setVoiceDefaultNotice(null);
+    setFigurePrompts({});
     setVoicePreviewUrl((previous) => {
       if (previous) URL.revokeObjectURL(previous);
       return "";
@@ -1643,7 +1756,10 @@ export default function App() {
     const runActive =
       ["queued", "researching", "drafting", "seo_review"].includes(detail?.status ?? "") ||
       (detail?.status === "research_accepted" && !detail?.article && !detail?.error);
-    if (!runActive && !videoActive && !audioActive) return;
+    const figuresActive = (detail?.figures ?? []).some(
+      (figure) => figure.status === "generating",
+    );
+    if (!runActive && !videoActive && !audioActive && !figuresActive) return;
     const timer = setInterval(() => {
       loadDetail(selectedId).catch(() => undefined);
     }, 1200);
@@ -1656,6 +1772,7 @@ export default function App() {
     detail?.article,
     detail?.video?.status,
     detail?.audio?.status,
+    detail?.figures,
     loadDetail,
   ]);
 
@@ -2297,6 +2414,31 @@ export default function App() {
     }
   }
 
+  // Make a figure again: image figures can take a reworded prompt, Manim ones redraw.
+  async function remakeFigure(key: string) {
+    if (selectedId === null || figureBusy) return;
+    const runId = selectedId;
+    const figure = detail?.figures?.find((item) => item.key === key);
+    const edited = figurePrompts[key];
+    const prompt =
+      figure?.engine === "image" && edited !== undefined && edited.trim() !== figure.prompt
+        ? edited.trim()
+        : null;
+    setFigureBusy(key);
+    setError(null);
+    try {
+      await api(`/api/v1/runs/${runId}/figures/${key}/regenerate`, {
+        method: "POST",
+        body: JSON.stringify({ prompt }),
+      });
+      await loadDetail(runId);
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setFigureBusy(null);
+    }
+  }
+
   // Hear a short sample of the picked voice before committing to a full narration.
   async function previewVoice() {
     if (!audioVoice || voicePreviewBusy) return;
@@ -2392,6 +2534,8 @@ export default function App() {
           video_attached?: boolean;
           video_reused?: boolean;
           video_note?: string;
+          figures_attached?: number;
+          figure_note?: string;
           learning_weight?: number | null;
           learning_source?: string | null;
         }
@@ -2434,6 +2578,12 @@ export default function App() {
           } else if (attachVideo && result?.video_note) {
             bits.push(result.video_note);
           }
+          if (result?.figures_attached) {
+            bits.push(
+              `${result.figures_attached === 1 ? "1 figure" : `${result.figures_attached} figures`} uploaded with the post.`,
+            );
+          }
+          if (result?.figure_note) bits.push(result.figure_note);
           if (result?.learning_weight != null) {
             bits.push(
               `Publishing recorded as a learning signal (weight ${Number(result.learning_weight).toFixed(2)}, ${result.learning_source}).`,
@@ -3894,7 +4044,12 @@ export default function App() {
                                     </button>
                                   </div>
                                   <div className="text-[17px] leading-8 text-[var(--body)] [&_a]:text-[var(--blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--blue)] [&_blockquote]:pl-4 [&_code]:font-mono [&_code]:text-sm [&_h1]:serif [&_h1]:mt-4 [&_h1]:text-3xl [&_h2]:serif [&_h2]:mt-3 [&_h2]:text-2xl [&_h3]:mt-4 [&_h3]:text-lg [&_li]:my-1 [&_ol]:my-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-3 [&_ul]:my-3 [&_ul]:list-disc [&_ul]:pl-6">
-                                    <ReactMarkdown>{secMarkdown}</ReactMarkdown>
+                                    <ArticleMarkdown
+                                      markdown={secMarkdown}
+                                      runId={detail.id}
+                                      figures={detail.figures ?? []}
+                                      onRemake={(key) => void remakeFigure(key)}
+                                    />
                                   </div>
                                   {isSelected ? (
                                     <div
@@ -3915,13 +4070,107 @@ export default function App() {
                             }
                             className="mt-4 max-w-[68ch] text-[17px] leading-8 text-[var(--body)] [&_a]:text-[var(--blue)] [&_a]:underline [&_blockquote]:border-l-2 [&_blockquote]:border-[var(--blue)] [&_blockquote]:pl-4 [&_code]:font-mono [&_code]:text-sm [&_h1]:serif [&_h1]:mt-8 [&_h1]:text-3xl [&_h2]:serif [&_h2]:mt-8 [&_h2]:text-2xl [&_h3]:mt-6 [&_h3]:text-lg [&_li]:my-1 [&_ol]:my-4 [&_ol]:list-decimal [&_ol]:pl-6 [&_p]:my-4 [&_ul]:my-4 [&_ul]:list-disc [&_ul]:pl-6"
                           >
-                            <ReactMarkdown>{draftMarkdown}</ReactMarkdown>
+                            <ArticleMarkdown
+                              markdown={draftMarkdown}
+                              runId={detail.id}
+                              figures={detail.figures ?? []}
+                              onRemake={(key) => void remakeFigure(key)}
+                            />
                           </div>
                         )}
                         {detail.article.summary ? (
                           <p className="mt-6 max-w-[62ch] border-t border-[var(--rule)] pt-4 text-sm text-[var(--muted)]">
                             {detail.article.summary}
                           </p>
+                        ) : null}
+                        {(detail.figures ?? []).length ? (
+                          <section
+                            aria-label="Figures"
+                            className="mt-4 max-w-[68ch] border-t border-[var(--rule)] pt-4"
+                          >
+                            <h2 className="text-sm text-[var(--muted)]">Figures</h2>
+                            <p className="mt-1 text-xs text-[var(--muted)]">
+                              The drafter asked for these. Pictures come from the image model;
+                              anything with numbers or maths is drawn with Manim.
+                            </p>
+                            <ul className="mt-3 space-y-3">
+                              {(detail.figures ?? []).map((figure) => {
+                                const working =
+                                  figure.status === "generating" || figureBusy === figure.key;
+                                return (
+                                  <li
+                                    key={figure.key}
+                                    className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
+                                  >
+                                    <div className="flex flex-wrap items-baseline justify-between gap-2">
+                                      <span className="text-sm text-[var(--ink)]">
+                                        {figure.alt || figure.key}
+                                      </span>
+                                      <span className="text-xs text-[var(--muted)]">
+                                        {figure.engine === "manim"
+                                          ? "Drawn with Manim"
+                                          : `Image model ${figure.model || "pending"}`}
+                                        {figure.status === "ready"
+                                          ? ""
+                                          : figure.status === "failed"
+                                            ? ", failed"
+                                            : figure.status === "generating"
+                                              ? ", being made"
+                                              : ", waiting"}
+                                      </span>
+                                    </div>
+                                    {figure.status === "failed" && figure.error ? (
+                                      <InlineError className="mt-2" message={figure.error} />
+                                    ) : null}
+                                    {figure.engine === "image" ? (
+                                      <label className="mt-2 block text-xs text-[var(--muted)]">
+                                        Prompt for {figure.key}
+                                        <textarea
+                                          rows={2}
+                                          value={figurePrompts[figure.key] ?? figure.prompt}
+                                          onChange={(event) =>
+                                            setFigurePrompts((prompts) => ({
+                                              ...prompts,
+                                              [figure.key]: event.target.value,
+                                            }))
+                                          }
+                                          className="mt-1 w-full resize-y rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-3 py-2 text-sm leading-6 text-[var(--ink)]"
+                                        />
+                                      </label>
+                                    ) : null}
+                                    <div className="mt-2 flex flex-wrap items-center gap-3 text-xs">
+                                      <button
+                                        type="button"
+                                        onClick={() => void remakeFigure(figure.key)}
+                                        disabled={working}
+                                        className="rounded-full border border-[var(--rule)] bg-[var(--paper)] px-3 py-1 text-[var(--ink)] disabled:opacity-40"
+                                      >
+                                        {working
+                                          ? "Making…"
+                                          : figure.engine === "manim"
+                                            ? `Draw ${figure.key} again`
+                                            : `Make ${figure.key} again`}
+                                      </button>
+                                      {figure.status === "ready" && figure.has_file ? (
+                                        <a
+                                          href={figureUrl(detail.id, figure, true)}
+                                          download
+                                          className="text-[var(--blue)] underline underline-offset-4"
+                                        >
+                                          Download {figure.key}
+                                        </a>
+                                      ) : null}
+                                      {figure.cost_usd ? (
+                                        <span className="text-[var(--muted)]">
+                                          ${figure.cost_usd.toFixed(3)}
+                                        </span>
+                                      ) : null}
+                                    </div>
+                                  </li>
+                                );
+                              })}
+                            </ul>
+                          </section>
                         ) : null}
                         {detail.brief ? (
                           <div className="mt-4 border-t border-[var(--rule)] pt-4">

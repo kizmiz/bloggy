@@ -46,6 +46,7 @@ from bloggy.core.repositories import (
     BriefRepository,
     EventRepository,
     FeedbackRepository,
+    FigureRepository,
     JobRepository,
     PerformanceRepository,
     ProfileRepository,
@@ -60,6 +61,8 @@ from bloggy.core.repositories import (
     audio_to_dict,
     brief_to_dict,
     feedback_to_dict,
+    figure_spec,
+    figure_to_dict,
     infer_feedback_stage,
     metric_to_dict,
     profile_to_dict,
@@ -85,7 +88,9 @@ from bloggy.services.export import (
     display_markdown,
     embed_storyboard,
     extract_structured_data,
+    figure_keys_in,
     render_article_document,
+    resolve_figure_refs,
     strip_script_blocks,
     strip_storyboard_fence,
 )
@@ -417,6 +422,9 @@ class ResearchService:
         self._parallel_limit = limit
         self._research_sem = threading.BoundedSemaphore(limit)
         self._draft_sem = threading.BoundedSemaphore(limit)
+        # Called with the run id once a draft is saved; the app wires the figure service
+        # here so the images the drafter asked for get made.
+        self.on_article_ready: Callable[[int], None] | None = None
 
     # ---- creation -------------------------------------------------------
 
@@ -1345,7 +1353,15 @@ class ResearchService:
             if run_config.get("redraft"):
                 existing_article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if existing_article is not None:
-                    redraft_previous = {"markdown": existing_article.markdown}
+                    redraft_previous = {
+                        "markdown": existing_article.markdown,
+                        "figures": [
+                            figure_spec(row)
+                            for row in FigureRepository(session, self.tenant_id).list_for_run(
+                                run_id
+                            )
+                        ],
+                    }
                     existing_blocks = {
                         str(block.get("id")): str(block.get("heading") or "")
                         for block in (existing_article.blocks or [])
@@ -1601,7 +1617,10 @@ class ResearchService:
                     sources=sources,
                     profile=profile_dict,
                     config=self.config,
-                    previous={"markdown": current.markdown},
+                    previous={
+                        "markdown": current.markdown,
+                        "figures": [figure.model_dump() for figure in current.figures],
+                    },
                     seo_notes=[issue.model_dump() for issue in blocking],
                     system_prompt=system_text,
                     known_scopes=known_scopes,
@@ -1613,6 +1632,16 @@ class ResearchService:
                 revision.category = current.category
             if not revision.tags:
                 revision.tags = current.tags
+            # A revision that still places a figure but forgot to list it keeps the request.
+            listed = {figure.id for figure in revision.figures}
+            revision.figures = [
+                *revision.figures,
+                *(
+                    figure
+                    for figure in current.figures
+                    if figure.id not in listed and figure.id in figure_keys_in(revision.markdown)
+                ),
+            ]
             current = revision
             self._record_agent(run_id, "drafter", revision_usage)
             with session_scope() as session:
@@ -1675,12 +1704,33 @@ class ResearchService:
                 JobRepository(session, self.tenant_id).update(
                     job_row, status="completed", progress=100
                 )
+            # Only figures the article actually places are made, up to the configured cap.
+            placed = figure_keys_in(current.markdown)
+            figure_specs = [
+                figure.model_dump()
+                for figure in sorted(
+                    (figure for figure in current.figures if figure.id in placed),
+                    key=lambda figure: placed.index(figure.id),
+                )
+            ][: max(0, self.config.defaults.max_figures)]
+            pending_figures = FigureRepository(session, self.tenant_id).sync_specs(
+                run_id, article.id, figure_specs
+            )
             EventRepository(session, self.tenant_id).append(
                 "article.ready",
                 entity="run",
                 entity_id=str(run_id),
-                payload={"title": article.title, "blocks": len(blocks)},
+                payload={
+                    "title": article.title,
+                    "blocks": len(blocks),
+                    "figures": len(figure_specs),
+                },
             )
+        if pending_figures and self.on_article_ready is not None:
+            try:
+                self.on_article_ready(run_id)
+            except Exception:  # noqa: BLE001 - figures must not undo a finished draft
+                log.exception("Starting figures failed for run %s", run_id)
 
     def _fail_draft(self, run_id: int, job_id: int, exc: Exception) -> None:
         with session_scope() as session:
@@ -2878,8 +2928,21 @@ class ResearchService:
                 for row in rows
             ]
 
+    def _ready_figure_files(self, session, run_id: int) -> dict[str, tuple[str, str]]:
+        """Finished figures as {key: (bundle path, asset key)}."""
+        files: dict[str, tuple[str, str]] = {}
+        for row in FigureRepository(session, self.tenant_id).list_for_run(run_id):
+            if row.status == "ready" and row.asset_key and self.assets.exists(row.asset_key):
+                ext = row.asset_key.rsplit(".", 1)[-1].lower()
+                files[row.key] = (f"figures/{row.key}.{ext}", row.asset_key)
+        return files
+
     def export_article(self, run_id: int) -> str:
-        """Render the article as a Markdown document with YAML frontmatter."""
+        """Render the article as a Markdown document with YAML frontmatter.
+
+        Finished figures point at ``figures/<key>.<ext>`` (the bundle ships those files);
+        figures with no image yet are left out rather than shipped as broken links.
+        """
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -2887,7 +2950,13 @@ class ResearchService:
             article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
             if article is None:
                 raise NotFound(f"Run {run_id} has no article yet")
-            return render_article_document(article_to_dict(article))
+            article_dict = article_to_dict(article)
+            figure_files = self._ready_figure_files(session, run_id)
+        article_dict["markdown"] = resolve_figure_refs(
+            article_dict.get("markdown") or "",
+            {key: path for key, (path, _) in figure_files.items()},
+        )
+        return render_article_document(article_dict)
 
     def export_bundle(self, run_id: int) -> bytes:
         """Build a zip bundle with the article, storyboard, metadata, narration and video."""
@@ -2963,7 +3032,12 @@ class ResearchService:
                 for ref in references
                 if ref.asset_key
             ]
+            figure_files = self._ready_figure_files(session, run_id)
 
+        article_dict["markdown"] = resolve_figure_refs(
+            article_dict.get("markdown") or "",
+            {key: path for key, (path, _) in figure_files.items()},
+        )
         document = render_article_document(article_dict)
         storyboard = article_dict.get("storyboard") or {}
         subtitles_srt = render_srt(storyboard)
@@ -3016,6 +3090,9 @@ class ResearchService:
                 if self.assets.exists(asset_key):
                     with self.assets.open(asset_key) as handle:
                         archive.writestr(f"references/{filename}", handle.read())
+            for path, asset_key in figure_files.values():
+                with self.assets.open(asset_key) as handle:
+                    archive.writestr(path, handle.read())
         return buffer.getvalue()
 
     def delete_run(self, run_id: int) -> dict:
@@ -3199,6 +3276,10 @@ class ResearchService:
             "brief": brief_to_dict(brief) if brief else None,
             "instructions": instruction_data,
             "article": article_data,
+            "figures": [
+                figure_to_dict(row)
+                for row in FigureRepository(session, self.tenant_id).list_for_run(run.id)
+            ],
             "video": video_data,
             "audio": audio_data,
             "publication": publication_data,

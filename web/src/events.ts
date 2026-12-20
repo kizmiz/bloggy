@@ -162,6 +162,15 @@ export function describeEvent(
       return withReason("Video failed", error);
     case "video.cancelled":
       return "Video render cancelled";
+    case "figure.ready": {
+      const key = str(payload.key);
+      const by = str(payload.engine) === "manim" ? "drawn with Manim" : "generated";
+      return key ? `Figure ${key} ${by}` : "Figure ready";
+    }
+    case "figure.failed": {
+      const key = str(payload.key);
+      return withReason(key ? `Figure ${key} failed` : "Figure failed", error);
+    }
     default: {
       const message = str(payload.message);
       return message || humanize(event.type);

@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 
 from bloggy.api.deps import (
     get_audio_service,
+    get_figure_service,
     get_performance_service,
     get_research_service,
     get_session,
@@ -37,6 +38,7 @@ from bloggy.core.repositories import (
 )
 from bloggy.core.secrets import get_key
 from bloggy.services.audio import AudioService
+from bloggy.services.figures import FigureService
 from bloggy.services.performance import PerformanceService
 from bloggy.services.research import (
     InvalidState,
@@ -1212,6 +1214,60 @@ def audio_file(
             path,
             media_type,
             filename=f"{_download_stem(run_id, tenant)}-narration.{ext}",
+            disposition="attachment",
+            request=request,
+        )
+    return _asset_response(path, media_type, request=request)
+
+
+class FigureRegenerateRequest(BaseModel):
+    prompt: str | None = None
+
+
+@router.get("/api/v1/runs/{run_id}/figures")
+def list_figures(
+    run_id: int,
+    service: FigureService = Depends(get_figure_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    return {"figures": service.list(run_id)}
+
+
+@router.post("/api/v1/runs/{run_id}/figures/{key}/regenerate")
+def regenerate_figure(
+    run_id: int,
+    key: str,
+    body: FigureRegenerateRequest | None = None,
+    service: FigureService = Depends(get_figure_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.regenerate(run_id, key, prompt=body.prompt if body else None)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+
+
+@router.get("/api/v1/runs/{run_id}/figures/{key}/file")
+def figure_file(
+    run_id: int,
+    key: str,
+    request: Request,
+    download: bool = False,
+    service: FigureService = Depends(get_figure_service),
+    tenant: str = Depends(require_auth),
+) -> Response:
+    try:
+        path, media_type = service.file_path(run_id, key)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    if download:
+        ext = path.rsplit(".", 1)[-1]
+        return _asset_response(
+            path,
+            media_type,
+            filename=f"{_download_stem(run_id, tenant)}-{key}.{ext}",
             disposition="attachment",
             request=request,
         )

@@ -108,6 +108,7 @@ def run_init(
     model: str | None = None,
     api_key: str | None = None,
     decision_model: str | None = None,
+    image_model: str | None = None,
     openrouter_api_key: str | None = None,
     logfire_token: str | None = None,
     tts_provider: str | None = None,
@@ -458,6 +459,8 @@ def run_init(
     config.search_provider = search_provider
     if decision_model is not None:
         config.decision_model = decision_model.strip()
+    if image_model is not None and image_model.strip():
+        config.image_model = image_model.strip()
     config.tts_provider = tts_provider or config.tts_provider
     if tts_voice is not None:
         config.tts_voice = tts_voice or None
@@ -526,6 +529,11 @@ def run_init(
     else:
         learning = "heuristic weights (set OPENROUTER_API_KEY for decision model)"
     typer.echo(f"  learning   {learning}")
+    typer.echo(
+        f"  figures    {config.image_model} via OpenRouter, or Manim"
+        if get_key("openrouter")
+        else "  figures    Manim only (set OPENROUTER_API_KEY for image generation)"
+    )
     typer.echo(
         "  tracing    logfire" if get_key("logfire") else "  tracing    off (no Logfire token)"
     )
