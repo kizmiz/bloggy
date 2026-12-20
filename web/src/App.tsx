@@ -1231,7 +1231,7 @@ function BriefScopeForm({
       <button
         onClick={onSave}
         disabled={busy}
-        className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-xs text-[var(--body)] disabled:opacity-40"
+        className="btn-primary rounded-full px-3 py-1.5 text-xs disabled:opacity-40"
       >
         Save scopes
       </button>
@@ -5353,7 +5353,7 @@ export default function App() {
                               <button
                                 onClick={() => decideArticle("reject")}
                                 disabled={busy}
-                                className="rounded-full btn-danger rounded-full px-5 py-2 text-sm disabled:opacity-40"
+                                className="btn-danger rounded-full px-5 py-2 text-sm disabled:opacity-40"
                               >
                                 Reject article
                               </button>
@@ -5367,7 +5367,7 @@ export default function App() {
                                 !draftReasons.length &&
                                 !draftComment.trim())
                             }
-                            className="rounded-full border border-[var(--rule)] px-4 py-2 text-sm text-[var(--body)] hover:border-[var(--ink)] hover:text-[var(--ink)] disabled:opacity-40"
+                            className="btn-primary rounded-full px-4 py-2 text-sm disabled:opacity-40"
                           >
                             Save draft feedback
                           </button>
@@ -5381,7 +5381,7 @@ export default function App() {
                               }
                               disabled={busy || (!draftComment.trim() && !draftCategories.length)}
                               title="The drafter adds what you wrote and keeps the rest as it is"
-                              className="rounded-full border border-[var(--rule)] px-4 py-2 text-sm text-[var(--body)] hover:border-[var(--ink)] hover:text-[var(--ink)] disabled:opacity-40"
+                              className="btn-primary rounded-full px-4 py-2 text-sm disabled:opacity-40"
                             >
                               Redraft with this addition
                             </button>
@@ -5473,7 +5473,7 @@ export default function App() {
                             <button
                               onClick={() => decide("reject")}
                               disabled={busy}
-                              className="rounded-full btn-danger rounded-full px-5 py-2 text-sm disabled:opacity-40"
+                              className="btn-danger rounded-full px-5 py-2 text-sm disabled:opacity-40"
                             >
                               Reject research
                             </button>
@@ -5486,7 +5486,7 @@ export default function App() {
                                 !researchReasons.length &&
                                 !researchComment.trim())
                             }
-                            className="rounded-full border border-[var(--rule)] px-4 py-2 text-sm text-[var(--body)] hover:border-[var(--ink)] hover:text-[var(--ink)] disabled:opacity-40"
+                            className="btn-primary rounded-full px-4 py-2 text-sm disabled:opacity-40"
                           >
                             Save research feedback
                           </button>
