@@ -259,6 +259,14 @@ type Digest = {
     ctr: number | null;
   }[];
   pending_proposals: Proposal[];
+  metrics_schedule?: {
+    every_hours: number;
+    enabled: boolean;
+    last_at: string | null;
+    last_auto: boolean;
+    next_at: string | null;
+    due: boolean;
+  };
   learning?: {
     recent: {
       id: number;
@@ -6225,6 +6233,21 @@ export default function App() {
                   </span>
                 )}
               </div>
+              {wpStatus?.connected && digest?.metrics_schedule ? (
+                <p className="mt-2 text-xs text-[var(--muted)]">
+                  {digest.metrics_schedule.enabled
+                    ? `Stats refresh by themselves every ${digest.metrics_schedule.every_hours} hours.`
+                    : "Automatic stats refresh is off."}
+                  {digest.metrics_schedule.last_at
+                    ? ` Last refresh ${formatWhen(digest.metrics_schedule.last_at)}${
+                        digest.metrics_schedule.last_auto ? " (automatic)" : ""
+                      }.`
+                    : ""}
+                  {digest.metrics_schedule.enabled && digest.metrics_schedule.next_at
+                    ? ` Next around ${formatWhen(digest.metrics_schedule.next_at)}.`
+                    : ""}
+                </p>
+              ) : null}
               {metricsSweep?.results.some((row) => !row.ok) ? (
                 <ul className="mt-2 space-y-1">
                   {metricsSweep.results

@@ -32,7 +32,7 @@ from bloggy.providers.tts import (
     Voice,
     capabilities_for,
 )
-from bloggy.providers.wordpress import WordPressClient
+from bloggy.providers.wordpress import WordPressClient, WordPressError
 from bloggy.services.audio import AudioService
 from bloggy.services.performance import PerformanceService
 from bloggy.services.prompts import PromptStore
@@ -1995,3 +1995,107 @@ def test_file_stem_names_downloads_after_the_article() -> None:
         4,
     ) == "how-decision-trees-work-entropy-vs-gini-worked-by-hand"
     assert file_stem("The", 8) == "the"
+
+
+def test_stats_refresh_on_a_schedule_for_live_posts(db: str) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    research = _research(db)
+    live_run = _drafted_run(db, research)
+    wp = FakeWordPress(metrics={"views": 50, "clicks": 2, "impressions": 200})
+    config = _config(metrics_refresh_hours=12)
+    config.wordpress_url = "https://site.example"
+    config.wordpress_username = "editor"
+    service = PerformanceService(
+        config=config,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: wp,
+    )
+    # Nothing live yet: nothing to pull.
+    assert service.metrics_schedule()["due"] is False
+    service.publish(live_run, target="wordpress", mode="publish")
+    # A live post that was never measured is due straight away.
+    first = service.metrics_schedule()
+    assert first["due"] is True and first["last_at"] is None
+
+    service.refresh_all_metrics(auto=True)
+    after = service.metrics_schedule()
+    assert after["due"] is False and after["last_auto"] is True
+    next_at = datetime.fromisoformat(after["next_at"])
+    last_at = datetime.fromisoformat(after["last_at"])
+    assert next_at - last_at == timedelta(hours=12)
+    # Twelve hours later the next pull is due.
+    assert service.metrics_schedule(now=next_at + timedelta(minutes=1))["due"] is True
+    assert service.digest()["metrics_schedule"]["every_hours"] == 12
+
+    # Turning it off stops the timer from pulling.
+    service.config.defaults.metrics_refresh_hours = 0
+    off = service.metrics_schedule(now=datetime.now(UTC) + timedelta(days=2))
+    assert off["enabled"] is False and off["due"] is False
+
+
+def test_metrics_fall_back_to_jetpack_stats_when_the_plugin_is_missing() -> None:
+    routes_index = {
+        "routes": {
+            "/jetpack/v4/stats-app/sites/213961192/stats/(?P<resource>[\\-\\w]+)": {},
+            "/jetpack/v4/stats-app/sites/213961192/posts/(?P<resource_id>[\\d]+)": {},
+        }
+    }
+    post_stats = {
+        "date": "2026-12-20",
+        "years": {"2026": {"11": 12, "12": 40}},
+        "like_count": 3,
+        "discussion": {"comment_count": 2},
+    }
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.path)
+        if request.url.path == "/wp-json/bloggy/v1/stats/7":
+            return httpx.Response(404, json={"code": "rest_no_route"})
+        if request.url.path == "/wp-json/jetpack/v4/stats-app":
+            return httpx.Response(200, json=routes_index)
+        if request.url.path == "/wp-json/jetpack/v4/stats-app/sites/213961192/stats/post/7":
+            return httpx.Response(200, json=post_stats)
+        return httpx.Response(404, json={})
+
+    client = WordPressClient(
+        "https://site.example",
+        "editor",
+        "app-pass",
+        client=httpx.Client(transport=httpx.MockTransport(handler)),
+    )
+    stats = client.fetch_metrics(7)
+    assert stats is not None
+    assert stats["views"] == 52 and stats["likes"] == 3 and stats["comments"] == 2
+    assert stats["source"] == "jetpack"
+    assert "/wp-json/bloggy/v1/stats/7" in seen
+    assert "/wp-json/jetpack/v4/stats-app/sites/213961192/stats/post/7" in seen
+
+    # A site with neither source returns None (metrics stay manual).
+    bare = WordPressClient(
+        "https://site.example",
+        "editor",
+        "app-pass",
+        client=httpx.Client(
+            transport=httpx.MockTransport(lambda request: httpx.Response(404, json={}))
+        ),
+    )
+    assert bare.fetch_metrics(7) is None
+
+    # Jetpack refusing the sign-in says so plainly instead of claiming no analytics exist.
+    def refusing(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/wp-json/jetpack/v4/stats-app":
+            return httpx.Response(200, json=routes_index)
+        if request.url.path.endswith("/stats/post/7"):
+            return httpx.Response(403, json={"code": "rest_forbidden", "message": "Sorry"})
+        return httpx.Response(404, json={})
+
+    denied = WordPressClient(
+        "https://site.example",
+        "editor",
+        "app-pass",
+        client=httpx.Client(transport=httpx.MockTransport(refusing)),
+    )
+    with pytest.raises(WordPressError, match="Jetpack Stats on this site refused"):
+        denied.fetch_metrics(7)

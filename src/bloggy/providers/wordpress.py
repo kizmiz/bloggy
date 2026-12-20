@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import html
+import re
 from typing import Any
 
 import httpx
@@ -431,10 +432,93 @@ class WordPressClient:
         return {"id": media_id, "source_url": source_url}
 
     def fetch_metrics(self, post_id: int) -> dict[str, Any] | None:
-        """Optional read-only stats endpoint; returns None when the site has no plugin."""
+        """Per-post views: the Bloggy stats plugin first, then Jetpack Stats if present.
+
+        Returns None when the site offers neither, so the editor records metrics by hand.
+        """
         try:
             response = self._request("GET", f"/wp-json/bloggy/v1/stats/{post_id}")
+            body = self._json(response)
+            if isinstance(body, dict):
+                return body
+        except WordPressError:
+            pass
+        return self._jetpack_stats(post_id)
+
+    def _jetpack_stats(self, post_id: int) -> dict[str, Any] | None:
+        """Jetpack Stats through the site's own REST proxy (works on WordPress.com sites).
+
+        Jetpack exposes its stats dashboard API under /wp-json/jetpack/v4/stats-app with
+        the site id in the route; `stats/post/{post_id}` returns that post's views.
+        """
+        try:
+            index = self._json(self._request("GET", "/wp-json/jetpack/v4/stats-app"))
         except WordPressError:
             return None
-        body = self._json(response)
-        return body if isinstance(body, dict) else None
+        routes = index.get("routes") if isinstance(index, dict) else None
+        if not isinstance(routes, dict):
+            return None
+        site_id = ""
+        for route in routes:
+            found = re.search(r"sites/(\d+)/stats/", str(route))
+            if found:
+                site_id = found.group(1)
+                break
+        if not site_id:
+            return None
+        try:
+            body = self._json(
+                self._request(
+                    "GET",
+                    f"/wp-json/jetpack/v4/stats-app/sites/{site_id}/stats/post/{post_id}",
+                )
+            )
+        except WordPressError as exc:
+            text = str(exc)
+            if text.startswith("WordPress 404"):
+                return None
+            if _is_auth_refusal(exc) or "not allowed" in text.lower():
+                raise WordPressError(
+                    "Jetpack Stats on this site refused the saved sign-in. Sign in again in "
+                    "Connectors, or install the Bloggy stats plugin.",
+                    body=getattr(exc, "body", None),
+                ) from exc
+            raise
+        return parse_jetpack_post_stats(body)
+
+
+def _sum_numbers(node: Any) -> int:
+    if isinstance(node, dict):
+        return sum(_sum_numbers(value) for value in node.values())
+    if isinstance(node, list):
+        return sum(_sum_numbers(value) for value in node)
+    if isinstance(node, (int, float)) and not isinstance(node, bool):
+        return int(node)
+    return 0
+
+
+def parse_jetpack_post_stats(body: Any) -> dict[str, Any] | None:
+    """Turn a Jetpack `stats/post/{id}` response into Bloggy's metrics shape.
+
+    Jetpack reports views grouped by year/month (`years`) or by week/day (`weeks`); the
+    post's views are their sum. Jetpack has no clicks or impressions, so those stay 0.
+    """
+    if not isinstance(body, dict):
+        return None
+    views = body.get("views")
+    if not isinstance(views, (int, float)) or isinstance(views, bool):
+        years = body.get("years")
+        weeks = body.get("weeks")
+        views = _sum_numbers(years) if years else _sum_numbers(weeks)
+    discussion = body.get("discussion")
+    comments = (
+        int(discussion.get("comment_count") or 0) if isinstance(discussion, dict) else 0
+    )
+    return {
+        "views": int(views or 0),
+        "clicks": 0,
+        "impressions": 0,
+        "likes": int(body.get("like_count") or 0),
+        "comments": comments,
+        "source": "jetpack",
+    }

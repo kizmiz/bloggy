@@ -5,7 +5,9 @@ from __future__ import annotations
 import html as html_lib
 import logging
 import shutil
+import threading
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -1194,13 +1196,17 @@ class PerformanceService:
         client = self._wordpress_client()
         try:
             stats = client.fetch_metrics(post_id)
+        except WordPressError as exc:
+            raise InvalidState(str(exc)) from exc
         finally:
             close = getattr(client, "close", None)
             if close is not None:
                 close()
         if not stats:
             raise InvalidState(
-                "WordPress analytics are not available on this site; record metrics manually."
+                "WordPress analytics are not available on this site: install the Bloggy "
+                "stats plugin (wordpress/bloggy-stats.php) or use a Jetpack-connected site, "
+                "or record metrics manually."
             )
         return self.record_metrics(
             run_id,
@@ -1213,7 +1219,60 @@ class PerformanceService:
             raw=stats,
         )
 
-    def refresh_all_metrics(self) -> dict:
+    # ---- scheduled stats ---------------------------------------------------
+
+    def metrics_schedule(self, now: datetime | None = None) -> dict[str, Any]:
+        """When stats were last pulled, and when the next automatic pull is due."""
+        if self._config_is_default:
+            self.config = load_config()
+        hours = float(self.config.defaults.metrics_refresh_hours or 0)
+        now = now or datetime.now(UTC)
+        with session_scope() as session:
+            last = EventRepository(session, self.tenant_id).latest_of_types(
+                ("metrics.refreshed",)
+            )
+            last_at = last.created_at if last is not None else None
+            last_auto = bool((last.payload or {}).get("auto")) if last is not None else False
+            has_posts = bool(
+                PublicationRepository(session, self.tenant_id).published_wordpress_run_ids()
+            )
+        if last_at is not None and last_at.tzinfo is None:
+            last_at = last_at.replace(tzinfo=UTC)
+        connected = bool(self.config.wordpress_url or self.config.wordpress_mode == "cli")
+        enabled = hours > 0
+        next_at = (last_at + timedelta(hours=hours)) if (enabled and last_at) else None
+        due = enabled and connected and has_posts and (next_at is None or next_at <= now)
+        return {
+            "every_hours": hours,
+            "enabled": enabled,
+            "last_at": last_at.isoformat() if last_at else None,
+            "last_auto": last_auto,
+            "next_at": next_at.isoformat() if next_at else None,
+            "due": due,
+        }
+
+    def start_metrics_scheduler(self, *, check_every_s: float = 300.0) -> bool:
+        """Pull stats for live posts on a timer, in the background."""
+        if getattr(self, "_scheduler", None) is not None:
+            return False
+        stop = threading.Event()
+
+        def loop() -> None:
+            while not stop.wait(check_every_s if self._scheduler_ran else 30.0):
+                self._scheduler_ran = True
+                try:
+                    if self.metrics_schedule()["due"]:
+                        self.refresh_all_metrics(auto=True)
+                except Exception:  # noqa: BLE001 - the timer must keep running
+                    log.exception("Scheduled stats refresh failed")
+
+        self._scheduler_ran = False
+        self._scheduler_stop = stop
+        self._scheduler = threading.Thread(target=loop, daemon=True, name="metrics-scheduler")
+        self._scheduler.start()
+        return True
+
+    def refresh_all_metrics(self, *, auto: bool = False) -> dict:
         """Pull WordPress stats for every live post and feed changes into the learning loop."""
         with session_scope() as session:
             run_ids = PublicationRepository(
@@ -1257,7 +1316,10 @@ class PerformanceService:
         with session_scope() as session:
             EventRepository(session, self.tenant_id).append(
                 "metrics.refreshed",
-                payload={k: v for k, v in summary.items() if k != "results"},
+                payload={
+                    **{k: v for k, v in summary.items() if k != "results"},
+                    "auto": auto,
+                },
             )
         return summary
 
@@ -1552,6 +1614,7 @@ class PerformanceService:
                     "fragment_count": len(active_fragments),
                     "last_commit": last_commit,
                 },
+                "metrics_schedule": self.metrics_schedule(),
             }
 
     def _record_agent(self, run_id: int, agent: str, usage: dict[str, Any]) -> None:

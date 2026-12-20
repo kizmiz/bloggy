@@ -224,6 +224,9 @@ def create_app() -> FastAPI:
     figure_service.recover_incomplete()
     performance_service = PerformanceService()
     app.state.performance_service = performance_service
+    if not os.environ.get("BLOGGY_DISABLE_SCHEDULER"):
+        # Views from live posts feed the learning loop without anyone clicking Refresh.
+        performance_service.start_metrics_scheduler()
     telegram_service = TelegramService(
         research=service,
         video=video_service,

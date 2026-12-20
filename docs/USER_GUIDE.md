@@ -225,9 +225,13 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   would repeat it. Agents get the same options on the MCP `bloggy_publish` tool
   (`include_audio`, `include_video`).
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
-  `--refresh` reads view counts from WordPress once you install the small
-  `wordpress/bloggy-stats.php` plugin (copy it into `wp-content/mu-plugins/`). It reads Jetpack
-  Stats or a post-views plugin; without it, enter metrics by hand.
+  `--refresh` reads view counts from WordPress: the small `wordpress/bloggy-stats.php` plugin
+  (copy it into `wp-content/mu-plugins/`) when installed, otherwise Jetpack Stats through the
+  site's own REST proxy (works on WordPress.com sites, no plugin needed; views only).
+  Live posts have their stats pulled automatically every 12 hours
+  (`defaults.metrics_refresh_hours`, 0 turns it off), so views feed the learning loop on
+  their own; the Desk shows when the last and next refresh are. Sites with neither source
+  fall back to metrics entered by hand.
 - **Managing editor**: `bloggy proposals generate <run>` compares the article's metrics to the
   cohort and proposes edits with rationale and evidence; `bloggy proposals apply <id>` creates a
   new article version, and `bloggy digest` (or the Desk tab) shows the performance summary.

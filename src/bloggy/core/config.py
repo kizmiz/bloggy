@@ -69,6 +69,9 @@ class Defaults(BaseModel):
     # Figures the drafter asks for are made right after the draft is ready.
     auto_figures: bool = True
     max_figures: int = 3
+    # Live WordPress posts have their stats pulled this often, so views feed the learning
+    # loop without anyone clicking Refresh. 0 turns it off.
+    metrics_refresh_hours: float = 12.0
 
 
 class Config(BaseModel):
