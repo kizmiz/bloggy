@@ -347,6 +347,19 @@ test("init → research accept → draft → feedback → refine → video", asy
   });
   await page.getByRole("tab", { name: "Publish", exact: true }).click();
   await expect(page.getByText(/Since the last publish, the draft changed/)).toBeVisible();
+  // The video about to go on top tells the older draft; the editor hears it before publishing.
+  await expect(
+    page.getByText(
+      "The video was made from an earlier draft; redo it on the Voice and video tab, or leave it off this post.",
+    ),
+  ).toBeVisible();
+  await page.getByRole("tab", { name: "Voice and video" }).click();
+  await expect(
+    page.getByText("Rendered from an earlier draft. Render again so the video matches the article."),
+  ).toBeVisible();
+  await expect(
+    page.getByText(/^Narration was recorded from an earlier draft\./),
+  ).toBeVisible();
 });
 
 test("rejected briefs leave the active list; the sign-in form guides the approval", async ({

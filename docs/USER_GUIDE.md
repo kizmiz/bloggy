@@ -224,7 +224,9 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   so the voice does not play twice (pass `--include-audio` to add it anyway); without the video,
   the voice alone goes on top as the audio player. The Publish view ticks the boxes the same
   way, mirrors what is already live on an updated post, and says in one line exactly what
-  WordPress gets. The Publish view
+  WordPress gets. When a redraft or an applied edit lands after the narration or the render
+  was made, both views say so (`behind_draft` on the run's `audio` and `video`), and the
+  Publish view warns before an out-of-date voice or video goes on top of the post. The Publish view
   also offers the narration as a plain audio file download ("Download the audio file") next to
   the audio-player checkbox. Raw `<script>` or
   JSON-LD blocks a draft may contain are never published; the parsed structured data is in the

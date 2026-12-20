@@ -120,6 +120,7 @@ type Video = {
   has_final: boolean;
   has_thumbnail: boolean;
   has_audio?: boolean;
+  behind_draft?: boolean;
 };
 type AudioTrack = {
   id: number;
@@ -134,6 +135,7 @@ type AudioTrack = {
   error: string | null;
   has_audio: boolean;
   ready_id?: number;
+  behind_draft?: boolean;
 };
 type Publication = {
   id: number;
@@ -3157,14 +3159,18 @@ export default function App() {
   const videoSummary = videoActive
     ? "Rendering now."
     : video?.has_final
-      ? video.has_audio
-        ? "Rendered with the voice-over in sync."
-        : "Rendered without sound. Tick “Sync voice-over audio with video” and render again to add the voice."
+      ? video.behind_draft
+        ? "Rendered from an earlier draft. Render again so the video matches the article."
+        : video.has_audio
+          ? "Rendered with the voice-over in sync."
+          : "Rendered without sound. Tick “Sync voice-over audio with video” and render again to add the voice."
       : audio?.has_audio
         ? "Not rendered yet. The render will use the narration voice."
         : "Not rendered yet.";
   const narrationSummary = audio?.has_audio
-    ? "Narration is ready. Publishing to WordPress puts an audio player at the top of the post."
+    ? audio.behind_draft
+      ? "Narration was recorded from an earlier draft. Generate the script again and synthesize so it matches."
+      : "Narration is ready. Publishing to WordPress puts an audio player at the top of the post."
     : audioActive
       ? "Narration is being recorded."
       : "No narration yet. Record one below to publish with an audio player on top.";
@@ -3199,6 +3205,17 @@ export default function App() {
     : sendsAudio
       ? "WordPress gets the article with the narration player on top."
       : "WordPress gets the article only. The audio and video stay here to download.";
+  const behindParts = [
+    sendsVideo && video?.behind_draft ? "the video" : "",
+    sendsAudio && audio?.behind_draft ? "the narration" : "",
+  ].filter(Boolean);
+  const behindDraftLine = behindParts.length
+    ? `${behindParts.join(" and ").replace(/^./, (c) => c.toUpperCase())} ${
+        behindParts.length > 1 ? "were" : "was"
+      } made from an earlier draft; redo ${behindParts.length > 1 ? "them" : "it"} on the Voice and video tab, or leave ${
+        behindParts.length > 1 ? "them" : "it"
+      } off this post.`
+    : "";
   const publication = detail?.publication ?? null;
   const publicationLine = !publication
     ? "Not published yet."
@@ -4987,6 +5004,11 @@ export default function App() {
                           ) : null}
                           {audio?.has_audio || video?.has_final ? (
                             <p className="mt-2 text-xs text-[var(--muted)]">{publishPackageLine}</p>
+                          ) : null}
+                          {behindDraftLine ? (
+                            <p role="status" className="mt-1 text-xs text-[var(--red)]">
+                              {behindDraftLine}
+                            </p>
                           ) : null}
                         </div>
                         <div className="mt-4 flex flex-wrap items-end gap-2">

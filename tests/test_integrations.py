@@ -247,6 +247,45 @@ def test_narration_notes_reach_the_narrator_and_the_refiner(db: str, home: Path)
     assert "Open the narration with the puzzle" in seen["prompts"][-1]
 
 
+def test_narration_and_video_say_when_the_draft_moved_on(db: str, home: Path) -> None:
+    from datetime import timedelta
+
+    from bloggy.core.repositories import ArticleRepository, VideoRepository
+
+    run_id = _drafted_run(db)
+    assets = LocalAssetStore(home / "assets")
+    service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, config: FakeTTS(),
+        assets=assets,
+    )
+    service.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    _wait_audio(service, run_id, "ready")
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        video = VideoRepository(session).create(run_id, article.id, quality="final")
+        VideoRepository(session).update(
+            video, status="ready", final_key=f"videos/{run_id}/{video.id}/final.mp4"
+        )
+
+    research = _research(db)
+    detail = research.get_run(run_id)
+    assert detail["audio"]["behind_draft"] is False
+    assert detail["video"]["behind_draft"] is False
+
+    # A redraft or applied edit after both were made leaves them telling an older version.
+    with session_scope() as session:
+        repo = ArticleRepository(session)
+        article = repo.get_for_run(run_id)
+        repo.update(article, markdown=article.markdown + "\n\nA new closing paragraph.")
+        article.updated_at = article.updated_at + timedelta(seconds=5)
+        session.commit()
+    detail = research.get_run(run_id)
+    assert detail["audio"]["behind_draft"] is True
+    assert detail["video"]["behind_draft"] is True
+
+
 def test_audio_file_falls_back_to_video_voiceover_without_narration(db: str, home: Path) -> None:
     from bloggy.core.db import session_scope
     from bloggy.core.repositories import ArticleRepository, VideoRepository

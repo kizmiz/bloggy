@@ -3240,6 +3240,22 @@ class ResearchService:
                     "ready_id": fallback_audio.id,
                     "duration_s": fallback_audio.duration_s,
                 }
+        # A redraft or applied edit after the narration or render leaves them telling an older
+        # version of the article; say so before either goes on top of the post.
+        draft_changed_at = article.updated_at if article is not None else None
+
+        def _behind(row) -> bool:  # type: ignore[no-untyped-def]
+            return bool(
+                row is not None
+                and draft_changed_at is not None
+                and row.created_at is not None
+                and draft_changed_at > row.created_at
+            )
+
+        if audio_data is not None and audio_data.get("has_audio"):
+            audio_data["behind_draft"] = _behind(audio_repo.latest_ready_for_run(run.id))
+        if video_data is not None and video_data.get("has_final"):
+            video_data["behind_draft"] = _behind(video_repo.latest_ready_for_run(run.id))
         pub_repo = PublicationRepository(session, self.tenant_id)
         publication = pub_repo.latest_for_run(run.id)
         publication_data = publication_to_dict(publication) if publication else None
