@@ -283,12 +283,16 @@ class WordPressClient:
         category: str | None = None,
         seo: dict[str, Any] | None = None,
         featured_media: int | None = None,
+        date_gmt: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"title": title, "content": content, "status": status}
         if excerpt:
             payload["excerpt"] = excerpt
         if featured_media:
             payload["featured_media"] = int(featured_media)
+        if date_gmt:
+            # With status "future" WordPress publishes the post at this UTC time.
+            payload["date_gmt"] = date_gmt
         tag_ids = [tag_id for tag in (tags or []) if (tag_id := self._resolve_term("tags", tag))]
         if tag_ids:
             payload["tags"] = tag_ids
@@ -320,6 +324,7 @@ class WordPressClient:
         category: str | None = None,
         seo: dict[str, Any] | None = None,
         featured_media: int | None = None,
+        date_gmt: str | None = None,
     ) -> dict[str, Any]:
         payload = self._post_payload(
             title,
@@ -330,6 +335,7 @@ class WordPressClient:
             category=category,
             seo=seo,
             featured_media=featured_media,
+            date_gmt=date_gmt,
         )
         try:
             response = self._request("POST", "/wp-json/wp/v2/posts", json=payload)
@@ -358,6 +364,7 @@ class WordPressClient:
         category: str | None = None,
         seo: dict[str, Any] | None = None,
         featured_media: int | None = None,
+        date_gmt: str | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if title is not None:
@@ -370,6 +377,9 @@ class WordPressClient:
             payload["excerpt"] = excerpt
         if featured_media:
             payload["featured_media"] = int(featured_media)
+        if date_gmt:
+            # With status "future" WordPress publishes the post at this UTC time.
+            payload["date_gmt"] = date_gmt
         tag_ids = [tag_id for tag in (tags or []) if (tag_id := self._resolve_term("tags", tag))]
         if tag_ids:
             payload["tags"] = tag_ids

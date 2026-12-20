@@ -594,7 +594,8 @@ def build_server() -> MCPServer:
             "Publish an article to WordPress or mark it published manually. "
             "include_audio attaches the ready narration as an audio block on top (default: "
             "yes, unless include_video puts a voiced video on top that already carries it); "
-            "include_video also uploads the finished video above it."
+            "include_video also uploads the finished video above it. mode='schedule' with "
+            "publish_at (ISO 8601 date and time) has WordPress publish the post then."
         )
     )
     def bloggy_publish(
@@ -604,6 +605,7 @@ def build_server() -> MCPServer:
         url: str | None = None,
         include_audio: bool | None = None,
         include_video: bool = False,
+        publish_at: str | None = None,
     ) -> dict[str, Any]:
         client.ensure_daemon()
         return client.request(
@@ -615,6 +617,7 @@ def build_server() -> MCPServer:
                 "url": url,
                 "include_audio": include_audio,
                 "include_video": include_video,
+                "publish_at": publish_at,
             },
             timeout=300.0,
         )

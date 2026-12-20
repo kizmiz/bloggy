@@ -2349,3 +2349,123 @@ def test_wordpress_players_carry_a_caption_with_their_running_time() -> None:
     video = _wordpress_video_block("https://s/v.mp4", 7, None, 185.0, True)
     assert "Watch the narrated explainer (3 min).</figcaption>" in video
     assert "Watch the explainer.</figcaption>" in _wordpress_video_block("https://s/v.mp4")
+
+
+def test_scheduled_wordpress_posts_go_live_at_their_time_and_then_teach(db: str) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from bloggy.core.db import session_scope as _session_scope
+    from bloggy.core.repositories import PublicationRepository
+
+    research = _research(db)
+    run_id = _drafted_run(db, research)
+
+    class _SchedulingWordPress(FakeWordPress):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, str, dict]] = []
+
+        def publish(self, title, content, status="draft", **kwargs):
+            self.calls.append(("publish", status, kwargs))
+            return {"id": 42, "link": "https://site.example/post-42", "status": status}
+
+        def update(self, post_id, *, title, content, status, **kwargs):
+            self.calls.append(("update", status, kwargs))
+            return {"id": post_id, "link": "https://site.example/post-42", "status": status}
+
+    wp = _SchedulingWordPress()
+    cfg = _config()
+    cfg.wordpress_url = "https://site.example"
+    cfg.wordpress_username = "editor"
+    perf = PerformanceService(
+        config=cfg, managing_editor=_fake_managing_editor, wordpress_factory=lambda c: wp
+    )
+
+    with pytest.raises(ValueError, match="future"):
+        perf.publish(
+            run_id, mode="schedule", publish_at=datetime.now(UTC) - timedelta(hours=1)
+        )
+    when = (datetime.now(UTC) + timedelta(days=2)).replace(microsecond=0)
+    pub = perf.publish(run_id, mode="schedule", publish_at=when)
+    assert pub["status"] == "scheduled"
+    assert wp.calls[-1][1] == "future"
+    assert wp.calls[-1][2]["date_gmt"] == when.strftime("%Y-%m-%dT%H:%M:%S")
+    detail = research.get_run(run_id)
+    assert detail["publication"]["status"] == "scheduled"
+    # Not live yet: no publishing signal, and the stats sweep leaves it alone.
+    assert not any(f["verdict"] == "published" for f in detail["draft_feedback"])
+    assert perf.promote_due_scheduled() == []
+
+    # Saving changes keeps the post scheduled for the same time.
+    kept = perf.publish(run_id, mode="draft")
+    assert kept["status"] == "scheduled"
+    assert wp.calls[-1][0] == "update" and wp.calls[-1][1] == "future"
+    assert wp.calls[-1][2]["date_gmt"] == when.strftime("%Y-%m-%dT%H:%M:%S")
+
+    # Once the time has passed, Bloggy counts it as published and learns from it.
+    with _session_scope() as session:
+        repo = PublicationRepository(session)
+        row = repo.latest_wordpress_for_run(run_id)
+        repo.update(row, published_at=datetime.now(UTC) - timedelta(minutes=5))
+    assert perf.promote_due_scheduled() == [run_id]
+    detail = research.get_run(run_id)
+    assert detail["publication"]["status"] == "published"
+    assert sum(1 for f in detail["draft_feedback"] if f["verdict"] == "published") == 1
+    assert perf.promote_due_scheduled() == []
+
+    # A live post cannot be scheduled again.
+    with pytest.raises(InvalidState, match="already live"):
+        perf.publish(run_id, mode="schedule", publish_at=when)
+
+
+def test_publishing_a_scheduled_post_now_moves_its_date(db: str) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    research = _research(db)
+    run_id = _drafted_run(db, research)
+    seen: list[tuple[str, dict]] = []
+
+    class _WP(FakeWordPress):
+        def update(self, post_id, *, title, content, status, **kwargs):
+            seen.append((status, kwargs))
+            return {"id": post_id, "link": "https://site.example/post-42", "status": status}
+
+    cfg = _config()
+    cfg.wordpress_url = "https://site.example"
+    cfg.wordpress_username = "editor"
+    perf = PerformanceService(
+        config=cfg, managing_editor=_fake_managing_editor, wordpress_factory=lambda c: _WP()
+    )
+    perf.publish(run_id, mode="schedule", publish_at=datetime.now(UTC) + timedelta(days=1))
+    now_pub = perf.publish(run_id, mode="publish")
+    assert now_pub["status"] == "published"
+    status, kwargs = seen[-1]
+    assert status == "publish" and kwargs["date_gmt"] <= datetime.now(UTC).strftime(
+        "%Y-%m-%dT%H:%M:%S"
+    )
+
+
+def test_wordpress_clients_send_the_schedule_date() -> None:
+    from bloggy.providers.wordpress import WordPressClient
+    from bloggy.providers.wordpress_cli import WordPressCliClient
+
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": 9, "link": "https://site.example/p/9"})
+
+    rest = WordPressClient(
+        "site.example", "u", "p", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    rest.publish("T", "C", status="future", date_gmt="2026-12-24T08:00:00")
+    rest.update(9, status="future", date_gmt="2026-12-25T08:00:00")
+    assert bodies[0]["status"] == "future" and bodies[0]["date_gmt"] == "2026-12-24T08:00:00"
+    assert bodies[1]["date_gmt"] == "2026-12-25T08:00:00"
+
+    calls: list[tuple] = []
+    cli = WordPressCliClient(path="/var/www/wp")
+    cli._run = lambda *args, **kwargs: calls.append(args) or "55"  # type: ignore[method-assign]
+    cli._post_url = lambda post_id: f"https://cli.example/?p={post_id}"  # type: ignore[method-assign]
+    cli.publish("T", "C", status="future", date_gmt="2026-12-24T08:00:00")
+    assert "--post_date_gmt=2026-12-24 08:00:00" in calls[0]

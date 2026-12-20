@@ -231,7 +231,11 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   was made, both views say so (`behind_draft` on the run's `audio` and `video`), and the
   Publish view warns before an out-of-date voice or video goes on top of the post. The Publish view
   also offers the narration as a plain audio file download ("Download the audio file") next to
-  the audio-player checkbox. The players on the post carry a caption with their running time:
+  the audio-player checkbox. A post can also be scheduled: pick a date and time next to the
+  publish buttons (or `bloggy publish <run> --at 2026-12-24T09:00`, MCP `bloggy_publish(...,
+  mode="schedule", publish_at=...)`); WordPress publishes it then, saving changes keeps the
+  time, "Publish now instead" moves it to now, and Bloggy counts the post as published, pulls
+  its stats and learns from it once the time passes. The players on the post carry a caption with their running time:
   "Listen to this article (6 min)." above the narration, "Watch the narrated explainer (3 min)."
   under a voiced video. Downloaded MP3s (the UI links, `bloggy audio-download`, MCP
   `bloggy_download_audio`) come tagged as a podcast episode: the article's title, your name and

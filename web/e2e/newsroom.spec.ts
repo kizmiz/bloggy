@@ -254,6 +254,9 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.getByText("WordPress is not connected.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Publish live" })).toBeDisabled();
   await expect(page.getByRole("button", { name: "Save as WordPress draft" })).toBeDisabled();
+  // A post can also be scheduled; the button waits for a time to be picked.
+  await expect(page.getByLabel("Or schedule for")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Schedule", exact: true })).toBeDisabled();
   await expect(page.getByRole("link", { name: "Download bundle (.zip)" })).toBeVisible();
   const md = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download Markdown" }).click();

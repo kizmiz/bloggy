@@ -1348,6 +1348,8 @@ export default function App() {
   const [ttsVoices, setTtsVoices] = useState<TTSVoicesState | null>(null);
   const [ttsVoicesLoading, setTtsVoicesLoading] = useState(false);
   const [publishUrl, setPublishUrl] = useState("");
+  // datetime-local value (editor's local time) for scheduling the WordPress post.
+  const [publishAt, setPublishAt] = useState("");
   const [publishIncludeAudio, setPublishIncludeAudio] = useState(true);
   const [publishIncludeVideo, setPublishIncludeVideo] = useState(true);
   // Voice and video go hand in hand: a voiced video on top already carries the narration, so
@@ -2576,9 +2578,15 @@ export default function App() {
 
   async function publishArticle(
     target: "wordpress" | "manual",
-    mode: "draft" | "publish" | "manual",
+    mode: "draft" | "publish" | "manual" | "schedule",
   ) {
     if (selectedId === null) return;
+    const scheduleAt =
+      mode === "schedule" && publishAt ? new Date(publishAt).toISOString() : null;
+    if (mode === "schedule" && !scheduleAt) {
+      setError("Pick the date and time WordPress should publish the post.");
+      return;
+    }
     const runId = selectedId;
     const attachAudio = target === "wordpress" && Boolean(detail?.audio?.has_audio) && publishIncludeAudio;
     const attachVideo =
@@ -2609,6 +2617,7 @@ export default function App() {
           url: target === "manual" ? publishUrl : null,
           include_audio: attachAudio,
           include_video: attachVideo,
+          publish_at: scheduleAt,
         }),
       });
       if (selectedRef.current === runId) {
@@ -2619,6 +2628,10 @@ export default function App() {
           const bits: string[] = [];
           if (target === "manual") {
             bits.push("Marked as published.");
+          } else if (result?.status === "scheduled") {
+            bits.push(
+              `Scheduled: WordPress publishes it on ${formatWhen(result.published_at ?? scheduleAt ?? "")}.`,
+            );
           } else if (result?.status === "draft") {
             bits.push(wpLive ? "Live post updated; it stays published." : "WordPress draft saved.");
           } else {
@@ -2973,6 +2986,11 @@ export default function App() {
       detail.publication.status === "published" &&
       detail.publication.wp_post_id,
   );
+  const wpScheduled = Boolean(
+    detail?.publication &&
+      detail.publication.target === "wordpress" &&
+      detail.publication.status === "scheduled",
+  );
   const reviewable = detail?.status === "research_ready";
   const articleReviewable = detail?.status === "article_ready";
   const hasBrief = Boolean(detail?.brief);
@@ -3258,6 +3276,10 @@ export default function App() {
       ? `Published${publication.target === "manual" ? " (marked by hand)" : " to WordPress"}${
           publication.published_at ? ` on ${formatWhen(publication.published_at)}` : ""
         }${publication.audio_url ? ", with the narration player at the top" : ""}.`
+      : publication.status === "scheduled"
+        ? `Scheduled to go live on WordPress on ${formatWhen(publication.published_at ?? "")}${
+            publication.audio_url ? ", with the narration player at the top" : ""
+          }. Bloggy counts it as published, and learns from it, once that time passes.`
       : publication.status === "draft"
         ? `Saved as a WordPress draft${publication.audio_url ? ", with the narration player at the top" : ""}.`
         : "The last publish attempt failed.";
@@ -4934,7 +4956,7 @@ export default function App() {
                               className="btn-approve flex items-center gap-2 rounded-full px-4 py-1.5 text-sm disabled:opacity-40"
                             >
                               <WordPressIcon size={16} />
-                              {wpLive ? "Update live post" : "Publish live"}
+                              {wpLive ? "Update live post" : wpScheduled ? "Publish now instead" : "Publish live"}
                             </button>
                             {!wpLive ? (
                               <button
@@ -4943,8 +4965,29 @@ export default function App() {
                                 title={wpDraftBlocked ? (wpCheck?.problem ?? undefined) : undefined}
                                 className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
                               >
-                                Save as WordPress draft
+                                {wpScheduled ? "Update the scheduled post" : "Save as WordPress draft"}
                               </button>
+                            ) : null}
+                            {!wpLive ? (
+                              <span className="flex flex-wrap items-center gap-2">
+                                <label className="flex items-center gap-2 text-xs text-[var(--muted)]">
+                                  {wpScheduled ? "Move to" : "Or schedule for"}
+                                  <input
+                                    type="datetime-local"
+                                    value={publishAt}
+                                    onChange={(event) => setPublishAt(event.target.value)}
+                                    className="rounded-xl border border-[var(--rule)] bg-[var(--paper)] px-2 py-1 text-sm text-[var(--body)]"
+                                  />
+                                </label>
+                                <button
+                                  onClick={() => publishArticle("wordpress", "schedule")}
+                                  disabled={busy || wpLiveBlocked || !publishAt}
+                                  title={wpLiveBlocked ? (wpCheck?.problem ?? undefined) : undefined}
+                                  className="btn-primary rounded-full px-4 py-1.5 text-sm disabled:opacity-40"
+                                >
+                                  Schedule
+                                </button>
+                              </span>
                             ) : null}
                             {detail.publication?.url ? (
                               <a
@@ -4955,7 +4998,9 @@ export default function App() {
                               >
                                 {detail.publication.status === "published"
                                   ? "View published post"
-                                  : "Open WordPress draft"}
+                                  : detail.publication.status === "scheduled"
+                                    ? "Preview the scheduled post"
+                                    : "Open WordPress draft"}
                               </a>
                             ) : null}
                           </div>

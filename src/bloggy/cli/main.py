@@ -2321,8 +2321,16 @@ def publish(
     ctx: typer.Context,
     run_id: int = typer.Argument(..., help="Run id."),
     target: str = typer.Option("wordpress", "--target", help="wordpress or manual."),
-    mode: str = typer.Option("draft", "--mode", help="draft, publish or manual."),
+    mode: str = typer.Option("draft", "--mode", help="draft, publish, schedule or manual."),
     url: str | None = typer.Option(None, "--url", help="Published URL for manual marking."),
+    at: str | None = typer.Option(
+        None,
+        "--at",
+        help=(
+            "Schedule the post: WordPress publishes it at this time (ISO 8601, e.g. "
+            "2026-12-24T09:00+01:00; local time if no zone). Implies --mode schedule."
+        ),
+    ),
     include_audio: bool | None = typer.Option(
         None,
         "--include-audio/--no-audio",
@@ -2338,6 +2346,19 @@ def publish(
     ),
 ) -> None:
     """Publish an article to WordPress or mark it published manually."""
+    publish_at: str | None = None
+    if at:
+        from datetime import datetime as _dt
+
+        try:
+            when = _dt.fromisoformat(at)
+        except ValueError:
+            typer.echo("--at must be a date and time like 2026-12-24T09:00", err=True)
+            raise typer.Exit(code=2) from None
+        if when.tzinfo is None:
+            when = when.astimezone()  # the editor's local time
+        publish_at = when.isoformat()
+        mode = "schedule"
     data = _guard(
         lambda: (
             client.ensure_daemon(),
@@ -2350,6 +2371,7 @@ def publish(
                     "url": url,
                     "include_audio": include_audio,
                     "include_video": include_video,
+                    "publish_at": publish_at,
                 },
                 timeout=300.0,
             ),
@@ -2359,6 +2381,8 @@ def publish(
         typer.echo(json.dumps(data, indent=2))
     else:
         typer.echo(f"Publication {data.get('status')}: {data.get('url') or '-'}")
+        if data.get("status") == "scheduled" and data.get("published_at"):
+            typer.echo(f"  WordPress publishes it at {data['published_at']}.")
         if include_video and data.get("video_note"):
             typer.echo(f"  {data['video_note']}")
         if data.get("figures_attached"):

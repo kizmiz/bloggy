@@ -7,6 +7,7 @@ import json
 import logging
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -151,6 +152,8 @@ class PublishRequest(BaseModel):
     # None: the narration player goes on top unless a voiced video on top already carries it.
     include_audio: bool | None = None
     include_video: bool = False
+    # With mode "schedule": when WordPress should publish the post (ISO 8601; UTC if no zone).
+    publish_at: datetime | None = None
 
 
 class ElevenLabsConnectRequest(BaseModel):
@@ -1388,6 +1391,7 @@ def publish_run(
             url=body.url,
             include_audio=body.include_audio,
             include_video=body.include_video,
+            publish_at=body.publish_at,
         )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)

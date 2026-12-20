@@ -1480,13 +1480,25 @@ class PublicationRepository:
                 Publication.tenant_id == self.tenant_id,
                 Publication.run_id == run_id,
                 Publication.target == "wordpress",
-                Publication.status.in_(("draft", "published")),
+                Publication.status.in_(("draft", "scheduled", "published")),
                 Publication.audio_key == audio_key,
                 Publication.audio_url.is_not(None),
                 Publication.site_url == site_url,
             )
             .order_by(Publication.id.desc())
             .limit(1)
+        )
+
+    def scheduled(self) -> list[Publication]:
+        """WordPress posts waiting for their scheduled time."""
+        return list(
+            self.session.scalars(
+                select(Publication).where(
+                    Publication.tenant_id == self.tenant_id,
+                    Publication.target == "wordpress",
+                    Publication.status == "scheduled",
+                )
+            )
         )
 
     def uploaded_video(self, run_id: int, video_key: str, site_url: str) -> Publication | None:
@@ -1499,7 +1511,7 @@ class PublicationRepository:
                 Publication.tenant_id == self.tenant_id,
                 Publication.run_id == run_id,
                 Publication.target == "wordpress",
-                Publication.status.in_(("draft", "published")),
+                Publication.status.in_(("draft", "scheduled", "published")),
                 Publication.video_key == video_key,
                 Publication.video_url.is_not(None),
                 Publication.site_url == site_url,

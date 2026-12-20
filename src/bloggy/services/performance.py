@@ -177,6 +177,10 @@ def _wordpress_video_block(
     )
 
 
+def _as_utc(value: datetime) -> datetime:
+    return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
+
+
 def _post_packaging(session: Any, tenant_id: str, run_id: int) -> dict[str, Any]:
     """What went out with the live WordPress post: video, narration player, figures.
 
@@ -573,16 +577,30 @@ class PerformanceService:
         url: str | None = None,
         include_audio: bool | None = None,
         include_video: bool = False,
+        publish_at: datetime | None = None,
     ) -> dict:
         """Publish or mark published.
 
         Voice and video go hand in hand: with ``include_audio=None`` the narration player goes
         on top unless the chosen video already carries the voice-over, so it never plays twice.
+
+        ``mode="schedule"`` with ``publish_at`` has WordPress publish the post at that time;
+        Bloggy counts it as published (and learns from it) once the time has passed.
         """
         if target not in ("wordpress", "manual"):
             raise ValueError("target must be wordpress or manual")
-        if mode not in ("draft", "publish", "manual"):
-            raise ValueError("mode must be draft, publish or manual")
+        if mode not in ("draft", "publish", "manual", "schedule"):
+            raise ValueError("mode must be draft, publish, schedule or manual")
+        if mode == "schedule":
+            if target != "wordpress":
+                raise ValueError("Only WordPress posts can be scheduled.")
+            if publish_at is None:
+                raise ValueError("Pass the date and time to publish at.")
+            if publish_at.tzinfo is None:
+                publish_at = publish_at.replace(tzinfo=UTC)
+            publish_at = publish_at.astimezone(UTC)
+            if publish_at <= datetime.now(UTC) + timedelta(minutes=1):
+                raise ValueError("Pick a time in the future to schedule the post.")
         audio_key: str | None = None
         audio_format: str = "mp3"
         video_key: str | None = None
@@ -718,6 +736,7 @@ class PerformanceService:
             existing_status = existing.status if existing is not None else None
             existing_url = existing.url if existing is not None else None
             existing_site_url = existing.site_url if existing is not None else ""
+            existing_publish_at = existing.published_at if existing is not None else None
         config_now = load_config() if self._config_is_default else self.config
         configured_url = normalize_wordpress_url(config_now.wordpress_url or "")
         configured_host = _site_host(configured_url)
@@ -726,6 +745,10 @@ class PerformanceService:
             if _site_host(guard_url) != configured_host:
                 existing_post_id = None
                 existing_status = None
+        if mode == "schedule" and existing_status == "published":
+            raise InvalidState(
+                "This post is already live on WordPress; update it instead of scheduling it."
+            )
         client = None
         audio_url: str | None = None
         audio_media_id: int | None = None
@@ -837,7 +860,17 @@ class PerformanceService:
                     + "\n\n"
                     + content
                 )
-            wp_status = "publish" if mode == "publish" else "draft"
+            # Updating a scheduled post's draft keeps it scheduled for the same time.
+            keep_scheduled = (
+                mode == "draft"
+                and existing_status == "scheduled"
+                and existing_publish_at is not None
+            )
+            if keep_scheduled:
+                publish_at = _as_utc(existing_publish_at)
+            wp_status = {"publish": "publish", "schedule": "future"}.get(mode, "draft")
+            if keep_scheduled:
+                wp_status = "future"
             fields = {
                 "excerpt": excerpt,
                 "tags": tags,
@@ -853,6 +886,12 @@ class PerformanceService:
                 # The first figure in the article doubles as the post's featured image,
                 # the picture themes, feeds and link previews show for it.
                 fields["featured_media"] = featured_media_id
+            if wp_status == "future" and publish_at is not None:
+                fields["date_gmt"] = publish_at.strftime("%Y-%m-%dT%H:%M:%S")
+            elif mode == "publish" and existing_status == "scheduled":
+                # Publishing a scheduled post now: move its date to now, or WordPress would
+                # keep holding it for the scheduled time.
+                fields["date_gmt"] = datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%S")
             keep_live = mode == "draft" and existing_status == "published"
             if existing_post_id and hasattr(client, "update"):
                 try:
@@ -915,11 +954,18 @@ class PerformanceService:
                 article_id,
                 target="wordpress",
                 mode=mode,
-                status="published" if (mode == "publish" or keep_live) else "draft",
+                status=(
+                    "published"
+                    if (mode == "publish" or keep_live)
+                    else "scheduled"
+                    if wp_status == "future"
+                    else "draft"
+                ),
                 wp_post_id=result.get("id"),
                 url=result.get("link"),
                 site_url=resolved_site_url,
                 article_updated_at=article_updated_at,
+                published_at=publish_at if wp_status == "future" else None,
             )
             if audio_url:
                 PublicationRepository(session, self.tenant_id).update(
@@ -987,6 +1033,9 @@ class PerformanceService:
                     "video_reused": video_reused,
                     "featured_figure": featured_key,
                     "featured_video_still": featured_from_video,
+                    "scheduled_for": (
+                        publish_at.isoformat() if wp_status == "future" and publish_at else None
+                    ),
                 },
             )
             payload_out = {
@@ -1142,6 +1191,65 @@ class PerformanceService:
             )
             usage = {}
         return coerce_decision_weight(weight, usage)
+
+    def promote_due_scheduled(self) -> list[int]:
+        """Count scheduled WordPress posts whose time has come as published, and learn from them.
+
+        WordPress publishes a scheduled post on its own; this keeps Bloggy's side in step so the
+        run reads as published, its stats get pulled and publishing counts as a learning signal.
+        Returns the run ids that went live.
+        """
+        now = datetime.now(UTC)
+        with session_scope() as session:
+            due: list[tuple[int, int, str]] = []
+            repo = PublicationRepository(session, self.tenant_id)
+            for row in repo.scheduled():
+                if row.published_at is not None and _as_utc(row.published_at) <= now:
+                    latest = repo.latest_wordpress_for_run(row.run_id)
+                    if latest is not None and latest.id == row.id:
+                        due.append((row.id, row.run_id, row.url or ""))
+        promoted: list[int] = []
+        for pub_id, run_id, link in due:
+            weight, usage = self._prepare_published_weight(run_id, "wordpress publish", link)
+            with session_scope() as session:
+                repo = PublicationRepository(session, self.tenant_id)
+                pub = repo.get(pub_id)
+                if pub is None or pub.status != "scheduled":
+                    continue
+                repo.update(pub, status="published")
+                article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+                if article is not None:
+                    ArticleRepository(session, self.tenant_id).update(
+                        article, status="published", touch=False
+                    )
+                run = RunRepository(session, self.tenant_id).get(run_id)
+                if run is not None and run.status in (
+                    "article_ready",
+                    "article_rejected",
+                    "research_rejected",
+                    "research_accepted",
+                ):
+                    RunRepository(session, self.tenant_id).update(
+                        run,
+                        status="article_accepted",
+                        verdict="accept",
+                        verdict_reason="",
+                        verdict_comment="",
+                        clear_error=True,
+                    )
+                learned = self._store_published_feedback(
+                    session, run_id, "wordpress publish", link, weight
+                )
+                EventRepository(session, self.tenant_id).append(
+                    "article.published",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"target": "wordpress", "mode": "schedule", "url": link},
+                )
+            if learned is not None and usage:
+                self._record_weigher_usage(run_id, usage)
+            promoted.append(run_id)
+        return promoted
 
     def _store_published_feedback(
         self,
@@ -1489,6 +1597,10 @@ class PerformanceService:
         def loop() -> None:
             while not stop.wait(check_every_s if self._scheduler_ran else 30.0):
                 self._scheduler_ran = True
+                try:
+                    self.promote_due_scheduled()
+                except Exception:  # noqa: BLE001 - the timer must keep running
+                    log.exception("Promoting scheduled posts failed")
                 try:
                     if self.metrics_schedule()["due"]:
                         self.refresh_all_metrics(auto=True)

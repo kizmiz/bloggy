@@ -148,6 +148,7 @@ class WordPressCliClient:
         category: str | None = None,
         seo: dict[str, Any] | None = None,
         featured_media: int | None = None,
+        date_gmt: str | None = None,
     ) -> dict[str, Any]:
         # WP-CLI reads post content from STDIN when the file argument is "-".
         post_id_raw = self._run(
@@ -158,6 +159,7 @@ class WordPressCliClient:
             f"--post_status={status}",
             *self._meta_args(excerpt, tags, category, seo),
             *self._featured_args(featured_media),
+            *([f"--post_date_gmt={date_gmt.replace('T', ' ')}"] if date_gmt else []),
             "--porcelain",
             input_text=content,
         )
@@ -184,6 +186,7 @@ class WordPressCliClient:
         category: str | None = None,
         seo: dict[str, Any] | None = None,
         featured_media: int | None = None,
+        date_gmt: str | None = None,
     ) -> dict[str, Any]:
         args = ["post", "update", str(post_id)]
         if content is not None:
@@ -194,6 +197,8 @@ class WordPressCliClient:
             args.append(f"--post_status={status}")
         args.extend(self._meta_args(excerpt, tags, category, seo))
         args.extend(self._featured_args(featured_media))
+        if date_gmt:
+            args.append(f"--post_date_gmt={date_gmt.replace('T', ' ')}")
         self._run(*args, input_text=content if content is not None else None)
         return {
             "id": post_id,
