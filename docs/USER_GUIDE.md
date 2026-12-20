@@ -219,7 +219,12 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   the post gets an audio player at the top; add `--include-video` (or tick "Put the video at
   the top of the post") and the finished render is uploaded too, as a video block above the
   player — a site that refuses video uploads gets the post anyway, with a note saying so, and
-  updates reuse the files already in the Media Library. The Publish view
+  updates reuse the files already in the Media Library. Voice and video go hand in hand: when
+  the chosen video already carries the voice-over, the narration player is left off by default
+  so the voice does not play twice (pass `--include-audio` to add it anyway); without the video,
+  the voice alone goes on top as the audio player. The Publish view ticks the boxes the same
+  way, mirrors what is already live on an updated post, and says in one line exactly what
+  WordPress gets. The Publish view
   also offers the narration as a plain audio file download ("Download the audio file") next to
   the audio-player checkbox. Raw `<script>` or
   JSON-LD blocks a draft may contain are never published; the parsed structured data is in the

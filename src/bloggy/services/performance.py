@@ -453,9 +453,14 @@ class PerformanceService:
         target: str = "wordpress",
         mode: str = "draft",
         url: str | None = None,
-        include_audio: bool = True,
+        include_audio: bool | None = None,
         include_video: bool = False,
     ) -> dict:
+        """Publish or mark published.
+
+        Voice and video go hand in hand: with ``include_audio=None`` the narration player goes
+        on top unless the chosen video already carries the voice-over, so it never plays twice.
+        """
         if target not in ("wordpress", "manual"):
             raise ValueError("target must be wordpress or manual")
         if mode not in ("draft", "publish", "manual"):
@@ -493,6 +498,17 @@ class PerformanceService:
             tags = list(article.tags or [])
             category = article.category or None
             focus_keyword = tags[0] if tags else (category or "")
+            ready_video = (
+                VideoRepository(session, self.tenant_id).latest_ready_for_run(run_id)
+                if target == "wordpress" and include_video
+                else None
+            )
+            if include_audio is None:
+                include_audio = not (
+                    ready_video is not None
+                    and ready_video.final_key
+                    and ready_video.audio_key
+                )
             if target == "wordpress" and include_audio:
                 # The article's audio track rides as a wp:audio block; with a video chosen,
                 # the finished render rides as a wp:video block on top of it.
@@ -503,9 +519,6 @@ class PerformanceService:
                     audio_key = ready_audio.audio_key
                     audio_format = ready_audio.format or "mp3"
             if target == "wordpress" and include_video:
-                ready_video = VideoRepository(session, self.tenant_id).latest_ready_for_run(
-                    run_id
-                )
                 if ready_video is not None and ready_video.final_key:
                     video_key = ready_video.final_key
 

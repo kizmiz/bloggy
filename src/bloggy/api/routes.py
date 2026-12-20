@@ -148,7 +148,8 @@ class PublishRequest(BaseModel):
     target: str = "wordpress"
     mode: str = "draft"
     url: str | None = None
-    include_audio: bool = True
+    # None: the narration player goes on top unless a voiced video on top already carries it.
+    include_audio: bool | None = None
     include_video: bool = False
 
 

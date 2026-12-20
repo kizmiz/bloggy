@@ -2323,10 +2323,13 @@ def publish(
     target: str = typer.Option("wordpress", "--target", help="wordpress or manual."),
     mode: str = typer.Option("draft", "--mode", help="draft, publish or manual."),
     url: str | None = typer.Option(None, "--url", help="Published URL for manual marking."),
-    include_audio: bool = typer.Option(
-        True,
+    include_audio: bool | None = typer.Option(
+        None,
         "--include-audio/--no-audio",
-        help="Attach ready narration audio as a WordPress audio block.",
+        help=(
+            "Attach ready narration audio as a WordPress audio block. Default: on, unless "
+            "--include-video puts a video on top that already carries the voice-over."
+        ),
     ),
     include_video: bool = typer.Option(
         False,

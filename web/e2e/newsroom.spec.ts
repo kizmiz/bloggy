@@ -266,11 +266,29 @@ test("init → research accept → draft → feedback → refine → video", asy
   expect((await narrationMp3).suggestedFilename()).toBe(
     "cache-safe-prompt-layouts-narration.mp3",
   );
-  // A chosen video can ride on top of the post, above the narration player.
-  await expect(page.getByLabel("Put the video at the top of the post")).toBeVisible();
+  // Voice and video go hand in hand: the voiced video goes on top and carries the narration,
+  // so the audio player starts unticked; the line says exactly what WordPress gets.
+  const videoOnTop = page.getByLabel("Put the video at the top of the post");
+  const audioOnTop = page.getByLabel("Put the narration audio player at the top of the post");
+  await expect(videoOnTop).toBeChecked();
+  await expect(audioOnTop).not.toBeChecked();
+  await expect(
+    page.getByText("WordPress gets the article with the video on top; its voice-over carries the narration."),
+  ).toBeVisible();
+  // Leaving the video out brings the voice back as the audio player on top.
+  await videoOnTop.uncheck();
+  await expect(audioOnTop).toBeChecked();
+  await expect(
+    page.getByText("WordPress gets the article with the narration player on top."),
+  ).toBeVisible();
+  // Both at once is allowed, with a note that the voice would play twice.
+  await videoOnTop.check();
+  await audioOnTop.check();
   await expect(
     page.getByText("The video on top already carries this voice-over; the audio player would repeat it."),
   ).toBeVisible();
+  await audioOnTop.uncheck();
+  await expect(page.getByText("The video stays on this machine", { exact: false })).toHaveCount(0);
   await expect(page.getByText("Not published yet.")).toBeVisible();
 
   // Marking it published by hand and recording numbers keeps everything in one place.

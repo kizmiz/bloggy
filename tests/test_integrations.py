@@ -887,6 +887,30 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     # publication itself is current (the render predates it).
     assert research.get_run(run_id)["publication"]["stale_video"] is False
 
+    # Voice and video go hand in hand: once the video on top carries the voice-over, the
+    # narration player is left off by default so the voice never plays twice.
+    from bloggy.core.db import session_scope as _session_scope
+    from bloggy.core.repositories import VideoRepository
+
+    with _session_scope() as session:
+        repo = VideoRepository(session)
+        voiced = repo.latest_ready_for_run(run_id)
+        repo.update(voiced, audio_key=f"videos/{run_id}/{voiced.id}/audio.mp3")
+    wp.fail_video = False
+    voiced_pub = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
+    assert voiced_pub["video_attached"] is True
+    assert voiced_pub["audio_attached"] is False
+    assert "<!-- wp:audio" not in wp.published[-1][1]
+    # Asking for the player explicitly still adds it.
+    both = perf.publish(
+        run_id, target="wordpress", mode="publish", include_video=True, include_audio=True
+    )
+    assert both["audio_attached"] is True and both["video_attached"] is True
+    assert "<!-- wp:audio" in wp.published[-1][1]
+    # Without the video, the voice alone becomes the audio player on top.
+    voice_only = perf.publish(run_id, target="wordpress", mode="publish")
+    assert voice_only["audio_attached"] is True and voice_only["video_attached"] is False
+
 
 def test_preview_voice_synthesizes_a_sample_without_touching_a_run(
     db: str, home: Path

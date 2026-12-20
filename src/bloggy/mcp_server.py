@@ -592,7 +592,8 @@ def build_server() -> MCPServer:
     @server.tool(
         description=(
             "Publish an article to WordPress or mark it published manually. "
-            "include_audio attaches the ready narration as an audio block on top; "
+            "include_audio attaches the ready narration as an audio block on top (default: "
+            "yes, unless include_video puts a voiced video on top that already carries it); "
             "include_video also uploads the finished video above it."
         )
     )
@@ -601,7 +602,7 @@ def build_server() -> MCPServer:
         target: str = "wordpress",
         mode: str = "draft",
         url: str | None = None,
-        include_audio: bool = True,
+        include_audio: bool | None = None,
         include_video: bool = False,
     ) -> dict[str, Any]:
         client.ensure_daemon()

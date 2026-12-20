@@ -145,6 +145,7 @@ type Publication = {
   error: string | null;
   published_at?: string | null;
   audio_url?: string | null;
+  video_url?: string | null;
   stale_article?: boolean;
   stale_audio?: boolean;
   stale_video?: boolean;
@@ -1343,6 +1344,27 @@ export default function App() {
   const [publishUrl, setPublishUrl] = useState("");
   const [publishIncludeAudio, setPublishIncludeAudio] = useState(true);
   const [publishIncludeVideo, setPublishIncludeVideo] = useState(true);
+  // Voice and video go hand in hand: a voiced video on top already carries the narration, so
+  // the audio player starts unticked then; voice alone rides as the audio player on top.
+  const publishDefaultsKey = [
+    selectedId,
+    detail?.video?.has_final ? 1 : 0,
+    detail?.video?.has_audio ? 1 : 0,
+    detail?.audio?.has_audio ? 1 : 0,
+    detail?.publication?.id ?? 0,
+  ].join(":");
+  useEffect(() => {
+    const live = detail?.publication;
+    if (live && (live.audio_url || live.video_url)) {
+      setPublishIncludeVideo(Boolean(live.video_url));
+      setPublishIncludeAudio(Boolean(live.audio_url));
+      return;
+    }
+    const withVideo = Boolean(detail?.video?.has_final);
+    setPublishIncludeVideo(withVideo);
+    setPublishIncludeAudio(!(withVideo && detail?.video?.has_audio));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [publishDefaultsKey]);
   const [publishNotice, setPublishNotice] = useState<{
     text: string;
     url: string | null;
@@ -3166,6 +3188,17 @@ export default function App() {
     ) : (
       "Nothing to download until narration or a voiced video exists."
     );
+  const sendsVideo = Boolean(video?.has_final) && publishIncludeVideo;
+  const sendsAudio = Boolean(audio?.has_audio) && publishIncludeAudio;
+  const publishPackageLine = sendsVideo
+    ? sendsAudio
+      ? "WordPress gets the article with the video on top and the narration player under it."
+      : video?.has_audio
+        ? "WordPress gets the article with the video on top; its voice-over carries the narration."
+        : "WordPress gets the article with the silent video on top."
+    : sendsAudio
+      ? "WordPress gets the article with the narration player on top."
+      : "WordPress gets the article only. The audio and video stay here to download.";
   const publication = detail?.publication ?? null;
   const publicationLine = !publication
     ? "Not published yet."
@@ -4879,9 +4912,15 @@ export default function App() {
                                   <input
                                     type="checkbox"
                                     checked={publishIncludeVideo}
-                                    onChange={(event) =>
-                                      setPublishIncludeVideo(event.target.checked)
-                                    }
+                                    onChange={(event) => {
+                                      const on = event.target.checked;
+                                      setPublishIncludeVideo(on);
+                                      // The voice follows the video: on top inside it, or as
+                                      // the audio player when the video is left out.
+                                      if (video?.has_audio && audio?.has_audio) {
+                                        setPublishIncludeAudio(!on);
+                                      }
+                                    }}
                                   />
                                   <span>Put the video at the top of the post</span>
                                 </label>
@@ -4946,11 +4985,8 @@ export default function App() {
                               ) : null}
                             </p>
                           ) : null}
-                          {video?.has_final ? (
-                            <p className="mt-2 text-xs text-[var(--muted)]">
-                              The video stays on this machine. WordPress receives the article and
-                              its audio player.
-                            </p>
+                          {audio?.has_audio || video?.has_final ? (
+                            <p className="mt-2 text-xs text-[var(--muted)]">{publishPackageLine}</p>
                           ) : null}
                         </div>
                         <div className="mt-4 flex flex-wrap items-end gap-2">
