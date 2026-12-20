@@ -306,6 +306,19 @@ test("init → research accept → draft → feedback → refine → video", asy
   await page.getByRole("button", { name: "Activity" }).click();
   await expect(page.getByText("Video ready").first()).toBeVisible();
   await expect(page.getByText(/^Draft ready: Cache-safe prompt layouts$/).first()).toBeVisible();
+
+  // An accepted (here, published) draft can be redrafted when something was forgotten.
+  await page.getByRole("button", { name: "Research", exact: true }).click();
+  await page.getByRole("tab", { name: /^Draft/ }).click();
+  const addition = page.getByRole("button", { name: "Redraft with this addition" });
+  await expect(addition).toBeDisabled();
+  await page.getByLabel("Draft feedback").fill("Add a section on cache invalidation.");
+  await addition.click();
+  await expect(page.getByRole("button", { name: "Accept article" })).toBeVisible({
+    timeout: 15_000,
+  });
+  await page.getByRole("tab", { name: "Publish", exact: true }).click();
+  await expect(page.getByText(/Since the last publish, the draft changed/)).toBeVisible();
 });
 
 test("rejected briefs leave the active list; the sign-in form guides the approval", async ({

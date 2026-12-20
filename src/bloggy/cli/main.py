@@ -904,13 +904,20 @@ def delete(
 @app.command()
 def redraft(
     ctx: typer.Context,
-    run_id: int = typer.Argument(..., help="Run id of a rejected article."),
+    run_id: int = typer.Argument(..., help="Run id of a rejected or accepted article."),
+    note: str | None = typer.Option(
+        None,
+        "--note",
+        help="What to add or change (required to redraft an article you accepted).",
+    ),
 ) -> None:
-    """Redraft a rejected article using the rejection notes."""
+    """Redraft an article: a rejected one from its notes, an accepted one with --note."""
     data = _guard(
         lambda: (
             client.ensure_daemon(),
-            client.request("POST", f"/api/v1/runs/{run_id}/article/redo"),
+            client.request(
+                "POST", f"/api/v1/runs/{run_id}/article/redo", json_body={"note": note}
+            ),
         )[1]
     )
     if _json(ctx):

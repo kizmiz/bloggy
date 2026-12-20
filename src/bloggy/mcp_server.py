@@ -107,11 +107,17 @@ def build_server() -> MCPServer:
         return client.request("POST", f"/api/v1/runs/{run_id}/research/redo")
 
     @server.tool(
-        description="Redraft a rejected article in place, using the rejection notes."
+        description=(
+            "Redraft an article in place. A rejected article is redrafted from its rejection "
+            "notes; an accepted one needs `note` saying what to add or change, and keeps the "
+            "rest as it is."
+        )
     )
-    def bloggy_redraft_article(run_id: int) -> dict[str, Any]:
+    def bloggy_redraft_article(run_id: int, note: str | None = None) -> dict[str, Any]:
         client.ensure_daemon()
-        return client.request("POST", f"/api/v1/runs/{run_id}/article/redo")
+        return client.request(
+            "POST", f"/api/v1/runs/{run_id}/article/redo", json_body={"note": note}
+        )
 
     @server.tool(description="Start or retry drafting for a run whose research is accepted.")
     def bloggy_retry_draft(run_id: int) -> dict[str, Any]:

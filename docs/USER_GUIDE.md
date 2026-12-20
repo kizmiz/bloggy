@@ -114,6 +114,7 @@ bloggy accept 1
 bloggy reject 1 --reason "Sources are too old" --comment "Prefer 2026 material"
 bloggy redo 1                                # research again with the rejection notes
 bloggy redraft 1                             # redraft a rejected article with your notes
+bloggy redraft 1 --note "Add a FAQ"          # revise an accepted article: add this, keep the rest
 bloggy refs 1 --open 3                       # open an attached reference file
 bloggy source 1 2 --reject --note "Not a primary source"
 bloggy draft 1

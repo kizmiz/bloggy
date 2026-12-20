@@ -150,6 +150,12 @@ def _volatile_prompt(
             "Revise the article to address these notes. Keep what works, change only what the "
             "notes call for, and return the full revised article."
         )
+    elif previous and previous.get("revision"):
+        blocks.append(
+            "The editor accepted this draft and wants something added or changed, described in "
+            "the editor_notes in the brief. Make that change, keep everything else as it is "
+            "(structure, wording, sources, figures), and return the full article."
+        )
     elif previous:
         blocks.append(
             "The editor rejected this draft. Rewrite it to address the editor_notes in the brief: "

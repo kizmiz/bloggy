@@ -1218,18 +1218,57 @@ class ResearchService:
                 "text": ref.text or "",
             }
 
-    def redo_article(self, run_id: int) -> dict:
-        """Redraft a rejected article in place, using the rejection notes and previous draft."""
+    def redo_article(
+        self,
+        run_id: int,
+        *,
+        note: str | None = None,
+        categories: list[str] | None = None,
+    ) -> dict:
+        """Redraft an article in place from the previous version.
+
+        A rejected draft is redrafted from its rejection notes. An accepted (or still
+        undecided) draft can be redrafted too, when the editor remembers something to add:
+        the note says what, is recorded as draft feedback the agents learn from, and the
+        drafter keeps everything else as it was.
+        """
+        clean_note = (note or "").strip()
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
-            if run.status != "article_rejected":
-                raise InvalidState(f"Run {run_id} is {run.status}, not article_rejected")
+            if run.status not in ("article_rejected", "article_accepted", "article_ready"):
+                raise InvalidState(
+                    f"Run {run_id} is {run.status}; only a finished draft can be redrafted"
+                )
             if ArticleRepository(session, self.tenant_id).get_for_run(run_id) is None:
                 raise InvalidState(f"Run {run_id} has no draft to redo")
+            revision = run.status != "article_rejected"
+            if revision and not (clean_note or categories):
+                raise InvalidState(
+                    "Say what to add or change before redrafting a draft you have not rejected."
+                )
+        if clean_note or categories:
+            # The addition is a draft note like any other: the drafter gets it now and the
+            # refiner can learn from it.
+            self.submit_feedback(
+                run_id,
+                target_type="article",
+                target_id=None,
+                verdict="note",
+                categories=categories or [],
+                comment=clean_note,
+            )
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
             config = dict(run.config or {})
             config["redraft"] = True
+            if revision:
+                config["redraft_revision"] = True
+            else:
+                config.pop("redraft_revision", None)
             RunRepository(session, self.tenant_id).update(
                 run, status="research_accepted", config=config, clear_error=True
             )
@@ -1238,8 +1277,9 @@ class ResearchService:
                 entity="run",
                 entity_id=str(run_id),
                 payload={
-                    "reasons": run.verdict_reason or "",
-                    "comment": run.verdict_comment or "",
+                    "reasons": "" if revision else (run.verdict_reason or ""),
+                    "comment": clean_note if revision else (run.verdict_comment or ""),
+                    "revision": revision,
                 },
             )
         if not self.start_draft_async(run_id):
@@ -1350,11 +1390,14 @@ class ResearchService:
             redraft_previous: dict[str, Any] | None = None
             existing_blocks: dict[str, str] = {}
             run_config = dict(run.config or {})
+            revision_redraft = bool(run_config.get("redraft_revision"))
             if run_config.get("redraft"):
                 existing_article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if existing_article is not None:
                     redraft_previous = {
                         "markdown": existing_article.markdown,
+                        # Accepted drafts are revised, not rewritten: keep what is there.
+                        "revision": revision_redraft,
                         "figures": [
                             figure_spec(row)
                             for row in FigureRepository(session, self.tenant_id).list_for_run(
@@ -1368,6 +1411,7 @@ class ResearchService:
                         if isinstance(block, dict) and block.get("id")
                     }
                 run_config.pop("redraft", None)
+                run_config.pop("redraft_revision", None)
                 RunRepository(session, self.tenant_id).update(run, config=run_config)
             all_feedback = FeedbackRepository(session, self.tenant_id).for_run(run_id)
             research_fb: list[dict[str, Any]] = []
@@ -1419,7 +1463,7 @@ class ResearchService:
                 brief_dict["research_feedback"] = research_fb
             if draft_fb:
                 brief_dict["draft_feedback"] = draft_fb
-            if run.verdict_reason or run.verdict_comment:
+            if (run.verdict_reason or run.verdict_comment) and not revision_redraft:
                 brief_dict["editor_notes"] = {
                     "reasons": run.verdict_reason or "",
                     "comment": run.verdict_comment or "",

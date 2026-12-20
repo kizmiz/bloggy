@@ -950,3 +950,41 @@ def test_refine_preview_endpoint(db: str, app_client, auth: dict[str, str]) -> N
     body = response.json()
     assert body["message"] == "Learn from recent decisions"
     assert body["operations"][0]["text"] == "Open with a direct answer."
+
+
+def test_accepted_draft_can_be_redrafted_with_an_addition(db: str) -> None:
+    import time as _time
+
+    captured: dict = {}
+    service = make_service(db, drafter=fake_drafter_factory(captured))
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    service.decide_article(run["id"], "accept", comment="Good as is.")
+
+    # Redrafting something you accepted needs a note saying what to add.
+    with pytest.raises(InvalidState):
+        service.redo_article(run["id"])
+
+    service.redo_article(run["id"], note="Add a section on cache invalidation.")
+    deadline = _time.time() + 5
+    while _time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        _time.sleep(0.05)
+    detail = service.get_run(run["id"])
+    assert detail["status"] == "article_ready"
+    # The drafter revises rather than rewrites, and the addition is what it is told to do,
+    # not the old acceptance comment.
+    assert captured["previous"]["revision"] is True
+    assert captured["brief"]["editor_notes"]["comment"] == "Add a section on cache invalidation."
+    # The addition is a draft note the agents can learn from.
+    assert any(
+        item["comment"] == "Add a section on cache invalidation."
+        for item in detail["draft_feedback"]
+    )
+    # A rejected draft still redrafts from its rejection notes, as before.
+    service.decide_article(run["id"], "reject", reasons=["Too long"], comment="Cut it down.")
+    service.redo_article(run["id"])
+    deadline = _time.time() + 5
+    while _time.time() < deadline and service.get_run(run["id"])["status"] != "article_ready":
+        _time.sleep(0.05)
+    assert captured["previous"].get("revision") is False
+    assert captured["brief"]["editor_notes"]["comment"] == "Cut it down."

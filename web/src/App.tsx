@@ -2206,12 +2206,20 @@ export default function App() {
     }
   }
 
-  async function redraftArticle() {
+  // Redraft in place. An accepted draft takes the note in the feedback box as what to add.
+  async function redraftArticle(addition?: { note: string; categories: string[] }) {
     if (selectedId === null) return;
     setBusy(true);
     setError(null);
     try {
-      await api(`/api/v1/runs/${selectedId}/article/redo`, { method: "POST" });
+      await api(`/api/v1/runs/${selectedId}/article/redo`, {
+        method: "POST",
+        body: JSON.stringify(addition ?? {}),
+      });
+      if (addition) {
+        setDraftComment("");
+        setDraftCategories([]);
+      }
       await loadDetail(selectedId);
       await loadRuns();
     } catch (exc) {
@@ -3847,7 +3855,7 @@ export default function App() {
                       previous version.
                     </p>
                     <button
-                      onClick={redraftArticle}
+                      onClick={() => void redraftArticle()}
                       disabled={busy}
                       className="mt-2 rounded-full bg-[var(--ink)] px-4 py-1.5 text-sm text-[var(--paper)] disabled:opacity-40"
                     >
@@ -5338,7 +5346,32 @@ export default function App() {
                           >
                             Save draft feedback
                           </button>
+                          {detail.status === "article_accepted" ? (
+                            <button
+                              onClick={() =>
+                                void redraftArticle({
+                                  note: draftComment,
+                                  categories: draftCategories,
+                                })
+                              }
+                              disabled={busy || (!draftComment.trim() && !draftCategories.length)}
+                              title="The drafter adds what you wrote and keeps the rest as it is"
+                              className="rounded-full border border-[var(--rule)] px-4 py-2 text-sm text-[var(--body)] hover:border-[var(--ink)] hover:text-[var(--ink)] disabled:opacity-40"
+                            >
+                              Redraft with this addition
+                            </button>
+                          ) : null}
                         </div>
+                        {detail.status === "article_accepted" ? (
+                          <p className="mt-2 text-xs text-[var(--muted)]">
+                            Remembered something? Write it above and redraft: the drafter adds it
+                            and keeps the rest. The new version comes back for your verdict
+                            {detail.publication?.status === "published"
+                              ? ", and the Publish tab will say the post needs an update"
+                              : ""}
+                            .
+                          </p>
+                        ) : null}
 
                         <FeedbackHistory
                           items={draftFeedbackList}

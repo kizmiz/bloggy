@@ -778,14 +778,24 @@ def retry_research(
         raise
 
 
+class RedraftRequest(BaseModel):
+    note: str | None = None
+    categories: list[str] = Field(default_factory=list)
+
+
 @router.post("/api/v1/runs/{run_id}/article/redo")
 def redo_article(
     run_id: int,
+    body: RedraftRequest | None = None,
     service: ResearchService = Depends(get_research_service),
     tenant: str = Depends(require_auth),
 ) -> dict[str, Any]:
     try:
-        return service.redo_article(run_id)
+        return service.redo_article(
+            run_id,
+            note=body.note if body else None,
+            categories=body.categories if body else None,
+        )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
