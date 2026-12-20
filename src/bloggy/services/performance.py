@@ -56,6 +56,7 @@ from bloggy.services.decision_weights import (
 from bloggy.services.export import (
     display_markdown,
     embed_storyboard,
+    figure_keys_in,
     file_stem,
     markdown_to_html,
     resolve_figure_refs,
@@ -137,6 +138,29 @@ def _wordpress_video_block(source_url: str, media_id: int | None = None) -> str:
         f'<figure class="wp-block-video"><video controls src="{safe_url}"></video></figure>\n'
         "<!-- /wp:video -->"
     )
+
+
+def _featured_figure(
+    body_md: str,
+    rows: list[dict[str, Any]],
+    urls: dict[str, str],
+    uploads: dict[str, dict[str, Any]],
+) -> tuple[str | None, int | None]:
+    """Pick the first figure the article shows that WordPress holds as media.
+
+    Returns its key and media id, or ``(None, None)`` when no figure made it up.
+    """
+    media_ids: dict[str, int] = {}
+    for row in rows:
+        if row["key"] in urls and isinstance(row.get("wp_media_id"), int):
+            media_ids[row["key"]] = row["wp_media_id"]
+    for key, upload in uploads.items():
+        if isinstance(upload.get("wp_media_id"), int):
+            media_ids[key] = upload["wp_media_id"]
+    for key in figure_keys_in(body_md):
+        if key in media_ids:
+            return key, media_ids[key]
+    return None, None
 
 
 class PerformanceService:
@@ -635,6 +659,9 @@ class PerformanceService:
                 client, figure_rows, reuse_site, title, run_id
             )
             content = markdown_to_html(resolve_figure_refs(body_md, figure_urls))
+            featured_key, featured_media_id = _featured_figure(
+                body_md, figure_rows, figure_urls, figure_uploads
+            )
             if audio_reused and audio_url:
                 content = _wordpress_audio_block(audio_url, audio_media_id) + "\n\n" + content
             elif (
@@ -694,6 +721,10 @@ class PerformanceService:
                 "category": category,
                 "seo": {"description": excerpt or "", "focus_keyword": focus_keyword},
             }
+            if featured_media_id:
+                # The first figure in the article doubles as the post's featured image,
+                # the picture themes, feeds and link previews show for it.
+                fields["featured_media"] = featured_media_id
             keep_live = mode == "draft" and existing_status == "published"
             if existing_post_id and hasattr(client, "update"):
                 try:
@@ -824,6 +855,7 @@ class PerformanceService:
                     "video_attached": bool(video_url),
                     "video_url": video_url,
                     "video_reused": video_reused,
+                    "featured_figure": featured_key,
                 },
             )
             payload_out = {
@@ -838,6 +870,7 @@ class PerformanceService:
                 "video_note": video_note,
                 "figures_attached": len(figure_urls),
                 "figure_note": figure_note,
+                "featured_figure": featured_key,
                 "learning_weight": (
                     round(float(pub_row.weight or 1.0), 3) if pub_row else None
                 ),

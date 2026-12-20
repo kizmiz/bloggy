@@ -180,7 +180,8 @@ remakes one and `--download fig-1` saves it; agents get the MCP `bloggy_figures`
 
 Publishing uploads each finished figure to the WordPress Media Library once and reuses it on
 updates; a figure with no image yet (or one the site refuses) is left out of the post instead of
-shipping a broken link. The Markdown export points figures at `figures/<key>.png`, and the bundle
+shipping a broken link. The first figure the article shows becomes the post's featured image (the
+picture themes, feeds and link previews use); the Publish view names it before you publish. The Markdown export points figures at `figures/<key>.png`, and the bundle
 ships those files. `bloggy doctor` says whether image figures are ready.
 
 ## Tracing (optional)

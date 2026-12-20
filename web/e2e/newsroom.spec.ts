@@ -275,6 +275,10 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(
     page.getByText("WordPress gets the article with the video on top; its voice-over carries the narration."),
   ).toBeVisible();
+  // The first figure in the article doubles as the post's featured image.
+  await expect(
+    page.getByText("fig-1, the first figure in the article, becomes the featured image."),
+  ).toBeVisible();
   // Leaving the video out brings the voice back as the audio player on top.
   await videoOnTop.uncheck();
   await expect(audioOnTop).toBeChecked();

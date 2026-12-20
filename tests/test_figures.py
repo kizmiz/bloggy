@@ -339,6 +339,7 @@ def test_wordpress_publish_uploads_figures_once_and_reuses_them(db: str, home: P
         def __init__(self) -> None:
             self.uploads: list[tuple[str, str]] = []
             self.published: list[str] = []
+            self.featured: list[int | None] = []
 
         def upload_media(self, filename, data, mime_type, *, title=None):
             self.uploads.append((filename, mime_type))
@@ -349,10 +350,12 @@ def test_wordpress_publish_uploads_figures_once_and_reuses_them(db: str, home: P
 
         def publish(self, title, content, status="draft", **kwargs):
             self.published.append(content)
+            self.featured.append(kwargs.get("featured_media"))
             return {"id": 9, "link": "https://site.example/p/9", "status": status}
 
         def update(self, post_id, *, title, content, status, **kwargs):
             self.published.append(content)
+            self.featured.append(kwargs.get("featured_media"))
             return {"id": post_id, "link": "https://site.example/p/9", "status": status}
 
     wp = _WordPress()
@@ -372,10 +375,18 @@ def test_wordpress_publish_uploads_figures_once_and_reuses_them(db: str, home: P
     html = wp.published[0]
     assert '<img src="https://site.example/uploads/' in html
     assert "figure:" not in html
+    # The first figure in the article becomes the post's featured image.
+    with session_scope() as session:
+        article_md = ArticleRepository(session).get_for_run(run_id).markdown
+    first_key = figure_keys_in(article_md)[0]
+    first_media = 301 + [name.endswith(f"-{first_key}.png") for name, _ in wp.uploads].index(True)
+    assert pub["featured_figure"] == first_key
+    assert wp.featured == [first_media]
 
     # Updating the post points at the uploaded copies instead of uploading again.
-    perf.publish(run_id, target="wordpress", mode="draft")
+    again = perf.publish(run_id, target="wordpress", mode="draft")
     assert len(wp.uploads) == 2
+    assert again["featured_figure"] == first_key and wp.featured[-1] == first_media
     assert "https://site.example/uploads/" in wp.published[-1]
 
 
@@ -456,3 +467,38 @@ def test_figure_notes_reach_the_drafter_and_the_refiner(db: str, home: Path) -> 
     ]
     assert figure_notes[0]["figure"]["key"] == "fig-1"
     assert figure_notes[0]["comment"] == "Show the cache as a shelf, not a stack."
+
+
+def test_wordpress_clients_set_the_featured_image() -> None:
+    from bloggy.providers.wordpress import WordPressClient
+    from bloggy.providers.wordpress_cli import WordPressCliClient
+
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json={"id": 9, "link": "https://site.example/p/9"})
+
+    client = WordPressClient(
+        "site.example", "user", "pass", client=httpx.Client(transport=httpx.MockTransport(handler))
+    )
+    client.publish("Title", "<p>Body</p>", featured_media=301)
+    client.update(9, content="<p>Body</p>", featured_media=302)
+    client.update(9, content="<p>Body</p>")
+    assert bodies[0]["featured_media"] == 301
+    assert bodies[1]["featured_media"] == 302
+    assert "featured_media" not in bodies[2]
+
+    calls: list[tuple] = []
+
+    def fake_run(*args, **kwargs):
+        calls.append(args)
+        return "55"
+
+    cli = WordPressCliClient(path="/var/www/wp")
+    cli._run = fake_run  # type: ignore[method-assign]
+    cli._post_url = lambda post_id: f"https://cli.example/?p={post_id}"  # type: ignore[method-assign]
+    cli.publish("Title", "Body", featured_media=301)
+    cli.update(55, content="Body", featured_media=302)
+    assert "--_thumbnail_id=301" in calls[0]
+    assert "--_thumbnail_id=302" in calls[-1]

@@ -147,6 +147,7 @@ class WordPressCliClient:
         tags: list[str] | None = None,
         category: str | None = None,
         seo: dict[str, Any] | None = None,
+        featured_media: int | None = None,
     ) -> dict[str, Any]:
         # WP-CLI reads post content from STDIN when the file argument is "-".
         post_id_raw = self._run(
@@ -156,6 +157,7 @@ class WordPressCliClient:
             f"--post_title={title}",
             f"--post_status={status}",
             *self._meta_args(excerpt, tags, category, seo),
+            *self._featured_args(featured_media),
             "--porcelain",
             input_text=content,
         )
@@ -164,6 +166,11 @@ class WordPressCliClient:
         except (ValueError, IndexError) as exc:
             raise WordPressError(f"WP-CLI returned an unexpected post id: {post_id_raw!r}") from exc
         return {"id": post_id, "link": self._post_url(post_id), "status": status}
+
+    @staticmethod
+    def _featured_args(featured_media: int | None) -> list[str]:
+        # wp_insert_post sets the featured image from ``_thumbnail_id``.
+        return [f"--_thumbnail_id={int(featured_media)}"] if featured_media else []
 
     def update(
         self,
@@ -176,6 +183,7 @@ class WordPressCliClient:
         tags: list[str] | None = None,
         category: str | None = None,
         seo: dict[str, Any] | None = None,
+        featured_media: int | None = None,
     ) -> dict[str, Any]:
         args = ["post", "update", str(post_id)]
         if content is not None:
@@ -185,6 +193,7 @@ class WordPressCliClient:
         if status is not None:
             args.append(f"--post_status={status}")
         args.extend(self._meta_args(excerpt, tags, category, seo))
+        args.extend(self._featured_args(featured_media))
         self._run(*args, input_text=content if content is not None else None)
         return {
             "id": post_id,

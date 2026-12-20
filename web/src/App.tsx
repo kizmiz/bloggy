@@ -2591,6 +2591,7 @@ export default function App() {
           video_note?: string;
           figures_attached?: number;
           figure_note?: string;
+          featured_figure?: string | null;
           learning_weight?: number | null;
           learning_source?: string | null;
         }
@@ -2637,6 +2638,9 @@ export default function App() {
             bits.push(
               `${result.figures_attached === 1 ? "1 figure" : `${result.figures_attached} figures`} uploaded with the post.`,
             );
+          }
+          if (result?.featured_figure) {
+            bits.push(`${result.featured_figure} is the post’s featured image.`);
           }
           if (result?.figure_note) bits.push(result.figure_note);
           if (result?.learning_weight != null) {
@@ -3205,6 +3209,20 @@ export default function App() {
     : sendsAudio
       ? "WordPress gets the article with the narration player on top."
       : "WordPress gets the article only. The audio and video stay here to download.";
+  // The first figure the article shows becomes the post's featured image on WordPress.
+  const featuredFigureKey = (() => {
+    const ready = new Set(
+      (detail?.figures ?? []).filter((figure) => figure.status === "ready").map((figure) => figure.key),
+    );
+    const markdown = detail?.article?.markdown ?? "";
+    for (const match of markdown.matchAll(/!\[[^\]]*\]\(figure:([A-Za-z0-9_-]+)\)/g)) {
+      if (ready.has(match[1])) return match[1];
+    }
+    return null;
+  })();
+  const featuredFigureLine = featuredFigureKey
+    ? `${featuredFigureKey}, the first figure in the article, becomes the featured image.`
+    : "";
   const behindParts = [
     sendsVideo && video?.behind_draft ? "the video" : "",
     sendsAudio && audio?.behind_draft ? "the narration" : "",
@@ -5004,6 +5022,9 @@ export default function App() {
                           ) : null}
                           {audio?.has_audio || video?.has_final ? (
                             <p className="mt-2 text-xs text-[var(--muted)]">{publishPackageLine}</p>
+                          ) : null}
+                          {featuredFigureLine ? (
+                            <p className="mt-1 text-xs text-[var(--muted)]">{featuredFigureLine}</p>
                           ) : null}
                           {behindDraftLine ? (
                             <p role="status" className="mt-1 text-xs text-[var(--red)]">

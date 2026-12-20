@@ -282,10 +282,13 @@ class WordPressClient:
         tags: list[str] | None = None,
         category: str | None = None,
         seo: dict[str, Any] | None = None,
+        featured_media: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {"title": title, "content": content, "status": status}
         if excerpt:
             payload["excerpt"] = excerpt
+        if featured_media:
+            payload["featured_media"] = int(featured_media)
         tag_ids = [tag_id for tag in (tags or []) if (tag_id := self._resolve_term("tags", tag))]
         if tag_ids:
             payload["tags"] = tag_ids
@@ -316,6 +319,7 @@ class WordPressClient:
         tags: list[str] | None = None,
         category: str | None = None,
         seo: dict[str, Any] | None = None,
+        featured_media: int | None = None,
     ) -> dict[str, Any]:
         payload = self._post_payload(
             title,
@@ -325,6 +329,7 @@ class WordPressClient:
             tags=tags,
             category=category,
             seo=seo,
+            featured_media=featured_media,
         )
         try:
             response = self._request("POST", "/wp-json/wp/v2/posts", json=payload)
@@ -352,6 +357,7 @@ class WordPressClient:
         tags: list[str] | None = None,
         category: str | None = None,
         seo: dict[str, Any] | None = None,
+        featured_media: int | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {}
         if title is not None:
@@ -362,6 +368,8 @@ class WordPressClient:
             payload["status"] = status
         if excerpt:
             payload["excerpt"] = excerpt
+        if featured_media:
+            payload["featured_media"] = int(featured_media)
         tag_ids = [tag_id for tag in (tags or []) if (tag_id := self._resolve_term("tags", tag))]
         if tag_ids:
             payload["tags"] = tag_ids
