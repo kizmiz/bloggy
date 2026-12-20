@@ -29,6 +29,7 @@ from bloggy.core.repositories import (
     ProposalRepository,
     PublicationRepository,
     RunRepository,
+    VideoRepository,
     infer_feedback_stage,
     metric_to_dict,
     proposal_to_dict,
@@ -120,6 +121,17 @@ def _wordpress_audio_block(source_url: str, media_id: int | None = None) -> str:
         f"<!-- wp:audio{attrs} -->\n"
         f'<figure class="wp-block-audio"><audio controls src="{safe_url}"></audio></figure>\n'
         "<!-- /wp:audio -->"
+    )
+
+
+def _wordpress_video_block(source_url: str, media_id: int | None = None) -> str:
+    """Render a native WordPress video block for the article's explainer video."""
+    safe_url = html_lib.escape(source_url, quote=True)
+    attrs = f' {{"id":{int(media_id)}}}' if media_id else ""
+    return (
+        f"<!-- wp:video{attrs} -->\n"
+        f'<figure class="wp-block-video"><video controls src="{safe_url}"></video></figure>\n'
+        "<!-- /wp:video -->"
     )
 
 
@@ -438,6 +450,7 @@ class PerformanceService:
         mode: str = "draft",
         url: str | None = None,
         include_audio: bool = True,
+        include_video: bool = False,
     ) -> dict:
         if target not in ("wordpress", "manual"):
             raise ValueError("target must be wordpress or manual")
@@ -445,6 +458,7 @@ class PerformanceService:
             raise ValueError("mode must be draft, publish or manual")
         audio_key: str | None = None
         audio_format: str = "mp3"
+        video_key: str | None = None
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -462,14 +476,20 @@ class PerformanceService:
             category = article.category or None
             focus_keyword = tags[0] if tags else (category or "")
             if target == "wordpress" and include_audio:
-                # WordPress only receives the article audio track (as a wp:audio block),
-                # never the rendered MP4 video.
+                # The article's audio track rides as a wp:audio block; with a video chosen,
+                # the finished render rides as a wp:video block on top of it.
                 ready_audio = AudioRepository(session, self.tenant_id).latest_ready_for_run(
                     run_id
                 )
                 if ready_audio is not None and ready_audio.audio_key:
                     audio_key = ready_audio.audio_key
                     audio_format = ready_audio.format or "mp3"
+            if target == "wordpress" and include_video:
+                ready_video = VideoRepository(session, self.tenant_id).latest_ready_for_run(
+                    run_id
+                )
+                if ready_video is not None and ready_video.final_key:
+                    video_key = ready_video.final_key
 
         if target == "manual":
             if not url:
@@ -553,6 +573,10 @@ class PerformanceService:
         audio_url: str | None = None
         audio_media_id: int | None = None
         audio_reused = False
+        video_url: str | None = None
+        video_media_id: int | None = None
+        video_reused = False
+        video_note = ""
         reuse_site = configured_url or existing_site_url or ""
         if audio_key and existing_post_id:
             # The same narration already went up with this post: point at that file again.
@@ -564,6 +588,16 @@ class PerformanceService:
                     audio_url = earlier.audio_url
                     audio_media_id = earlier.audio_media_id
                     audio_reused = True
+        if video_key and existing_post_id:
+            # The same finished video already went up with this post.
+            with session_scope() as session:
+                earlier = PublicationRepository(session, self.tenant_id).uploaded_video(
+                    run_id, video_key, reuse_site
+                )
+                if earlier is not None:
+                    video_url = earlier.video_url
+                    video_media_id = earlier.video_media_id
+                    video_reused = True
         try:
             client = self._wordpress_client()
             if audio_reused and audio_url:
@@ -592,6 +626,32 @@ class PerformanceService:
                         + "\n\n"
                         + content
                     )
+            if video_key and not video_url:
+                # Voice and video go hand in hand: the chosen render rides on top. A video
+                # that cannot be uploaded must not stop the article from going out.
+                try:
+                    if hasattr(client, "upload_media") and self.assets.exists(video_key):
+                        with self.assets.open(video_key) as handle:
+                            video_bytes = handle.read()
+                        media = client.upload_media(
+                            f"{file_stem(title, run_id)}.mp4",
+                            video_bytes,
+                            "video/mp4",
+                            title=f"{title} (Video)",
+                        )
+                        uploaded_url = str((media or {}).get("source_url") or "").strip()
+                        if uploaded_url:
+                            video_url = uploaded_url
+                            raw_id = (media or {}).get("id")
+                            video_media_id = int(raw_id) if isinstance(raw_id, int) else None
+                        else:
+                            video_note = "WordPress did not return a URL for the video."
+                    else:
+                        video_note = "The finished video file could not be read to upload."
+                except Exception as exc:  # noqa: BLE001 - the post still goes out
+                    video_note = f"The video could not be uploaded: {str(exc)[:200]}"
+            if video_url:
+                content = _wordpress_video_block(video_url, video_media_id) + "\n\n" + content
             wp_status = "publish" if mode == "publish" else "draft"
             fields = {
                 "excerpt": excerpt,
@@ -674,6 +734,13 @@ class PerformanceService:
                     audio_media_id=audio_media_id,
                     audio_url=audio_url,
                 )
+            if video_url:
+                PublicationRepository(session, self.tenant_id).update(
+                    pub,
+                    video_key=video_key or "",
+                    video_media_id=video_media_id,
+                    video_url=video_url,
+                )
             if mode == "publish" or keep_live:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
                 if article is not None:
@@ -714,6 +781,9 @@ class PerformanceService:
                     "audio_attached": bool(audio_url),
                     "audio_url": audio_url,
                     "audio_reused": audio_reused,
+                    "video_attached": bool(video_url),
+                    "video_url": video_url,
+                    "video_reused": video_reused,
                 },
             )
             payload_out = {
@@ -722,6 +792,10 @@ class PerformanceService:
                 "audio_attached": bool(audio_url),
                 "audio_url": audio_url,
                 "audio_reused": audio_reused,
+                "video_attached": bool(video_url),
+                "video_url": video_url,
+                "video_reused": video_reused,
+                "video_note": video_note,
                 "learning_weight": (
                     round(float(pub_row.weight or 1.0), 3) if pub_row else None
                 ),

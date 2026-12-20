@@ -234,6 +234,8 @@ test("init → research accept → draft → feedback → refine → video", asy
   expect((await narrationMp3).suggestedFilename()).toBe(
     "cache-safe-prompt-layouts-narration.mp3",
   );
+  // A chosen video can ride on top of the post, above the narration player.
+  await expect(page.getByLabel("Put the video at the top of the post")).toBeVisible();
   await expect(page.getByText("Not published yet.")).toBeVisible();
 
   // Marking it published by hand and recording numbers keeps everything in one place.

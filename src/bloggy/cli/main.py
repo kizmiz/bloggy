@@ -2182,7 +2182,12 @@ def publish(
     include_audio: bool = typer.Option(
         True,
         "--include-audio/--no-audio",
-        help="Attach ready narration audio as a WordPress audio block (never video).",
+        help="Attach ready narration audio as a WordPress audio block.",
+    ),
+    include_video: bool = typer.Option(
+        False,
+        "--include-video",
+        help="Also attach the finished video as a WordPress video block on top.",
     ),
 ) -> None:
     """Publish an article to WordPress or mark it published manually."""
@@ -2197,6 +2202,7 @@ def publish(
                     "mode": mode,
                     "url": url,
                     "include_audio": include_audio,
+                    "include_video": include_video,
                 },
                 timeout=300.0,
             ),
@@ -2206,6 +2212,8 @@ def publish(
         typer.echo(json.dumps(data, indent=2))
     else:
         typer.echo(f"Publication {data.get('status')}: {data.get('url') or '-'}")
+        if include_video and data.get("video_note"):
+            typer.echo(f"  {data['video_note']}")
     if data.get("status") == "failed":
         if not _json(ctx):
             typer.echo(data.get("error") or "Publishing failed.", err=True)

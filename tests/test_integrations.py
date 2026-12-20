@@ -698,6 +698,116 @@ def test_wordpress_publish_attaches_audio_only_as_audio_block_never_video(
     assert research.get_run(run_id)["publication"]["stale_audio"] is False
 
 
+def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure(
+    db: str, home: Path
+) -> None:
+    assets = LocalAssetStore(home / "assets")
+    research = _research(db, assets=assets)
+    run_id = _drafted_run(db, research)
+
+    audio_service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, cfg: FakeTTS(),
+        assets=assets,
+    )
+    audio_service.start_synthesis(run_id, provider="elevenlabs", voice="v1")
+    assert _wait_audio(audio_service, run_id, "ready")["has_audio"] is True
+
+    class _QuickRenderer:
+        def render(
+            self,
+            *,
+            source,
+            quality,
+            timeout,
+            cancel,
+            on_progress=None,
+            config_quality="1080p30",
+        ):
+            work = home / f"quick-{quality}-{time.time_ns()}"
+            work.mkdir(exist_ok=True)
+            mp4 = work / f"{quality}.mp4"
+            mp4.write_bytes(b"fake-video-mp4")
+            return RenderOutput(path=mp4, log="ok", work_dir=None)
+
+    video_service = VideoService(config=_config(), renderer=_QuickRenderer(), assets=assets)
+
+    def _render_ready() -> None:
+        before = video_service.latest(run_id)
+        before_id = before["id"] if before else 0
+        video_service.start_render(run_id, quality="final")
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            latest = video_service.latest(run_id)
+            if latest and latest["id"] != before_id and latest["status"] == "ready":
+                return
+            time.sleep(0.02)
+        raise AssertionError("video did not reach ready")
+
+    _render_ready()
+
+    class _MediaWordPress(FakeWordPress):
+        def __init__(self) -> None:
+            super().__init__()
+            self.uploads: list[tuple[str, bytes, str]] = []
+            self.fail_video = False
+
+        def upload_media(
+            self, filename: str, data: bytes, mime_type: str, *, title: str | None = None
+        ) -> dict:
+            if self.fail_video and mime_type.startswith("video/"):
+                raise RuntimeError("This site's plan does not allow video uploads.")
+            self.uploads.append((filename, data, mime_type))
+            return {
+                "id": 100 + len(self.uploads),
+                "source_url": f"https://site.example/wp-content/uploads/{filename}",
+            }
+
+    wp = _MediaWordPress()
+    cfg = _config()
+    cfg.wordpress_url = "https://site.example"
+    cfg.wordpress_username = "editor"
+    perf = PerformanceService(
+        config=cfg,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda c: wp,
+        assets=assets,
+    )
+
+    # Choosing the video uploads it and puts it on top, above the narration player.
+    pub = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
+    assert pub["status"] == "published"
+    assert pub["audio_attached"] is True and pub["video_attached"] is True
+    assert pub["video_reused"] is False and pub["video_note"] == ""
+    assert [mime for _, _, mime in wp.uploads] == ["audio/mpeg", "video/mp4"]
+    video_name, video_data, _ = wp.uploads[1]
+    assert video_name.endswith(".mp4") and video_data == b"fake-video-mp4"
+    published_html = wp.published[0][1]
+    assert '<!-- wp:video {"id":102} -->' in published_html
+    assert "<video controls src=" in published_html
+    assert published_html.index("<!-- wp:video") < published_html.index("<!-- wp:audio")
+
+    # Updating the post reuses both files already on the site.
+    again = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
+    assert again["audio_reused"] is True and again["video_reused"] is True
+    assert len(wp.uploads) == 2
+    assert '<!-- wp:video {"id":102} -->' in wp.published[-1][1]
+
+    # A new render is uploaded on the next update; if the site refuses video uploads,
+    # the post still goes out with its article and narration.
+    _render_ready()
+    wp.fail_video = True
+    third = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
+    assert third["status"] == "published"
+    assert third["video_attached"] is False
+    assert "could not be uploaded" in third["video_note"]
+    assert "plan does not allow video uploads" in third["video_note"]
+    assert len(wp.uploads) == 2
+    assert "<video" not in wp.published[-1][1]
+    assert '<!-- wp:audio {"id":101} -->' in wp.published[-1][1]
+
+
 def test_wordpress_client_upload_media_rest() -> None:
     calls: list[tuple[str, str, dict[str, str], bytes]] = []
 

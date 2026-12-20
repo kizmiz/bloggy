@@ -178,7 +178,10 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   --target wordpress --mode draft|publish` (or `--target manual --url ...` to mark published).
   WordPress publishing sends the excerpt, category, tags (created if missing) and SEO meta
   (Yoast/Rank Math description and focus keyword) with the post. When the run has narration,
-  the post gets an audio player at the top; the video stays on your machine. The Publish view
+  the post gets an audio player at the top; add `--include-video` (or tick "Put the video at
+  the top of the post") and the finished render is uploaded too, as a video block above the
+  player — a site that refuses video uploads gets the post anyway, with a note saying so, and
+  updates reuse the files already in the Media Library. The Publish view
   also offers the narration as a plain audio file download ("Download the audio file") next to
   the audio-player checkbox. Raw `<script>` or
   JSON-LD blocks a draft may contain are never published; the parsed structured data is in the

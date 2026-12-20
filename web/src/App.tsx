@@ -1191,6 +1191,7 @@ export default function App() {
   const [ttsVoicesLoading, setTtsVoicesLoading] = useState(false);
   const [publishUrl, setPublishUrl] = useState("");
   const [publishIncludeAudio, setPublishIncludeAudio] = useState(true);
+  const [publishIncludeVideo, setPublishIncludeVideo] = useState(true);
   const [publishNotice, setPublishNotice] = useState<{
     text: string;
     url: string | null;
@@ -2322,6 +2323,8 @@ export default function App() {
     if (selectedId === null) return;
     const runId = selectedId;
     const attachAudio = target === "wordpress" && Boolean(detail?.audio?.has_audio) && publishIncludeAudio;
+    const attachVideo =
+      target === "wordpress" && Boolean(detail?.video?.has_final) && publishIncludeVideo;
     setBusy(true);
     setError(null);
     try {
@@ -2329,6 +2332,9 @@ export default function App() {
         Publication & {
           audio_attached?: boolean;
           audio_reused?: boolean;
+          video_attached?: boolean;
+          video_reused?: boolean;
+          video_note?: string;
           learning_weight?: number | null;
           learning_source?: string | null;
         }
@@ -2339,6 +2345,7 @@ export default function App() {
           mode,
           url: target === "manual" ? publishUrl : null,
           include_audio: attachAudio,
+          include_video: attachVideo,
         }),
       });
       if (selectedRef.current === runId) {
@@ -2360,6 +2367,15 @@ export default function App() {
                 ? "The narration player stays at the top, using the file already on your site."
                 : "Audio player attached at the top of the post.",
             );
+          }
+          if (result?.video_attached) {
+            bits.push(
+              result.video_reused
+                ? "The video stays at the top, using the file already on your site."
+                : "Video attached at the top of the post.",
+            );
+          } else if (attachVideo && result?.video_note) {
+            bits.push(result.video_note);
           }
           if (result?.learning_weight != null) {
             bits.push(
@@ -4450,25 +4466,43 @@ export default function App() {
                               </a>
                             ) : null}
                           </div>
-                          {audio?.has_audio ? (
-                            <div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-2 text-xs text-[var(--body)]">
-                              <label className="flex cursor-pointer items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  checked={publishIncludeAudio}
-                                  onChange={(event) =>
-                                    setPublishIncludeAudio(event.target.checked)
-                                  }
-                                />
-                                <span>Put the narration audio player at the top of the post</span>
-                              </label>
-                              <a
-                                href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
-                                download
-                                className="text-[var(--blue)] underline underline-offset-4"
-                              >
-                                Download the audio file
-                              </a>
+                          {audio?.has_audio || video?.has_final ? (
+                            <div className="mt-3 flex flex-col gap-2 text-xs text-[var(--body)]">
+                              {video?.has_final ? (
+                                <label className="flex cursor-pointer items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={publishIncludeVideo}
+                                    onChange={(event) =>
+                                      setPublishIncludeVideo(event.target.checked)
+                                    }
+                                  />
+                                  <span>Put the video at the top of the post</span>
+                                </label>
+                              ) : null}
+                              {audio?.has_audio ? (
+                                <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
+                                  <label className="flex cursor-pointer items-center gap-2">
+                                    <input
+                                      type="checkbox"
+                                      checked={publishIncludeAudio}
+                                      onChange={(event) =>
+                                        setPublishIncludeAudio(event.target.checked)
+                                      }
+                                    />
+                                    <span>
+                                      Put the narration audio player at the top of the post
+                                    </span>
+                                  </label>
+                                  <a
+                                    href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
+                                    download
+                                    className="text-[var(--blue)] underline underline-offset-4"
+                                  >
+                                    Download the audio file
+                                  </a>
+                                </div>
+                              ) : null}
                             </div>
                           ) : narrationHint ? (
                             <div className="mt-3">{narrationHint}</div>

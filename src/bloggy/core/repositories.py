@@ -1388,6 +1388,25 @@ class PublicationRepository:
             .limit(1)
         )
 
+    def uploaded_video(self, run_id: int, video_key: str, site_url: str) -> Publication | None:
+        """The latest successful post of this run that already carries this video file."""
+        if not video_key:
+            return None
+        return self.session.scalar(
+            select(Publication)
+            .where(
+                Publication.tenant_id == self.tenant_id,
+                Publication.run_id == run_id,
+                Publication.target == "wordpress",
+                Publication.status.in_(("draft", "published")),
+                Publication.video_key == video_key,
+                Publication.video_url.is_not(None),
+                Publication.site_url == site_url,
+            )
+            .order_by(Publication.id.desc())
+            .limit(1)
+        )
+
     def has_published_for_run(self, run_id: int) -> bool:
         """True when the run has a live publication (not a draft or failed attempt)."""
         return (
@@ -1675,6 +1694,7 @@ def publication_to_dict(publication: Publication) -> dict:
         "url": publication.url,
         "site_url": publication.site_url or "",
         "audio_url": publication.audio_url or None,
+        "video_url": publication.video_url or None,
         "article_updated_at": (
             publication.article_updated_at.isoformat() if publication.article_updated_at else None
         ),

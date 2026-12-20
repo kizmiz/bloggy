@@ -147,6 +147,7 @@ class PublishRequest(BaseModel):
     mode: str = "draft"
     url: str | None = None
     include_audio: bool = True
+    include_video: bool = False
 
 
 class ElevenLabsConnectRequest(BaseModel):
@@ -1312,6 +1313,7 @@ def publish_run(
             mode=body.mode,
             url=body.url,
             include_audio=body.include_audio,
+            include_video=body.include_video,
         )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)

@@ -351,6 +351,10 @@ class Publication(Base):
     audio_key: Mapped[str] = mapped_column(String(500), default="", server_default="")
     audio_media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     audio_url: Mapped[str] = mapped_column(Text, nullable=True)
+    # The finished video uploaded with this post, so an update can reuse it too.
+    video_key: Mapped[str] = mapped_column(String(500), default="", server_default="")
+    video_media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    video_url: Mapped[str] = mapped_column(Text, nullable=True)
     # The article's updated_at when it went up, so the Publish view can say the
     # draft changed since the post did.
     article_updated_at: Mapped[datetime | None] = mapped_column(
