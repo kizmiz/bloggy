@@ -3864,6 +3864,31 @@ export default function App() {
                   </div>
                 ) : null}
 
+                {detail.status === "article_accepted" && hasArticle ? (
+                  <div className="mt-8 border-l-2 border-[var(--rule)] pl-3">
+                    <p className="text-sm text-[var(--body)]">
+                      Accepted. Remembered something to add? The drafter adds it and keeps the
+                      rest as it is.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setReviewTab("draft");
+                        window.setTimeout(() => {
+                          const box = document.querySelector<HTMLTextAreaElement>(
+                            'textarea[aria-label="Draft feedback"]',
+                          );
+                          box?.scrollIntoView({ behavior: "smooth", block: "center" });
+                          box?.focus();
+                        }, 60);
+                      }}
+                      className="mt-2 rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--ink)] hover:border-[var(--ink)]"
+                    >
+                      Add something and redraft
+                    </button>
+                  </div>
+                ) : null}
+
                 {detail.redo_of ? (
                   <p className="mt-4 text-sm text-[var(--muted)]">
                     Researched again from{" "}

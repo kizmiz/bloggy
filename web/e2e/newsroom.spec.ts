@@ -310,6 +310,9 @@ test("init → research accept → draft → feedback → refine → video", asy
   // An accepted (here, published) draft can be redrafted when something was forgotten.
   await page.getByRole("button", { name: "Research", exact: true }).click();
   await page.getByRole("tab", { name: /^Draft/ }).click();
+  // The way in is at the top, not only below a long article.
+  await page.getByRole("button", { name: "Add something and redraft" }).click();
+  await expect(page.getByLabel("Draft feedback")).toBeFocused();
   const addition = page.getByRole("button", { name: "Redraft with this addition" });
   await expect(addition).toBeDisabled();
   await page.getByLabel("Draft feedback").fill("Add a section on cache invalidation.");
