@@ -43,6 +43,41 @@ def make_service(
     )
 
 
+def test_run_detail_lists_the_instructions_each_agent_was_told(db: str) -> None:
+    service = make_service(db)
+    service.prompts.editor_change(
+        op="add",
+        agent_role="drafter",
+        scope_type="global",
+        text="Open with a direct answer.",
+    )
+    # A category-scoped lesson only reaches runs in that category.
+    service.prompts.editor_change(
+        op="add",
+        agent_role="seo",
+        scope_type="category",
+        scope_value="Agents",
+        text="Name the framework in the meta description.",
+    )
+    service.prompts.editor_change(
+        op="add",
+        agent_role="seo",
+        scope_type="category",
+        scope_value="Cooking",
+        text="List the substitutions up front.",
+    )
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    detail = service.get_run(run["id"])
+    instructions = detail["instructions"]
+    assert [item["text"] for item in instructions["drafter"]] == ["Open with a direct answer."]
+    # The run's category ("Agents", from the fake drafter) decides which scoped lesson applies.
+    assert [item["text"] for item in instructions["seo"]] == [
+        "Name the framework in the meta description."
+    ]
+    assert instructions["researcher"] == []
+
+
 def test_create_execute_and_read_run(db: str) -> None:
     service = make_service(db)
     run = service.create_run("prompt caching for agents")

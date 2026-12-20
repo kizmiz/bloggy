@@ -3134,10 +3134,32 @@ class ResearchService:
             if article
             else None
         )
+        # The instructions each agent was told for this run, at its scope.
+        scope_category = (
+            (article.category if article else "")
+            or (brief.category if brief else "")
+        )
+        scope_tags = list(
+            (article.tags if article and article.tags else None)
+            or (brief.tags if brief and brief.tags else None)
+            or []
+        )
+        instruction_data = {
+            role: [
+                {
+                    "id": int(fragment.get("id") or 0),
+                    "text": str(fragment.get("text") or ""),
+                    "by_editor": bool(fragment.get("by_editor")),
+                }
+                for fragment in self.prompts.active_for(role, scope_category, scope_tags)
+            ]
+            for role in ("researcher", "drafter", "seo")
+        }
         return {
             **run_data,
             "error": clean_error_text(run.error) if run.error else None,
             "brief": brief_to_dict(brief) if brief else None,
+            "instructions": instruction_data,
             "article": article_data,
             "video": video_data,
             "audio": audio_data,

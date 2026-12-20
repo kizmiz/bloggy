@@ -300,6 +300,10 @@ type RunDetail = RunSummary & {
   publication: Publication | null;
   metrics: Metric | null;
   proposals: Proposal[];
+  instructions?: Record<
+    "researcher" | "drafter" | "seo",
+    { id: number; text: string; by_editor: boolean }[]
+  >;
   versions: Version[];
   feedback?: FeedbackItem[];
   research_feedback?: FeedbackItem[];
@@ -4762,6 +4766,45 @@ export default function App() {
                           </div>
                         ) : null}
                         {sectionFeedbackForm}
+                      </section>
+                    ) : null}
+
+                    {detail.article && showDraft && detail.instructions ? (
+                      <section className="border-t border-[var(--rule)] pt-6">
+                        <details>
+                          <summary className="cursor-pointer select-none text-sm text-[var(--muted)]">
+                            What the agents were told for this run
+                          </summary>
+                          <div className="mt-3 grid gap-4 md:grid-cols-3">
+                            {(["researcher", "drafter", "seo"] as const).map((role) => (
+                              <div key={role}>
+                                <h3 className="text-xs text-[var(--muted)]">
+                                  {ROLE_LABEL[role] ?? role}
+                                </h3>
+                                {detail.instructions?.[role]?.length ? (
+                                  <ul className="mt-1 space-y-1">
+                                    {detail.instructions[role].map((instruction) => (
+                                      <li
+                                        key={instruction.id}
+                                        className="text-xs leading-5 text-[var(--body)]"
+                                      >
+                                        {instruction.text}
+                                        {instruction.by_editor ? (
+                                          <span className="text-[var(--muted)]">
+                                            {" "}
+                                            (written by you)
+                                          </span>
+                                        ) : null}
+                                      </li>
+                                    ))}
+                                  </ul>
+                                ) : (
+                                  <p className="mt-1 text-xs text-[var(--muted)]">Nothing yet.</p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </details>
                       </section>
                     ) : null}
 

@@ -41,6 +41,8 @@ unless you disable auto-refine. Each instruction holds one idea, so you can revi
 
 You stay in charge of what was learned: on the Prompts tab (or with `bloggy prompts add`, `edit`
 and `retire`) you can write a standing instruction in your own words, reword one, or retire it.
+The Draft tab's "What the agents were told for this run" lists the instructions that applied to
+that article, scoped to its category and tags.
 Instructions you write are marked as yours, and the Refiner does not reword or retire them.
 "Why?" on an instruction (or `bloggy prompts why <id>`) shows every revision with its reason and
 the decisions of yours it came from, each linked to its run.

@@ -140,6 +140,10 @@ test("init → research accept → draft → feedback → refine → video", asy
 
   // Back to the run and render the video.
   await page.getByRole("button", { name: "Research", exact: true }).click();
+  // The draft says which learned instructions shaped it.
+  await page.getByRole("tab", { name: "Draft" }).click();
+  await page.getByText("What the agents were told for this run").click();
+  await expect(page.getByText("Open with a direct answer.", { exact: true })).toBeVisible();
   // One voice list serves narration and the video voice-over (the fake daemon has no TTS key).
   await page.route("**/api/v1/connectors/tts/voices*", (route) =>
     route.fulfill({
