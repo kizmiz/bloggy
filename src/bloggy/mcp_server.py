@@ -471,7 +471,7 @@ def build_server() -> MCPServer:
         track = info.get("audio") or {}
         fmt = str(info.get("download_format") or track.get("format") or "mp3").lower()
         target = _Path(out_path) if out_path else _Path(f"bloggy-run-{run_id}-audio.{fmt}")
-        data = client.request_bytes("GET", f"/api/v1/runs/{run_id}/audio/file")
+        data = client.request_bytes("GET", f"/api/v1/runs/{run_id}/audio/file?download=1")
         target.write_bytes(data)
         return {
             "run_id": run_id,

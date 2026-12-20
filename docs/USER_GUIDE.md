@@ -231,7 +231,10 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   was made, both views say so (`behind_draft` on the run's `audio` and `video`), and the
   Publish view warns before an out-of-date voice or video goes on top of the post. The Publish view
   also offers the narration as a plain audio file download ("Download the audio file") next to
-  the audio-player checkbox. Raw `<script>` or
+  the audio-player checkbox. Downloaded MP3s (the UI links, `bloggy audio-download`, MCP
+  `bloggy_download_audio`) come tagged as a podcast episode: the article's title, your name and
+  publication, the summary, the live post's link and the first figure (or the video still) as
+  cover art. Raw `<script>` or
   JSON-LD blocks a draft may contain are never published; the parsed structured data is in the
   export bundle as `seo/structured-data.json`. When the draft, the narration or the render
   changed since the post went up, the Publish view says so in one line ("Since the last

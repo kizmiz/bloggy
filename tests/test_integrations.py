@@ -1312,10 +1312,13 @@ def test_integration_api_endpoints(
     # The player streams inline; a download is an attachment named after the article.
     assert "attachment" not in file_response.headers.get("content-disposition", "")
     download = app_client.get(f"/api/v1/runs/{run_id}/audio/file?download=1", headers=auth)
-    assert download.status_code == 200 and download.content == b"ID3fake-audio"
+    assert download.status_code == 200 and download.content.endswith(b"ID3fake-audio")
+    # The download is a ready podcast episode: ID3 tags name the article.
+    assert download.content.startswith(b"ID3\x03\x00")
     from bloggy.services.export import file_stem
 
     title = app_client.get(f"/api/v1/runs/{run_id}", headers=auth).json()["article"]["title"]
+    assert title.encode("utf-16")[2:] in download.content
     disposition = download.headers["content-disposition"]
     assert disposition.startswith("attachment")
     assert f"{file_stem(title, run_id)}-narration.mp3" in disposition

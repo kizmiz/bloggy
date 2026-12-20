@@ -1968,7 +1968,7 @@ def audio_download(
 
     def fetch_bytes() -> bytes:
         client.ensure_daemon()
-        return client.request_bytes("GET", f"/api/v1/runs/{run_id}/audio/file")
+        return client.request_bytes("GET", f"/api/v1/runs/{run_id}/audio/file?download=1")
 
     info = _guard(fetch_info)
     track = info.get("audio") or {}

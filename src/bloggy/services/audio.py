@@ -19,8 +19,10 @@ from bloggy.core.repositories import (
     ArticleRepository,
     AudioRepository,
     EventRepository,
+    FigureRepository,
     JobRepository,
     ProfileRepository,
+    PublicationRepository,
     RunRepository,
     VideoRepository,
     audio_to_dict,
@@ -33,7 +35,8 @@ from bloggy.providers.tts import (
     get_tts_provider,
     verify_tts_voice,
 )
-from bloggy.services.export import display_markdown
+from bloggy.services.export import display_markdown, figure_keys_in
+from bloggy.services.id3 import tag_mp3
 from bloggy.services.prompts import PromptStore
 from bloggy.services.research import InvalidState, NotFound
 from bloggy.video.renderer import probe_duration
@@ -352,6 +355,70 @@ class AudioService:
             raise NotFound(f"No audio file for run {run_id}")
         media_type = "audio/mpeg" if fmt == "mp3" else "audio/wav"
         return self.assets.location(key), media_type
+
+    def download(self, run_id: int) -> tuple[bytes, str, str]:
+        """The run's audio file as a ready podcast episode: (bytes, media type, format).
+
+        An MP3 gets ID3 tags: the article title, the author or publication, the summary,
+        the live post's link and the article's first figure (or the video still) as cover
+        art. A WAV file is returned as it is.
+        """
+        cover: bytes | None = None
+        cover_mime = "image/png"
+        with session_scope() as session:
+            key, fmt, _ = self._downloadable(session, run_id)
+            if key is None or not self.assets.exists(key):
+                raise NotFound(f"No audio for run {run_id}")
+            with self.assets.open(key) as handle:
+                data = handle.read()
+            if fmt != "mp3":
+                return data, "audio/wav", fmt or "wav"
+            article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
+            profile = ProfileRepository(session, self.tenant_id).get()
+            pub = PublicationRepository(session, self.tenant_id).latest_wordpress_for_run(
+                run_id
+            )
+            live_url = pub.url if pub is not None and pub.status == "published" else ""
+            figures = {
+                row.key: row
+                for row in FigureRepository(session, self.tenant_id).list_for_run(run_id)
+                if row.status == "ready" and row.asset_key
+            }
+            cover_key = ""
+            for fig_key in figure_keys_in(article.markdown if article else ""):
+                row = figures.get(fig_key)
+                if row is not None and row.asset_key.rsplit(".", 1)[-1].lower() in (
+                    "png",
+                    "jpg",
+                    "jpeg",
+                ):
+                    cover_key = row.asset_key
+                    break
+            if not cover_key:
+                video = VideoRepository(session, self.tenant_id).latest_ready_for_run(run_id)
+                cover_key = (video.thumbnail_key or "") if video is not None else ""
+            if cover_key and self.assets.exists(cover_key):
+                with self.assets.open(cover_key) as handle:
+                    cover = handle.read()
+                if cover_key.lower().endswith((".jpg", ".jpeg")):
+                    cover_mime = "image/jpeg"
+            title = article.title if article else ""
+            summary = (article.summary or "") if article else ""
+            author = (profile.name or "") if profile else ""
+            publisher = (profile.publisher or "") if profile else ""
+            created = article.created_at if article else None
+        tagged = tag_mp3(
+            data,
+            title=title,
+            artist=author or publisher,
+            album=publisher or author,
+            comment=summary,
+            url=live_url or "",
+            year=str(created.year) if created else "",
+            cover=cover,
+            cover_mime=cover_mime,
+        )
+        return tagged, "audio/mpeg", "mp3"
 
     def recover_incomplete(self) -> int:
         with session_scope() as session:

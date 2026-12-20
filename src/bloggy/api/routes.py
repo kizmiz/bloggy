@@ -1214,20 +1214,27 @@ def audio_file(
     service: AudioService = Depends(get_audio_service),
     tenant: str = Depends(require_auth),
 ) -> Response:
+    if download:
+        # Downloads are podcast-ready: the MP3 carries title, author, summary, link and
+        # cover art as ID3 tags.
+        try:
+            data, media_type, ext = service.download(run_id)
+        except Exception as exc:  # noqa: BLE001
+            _service_error(exc)
+            raise
+        from urllib.parse import quote
+
+        filename = f"{_download_stem(run_id, tenant)}-narration.{ext}"
+        return Response(
+            content=data,
+            media_type=media_type,
+            headers={"Content-Disposition": f'attachment; filename="{quote(filename)}"'},
+        )
     try:
         path, media_type = service.file_path(run_id)
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise
-    if download:
-        ext = "wav" if media_type == "audio/wav" else "mp3"
-        return _asset_response(
-            path,
-            media_type,
-            filename=f"{_download_stem(run_id, tenant)}-narration.{ext}",
-            disposition="attachment",
-            request=request,
-        )
     return _asset_response(path, media_type, request=request)
 
 

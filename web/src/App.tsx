@@ -710,6 +710,10 @@ function cleanErrorText(input: unknown): string {
   return compact.length > 420 ? `${compact.slice(0, 417)}...` : compact;
 }
 
+// Narration downloads come tagged, so they drop straight into a podcast host or player.
+const AUDIO_DOWNLOAD_HINT =
+  "MP3 tagged with the article’s title, author, summary, link and cover art, ready for a podcast host or player";
+
 function figureUrl(runId: number, figure: FigureItem, download = false): string {
   return `/api/v1/runs/${runId}/figures/${figure.key}/file?v=${figure.version}${download ? "&download=1" : ""}`;
 }
@@ -3189,6 +3193,7 @@ export default function App() {
     detail && audio?.has_audio ? (
       <a
         href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
+        title={AUDIO_DOWNLOAD_HINT}
         download
         className="text-[var(--blue)] underline underline-offset-4"
       >
@@ -3197,6 +3202,7 @@ export default function App() {
     ) : detail && videoVoiceoverReady ? (
       <a
         href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}&download=1`}
+        title={AUDIO_DOWNLOAD_HINT}
         download
         className="text-[var(--blue)] underline underline-offset-4"
       >
@@ -3303,6 +3309,7 @@ export default function App() {
             {videoVoiceoverReady ? (
               <a
                 href={`/api/v1/runs/${detail.id}/audio/file?v=video-${video?.id ?? "latest"}&download=1`}
+                title={AUDIO_DOWNLOAD_HINT}
                 download
                 className="text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
               >
@@ -4500,6 +4507,7 @@ export default function App() {
                               </span>
                               <a
                                 href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
+                                title={AUDIO_DOWNLOAD_HINT}
                                 download
                                 className="text-[var(--blue)] underline underline-offset-4"
                               >
@@ -4987,6 +4995,7 @@ export default function App() {
                                   </label>
                                   <a
                                     href={`/api/v1/runs/${detail.id}/audio/file?v=${audio.ready_id ?? audio.id}&download=1`}
+                                    title={AUDIO_DOWNLOAD_HINT}
                                     download
                                     className="text-[var(--blue)] underline underline-offset-4"
                                   >
