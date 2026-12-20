@@ -78,6 +78,25 @@ def test_run_detail_lists_the_instructions_each_agent_was_told(db: str) -> None:
     assert instructions["researcher"] == []
 
 
+def test_scene_note_with_buttons_reaches_the_drafter(db: str) -> None:
+    service = make_service(db)
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    scene_id = service.get_run(run["id"])["article"]["storyboard"]["scenes"][0]["id"]
+
+    feedback = service.submit_feedback(
+        run["id"],
+        target_type="scene",
+        target_id=scene_id,
+        verdict="note",
+        categories=["too_verbose"],
+        comment="Trim this scene.",
+    )
+    assert feedback["stage"] == "draft"
+    assert feedback["categories"] == ["too_verbose"]
+    assert feedback["target_id"] == scene_id
+
+
 def test_create_execute_and_read_run(db: str) -> None:
     service = make_service(db)
     run = service.create_run("prompt caching for agents")

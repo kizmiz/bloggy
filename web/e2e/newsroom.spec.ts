@@ -56,6 +56,8 @@ test("init → research accept → draft → feedback → refine → video", asy
     has: page.getByRole("heading", { name: "Storyboard and video" }),
   });
   await storyboard.locator("input").first().fill("Make the equation bigger.");
+  // Scene notes carry the same pre-set buttons as section notes.
+  await storyboard.getByRole("button", { name: "Too long or repetitive" }).click();
   await storyboard.getByRole("button", { name: "Send" }).first().click();
   await expect(storyboard.locator("input").first()).toHaveValue("");
 

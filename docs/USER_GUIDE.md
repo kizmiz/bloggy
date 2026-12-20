@@ -82,7 +82,8 @@ the Write tab or pass `--direct-draft` to `bloggy new`.
   directly.
 - **Research** — the run list (Active, Rejected, Published, All) and one run at a time in four
   views: **Research** (brief, sources, verdict), **Draft** (the article, feedback on any section
-  in place, verdict), **Voice and video** (narration, storyboard, per-scene notes, render and
+  in place, verdict), **Voice and video** (narration, storyboard, per-scene notes with the same pre-set buttons as
+sections, render and
   player) and **Publish** (WordPress, performance, edit proposals, downloads). The desk bar at the
   bottom shows what the newsroom is doing and offers "Give your verdict" when a brief or draft is
   waiting for you.

@@ -676,17 +676,20 @@ function SectionNote({
   block,
   onSent,
   targetType = "section",
+  categories = [],
 }: {
   runId: number;
   block: { id: string; heading: string };
   onSent: () => void;
   targetType?: string;
+  categories?: FeedbackCategoryOption[];
 }) {
   const [note, setNote] = useState("");
+  const [chosen, setChosen] = useState<string[]>([]);
   const [busy, setBusy] = useState(false);
 
   async function send() {
-    if (!note.trim() || busy) return;
+    if ((!note.trim() && !chosen.length) || busy) return;
     setBusy(true);
     try {
       await api("/api/v1/feedback", {
@@ -697,9 +700,11 @@ function SectionNote({
           target_id: block.id,
           verdict: "note",
           comment: note,
+          categories: chosen,
         }),
       });
       setNote("");
+      setChosen([]);
       onSent();
     } finally {
       setBusy(false);
@@ -707,25 +712,39 @@ function SectionNote({
   }
 
   return (
-    <li className="flex flex-col gap-2 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 sm:flex-row sm:items-center">
-      <span className="min-w-0 flex-1 truncate text-sm text-[var(--body)]">{block.heading}</span>
-      <input
-        value={note}
-        onChange={(event) => setNote(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === "Enter") send();
-        }}
-        placeholder={targetType === "scene" ? "Note on this scene" : "Note on this section"}
-        aria-label={`Note on ${block.heading}`}
-        className="min-w-0 flex-1 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-3 py-1.5 text-sm placeholder:text-[var(--muted)]"
-      />
-      <button
-        onClick={send}
-        disabled={busy || !note.trim()}
-        className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
-      >
-        Send
-      </button>
+    <li className="flex flex-col gap-2 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <span className="min-w-0 flex-1 truncate text-sm text-[var(--body)]">{block.heading}</span>
+        <input
+          value={note}
+          onChange={(event) => setNote(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") send();
+          }}
+          placeholder={targetType === "scene" ? "Note on this scene" : "Note on this section"}
+          aria-label={`Note on ${block.heading}`}
+          className="min-w-0 flex-1 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-3 py-1.5 text-sm placeholder:text-[var(--muted)]"
+        />
+        <button
+          onClick={send}
+          disabled={busy || (!note.trim() && !chosen.length)}
+          className="rounded-full border border-[var(--rule)] px-3 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+        >
+          Send
+        </button>
+      </div>
+      {/* The pre-set buttons appear once the editor starts writing, keeping scenes compact. */}
+      {(note.trim() || chosen.length > 0) && categories.length ? (
+        <CategoryPicker
+          options={categories}
+          selected={chosen}
+          onToggle={(key) =>
+            setChosen((current) =>
+              current.includes(key) ? current.filter((item) => item !== key) : [...current, key],
+            )
+          }
+        />
+      ) : null}
     </li>
   );
 }
@@ -4089,6 +4108,7 @@ export default function App() {
                                       heading: scene.heading,
                                     }}
                                     targetType="scene"
+                                    categories={draftCategoryOptions}
                                     onSent={() => loadDetail(detail.id)}
                                   />
                                 </ul>
