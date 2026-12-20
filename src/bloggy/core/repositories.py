@@ -1835,6 +1835,7 @@ def publication_to_dict(publication: Publication) -> dict:
         "site_url": publication.site_url or "",
         "audio_url": publication.audio_url or None,
         "video_url": publication.video_url or None,
+        "video_poster_url": publication.video_poster_url or None,
         "article_updated_at": (
             publication.article_updated_at.isoformat() if publication.article_updated_at else None
         ),

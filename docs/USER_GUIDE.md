@@ -181,7 +181,9 @@ remakes one and `--download fig-1` saves it; agents get the MCP `bloggy_figures`
 Publishing uploads each finished figure to the WordPress Media Library once and reuses it on
 updates; a figure with no image yet (or one the site refuses) is left out of the post instead of
 shipping a broken link. The first figure the article shows becomes the post's featured image (the
-picture themes, feeds and link previews use); the Publish view names it before you publish. The Markdown export points figures at `figures/<key>.png`, and the bundle
+picture themes, feeds and link previews use); the Publish view names it before you publish. With the video on top, a still from it
+shows on the player before it plays, and stands in as the featured image when the article has no
+figure; updates reuse the uploaded still. The Markdown export points figures at `figures/<key>.png`, and the bundle
 ships those files. `bloggy doctor` says whether image figures are ready.
 
 ## Tracing (optional)

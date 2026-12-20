@@ -2365,6 +2365,10 @@ def publish(
             typer.echo(f"  {data['figures_attached']} figure(s) uploaded with the post.")
         if data.get("featured_figure"):
             typer.echo(f"  {data['featured_figure']} is the post's featured image.")
+        elif data.get("featured_video_still"):
+            typer.echo("  A still from the video is the post's featured image.")
+        if data.get("video_poster"):
+            typer.echo("  A still from the video shows on the player before it plays.")
         if data.get("figure_note"):
             typer.echo(f"  {data['figure_note']}")
     if data.get("status") == "failed":

@@ -355,6 +355,10 @@ class Publication(Base):
     video_key: Mapped[str] = mapped_column(String(500), default="", server_default="")
     video_media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
     video_url: Mapped[str] = mapped_column(Text, nullable=True)
+    # A still from that video, uploaded as its poster (and the featured image when the
+    # article has no figure), so an update can reuse it.
+    video_poster_media_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    video_poster_url: Mapped[str | None] = mapped_column(Text, nullable=True)
     # The article's updated_at when it went up, so the Publish view can say the
     # draft changed since the post did.
     article_updated_at: Mapped[datetime | None] = mapped_column(

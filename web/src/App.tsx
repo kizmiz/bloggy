@@ -2592,6 +2592,8 @@ export default function App() {
           figures_attached?: number;
           figure_note?: string;
           featured_figure?: string | null;
+          featured_video_still?: boolean;
+          video_poster?: boolean;
           learning_weight?: number | null;
           learning_source?: string | null;
         }
@@ -2641,6 +2643,11 @@ export default function App() {
           }
           if (result?.featured_figure) {
             bits.push(`${result.featured_figure} is the post’s featured image.`);
+          } else if (result?.featured_video_still) {
+            bits.push("A still from the video is the post’s featured image.");
+          }
+          if (result?.video_poster && !result?.featured_video_still) {
+            bits.push("A still from the video shows on the player before it plays.");
           }
           if (result?.figure_note) bits.push(result.figure_note);
           if (result?.learning_weight != null) {
@@ -3221,8 +3228,12 @@ export default function App() {
     return null;
   })();
   const featuredFigureLine = featuredFigureKey
-    ? `${featuredFigureKey}, the first figure in the article, becomes the featured image.`
-    : "";
+    ? `${featuredFigureKey}, the first figure in the article, becomes the featured image.${
+        sendsVideo && video?.has_thumbnail ? " A still from the video shows on the player before it plays." : ""
+      }`
+    : sendsVideo && video?.has_thumbnail
+      ? "A still from the video shows on the player and becomes the featured image."
+      : "";
   const behindParts = [
     sendsVideo && video?.behind_draft ? "the video" : "",
     sendsAudio && audio?.behind_draft ? "the narration" : "",

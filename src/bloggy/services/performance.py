@@ -129,13 +129,20 @@ def _wordpress_audio_block(source_url: str, media_id: int | None = None) -> str:
     )
 
 
-def _wordpress_video_block(source_url: str, media_id: int | None = None) -> str:
-    """Render a native WordPress video block for the article's explainer video."""
+def _wordpress_video_block(
+    source_url: str, media_id: int | None = None, poster_url: str | None = None
+) -> str:
+    """Render a native WordPress video block for the article's explainer video.
+
+    ``poster_url`` is a still from the video, shown before it plays.
+    """
     safe_url = html_lib.escape(source_url, quote=True)
     attrs = f' {{"id":{int(media_id)}}}' if media_id else ""
+    poster = f' poster="{html_lib.escape(poster_url, quote=True)}"' if poster_url else ""
     return (
         f"<!-- wp:video{attrs} -->\n"
-        f'<figure class="wp-block-video"><video controls src="{safe_url}"></video></figure>\n'
+        f'<figure class="wp-block-video"><video controls{poster} src="{safe_url}"></video>'
+        "</figure>\n"
         "<!-- /wp:video -->"
     )
 
@@ -492,6 +499,7 @@ class PerformanceService:
         audio_key: str | None = None
         audio_format: str = "mp3"
         video_key: str | None = None
+        poster_key: str | None = None
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
@@ -545,6 +553,7 @@ class PerformanceService:
             if target == "wordpress" and include_video:
                 if ready_video is not None and ready_video.final_key:
                     video_key = ready_video.final_key
+                    poster_key = ready_video.thumbnail_key or None
 
         if target == "manual":
             if not url:
@@ -632,6 +641,8 @@ class PerformanceService:
         video_media_id: int | None = None
         video_reused = False
         video_note = ""
+        poster_url: str | None = None
+        poster_media_id: int | None = None
         reuse_site = configured_url or existing_site_url or ""
         if audio_key and existing_post_id:
             # The same narration already went up with this post: point at that file again.
@@ -653,6 +664,8 @@ class PerformanceService:
                     video_url = earlier.video_url
                     video_media_id = earlier.video_media_id
                     video_reused = True
+                    poster_url = earlier.video_poster_url or None
+                    poster_media_id = earlier.video_poster_media_id
         try:
             client = self._wordpress_client()
             figure_urls, figure_uploads, figure_note = self._upload_figures(
@@ -712,8 +725,17 @@ class PerformanceService:
                         video_note = "The finished video file could not be read to upload."
                 except Exception as exc:  # noqa: BLE001 - the post still goes out
                     video_note = f"The video could not be uploaded: {str(exc)[:200]}"
+            if video_url and poster_key and not poster_url:
+                # A still from the video is its poster, so the player is not a black box.
+                poster_url, poster_media_id = self._upload_poster(
+                    client, poster_key, title, run_id
+                )
             if video_url:
-                content = _wordpress_video_block(video_url, video_media_id) + "\n\n" + content
+                content = (
+                    _wordpress_video_block(video_url, video_media_id, poster_url)
+                    + "\n\n"
+                    + content
+                )
             wp_status = "publish" if mode == "publish" else "draft"
             fields = {
                 "excerpt": excerpt,
@@ -721,6 +743,11 @@ class PerformanceService:
                 "category": category,
                 "seo": {"description": excerpt or "", "focus_keyword": focus_keyword},
             }
+            featured_from_video = False
+            if not featured_media_id and video_url and poster_media_id:
+                # No figure: the video's still stands in as the featured image.
+                featured_media_id = poster_media_id
+                featured_from_video = True
             if featured_media_id:
                 # The first figure in the article doubles as the post's featured image,
                 # the picture themes, feeds and link previews show for it.
@@ -806,6 +833,8 @@ class PerformanceService:
                     video_key=video_key or "",
                     video_media_id=video_media_id,
                     video_url=video_url,
+                    video_poster_url=poster_url,
+                    video_poster_media_id=poster_media_id,
                 )
             figure_repo = FigureRepository(session, self.tenant_id)
             for key, upload in figure_uploads.items():
@@ -856,6 +885,7 @@ class PerformanceService:
                     "video_url": video_url,
                     "video_reused": video_reused,
                     "featured_figure": featured_key,
+                    "featured_video_still": featured_from_video,
                 },
             )
             payload_out = {
@@ -871,6 +901,8 @@ class PerformanceService:
                 "figures_attached": len(figure_urls),
                 "figure_note": figure_note,
                 "featured_figure": featured_key,
+                "featured_video_still": featured_from_video,
+                "video_poster": bool(video_url and poster_url),
                 "learning_weight": (
                     round(float(pub_row.weight or 1.0), 3) if pub_row else None
                 ),
@@ -879,6 +911,30 @@ class PerformanceService:
         if newly_published and pub_usage:
             self._record_weigher_usage(run_id, pub_usage)
         return payload_out
+
+    def _upload_poster(
+        self, client: Any, poster_key: str, title: str, run_id: int
+    ) -> tuple[str | None, int | None]:
+        """Upload the video's still; a failure leaves the video without a poster."""
+        if not hasattr(client, "upload_media") or not self.assets.exists(poster_key):
+            return None, None
+        try:
+            with self.assets.open(poster_key) as handle:
+                data = handle.read()
+            media = client.upload_media(
+                f"{file_stem(title, run_id)}-video-still.png",
+                data,
+                "image/png",
+                title=f"{title} (Video still)",
+            )
+        except Exception:  # noqa: BLE001 - the post still goes out
+            log.exception("Video still upload failed for run %s", run_id)
+            return None, None
+        url = str((media or {}).get("source_url") or "").strip()
+        raw_id = (media or {}).get("id")
+        if not url:
+            return None, None
+        return url, int(raw_id) if isinstance(raw_id, int) else None
 
     def _upload_figures(
         self,

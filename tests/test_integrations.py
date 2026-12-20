@@ -950,6 +950,35 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     voice_only = perf.publish(run_id, target="wordpress", mode="publish")
     assert voice_only["audio_attached"] is True and voice_only["video_attached"] is False
 
+    # A still from the video becomes its poster and, with no figure in the article,
+    # the post's featured image; updates reuse the uploaded still.
+    with _session_scope() as session:
+        repo = VideoRepository(session)
+        current = repo.latest_ready_for_run(run_id)
+        still_key = f"videos/{run_id}/{current.id}/thumbnail.png"
+        repo.update(current, thumbnail_key=still_key)
+    assets.put(still_key, b"\x89PNG still")
+    uploads_before = len(wp.uploads)
+    stilled = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
+    assert stilled["video_attached"] is True and stilled["video_poster"] is True
+    still_uploads = [u for u in wp.uploads[uploads_before:] if u[2] == "image/png"]
+    assert len(still_uploads) == 1 and still_uploads[0][0].endswith("-video-still.png")
+    still_id = 100 + wp.uploads.index(still_uploads[0]) + 1
+    assert f'poster="https://site.example/wp-content/uploads/{still_uploads[0][0]}"' in (
+        wp.published[-1][1]
+    )
+    assert stilled["featured_figure"] is None and stilled["featured_video_still"] is True
+    assert wp.last_kwargs["featured_media"] == still_id
+    assert stilled["video_poster_url"].endswith("-video-still.png")
+    uploads_after = len(wp.uploads)
+    reused = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
+    assert reused["video_reused"] is True and len(wp.uploads) == uploads_after
+    assert "poster=" in wp.published[-1][1]
+    assert wp.last_kwargs["featured_media"] == still_id
+    # Without the video on the post, its still is not the featured image either.
+    perf.publish(run_id, target="wordpress", mode="publish")
+    assert "featured_media" not in wp.last_kwargs
+
 
 def test_preview_voice_synthesizes_a_sample_without_touching_a_run(
     db: str, home: Path
