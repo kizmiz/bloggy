@@ -23,10 +23,13 @@ from bloggy.agents.schemas import (
 )
 from bloggy.core.assets import LocalAssetStore
 from bloggy.core.config import Config, Defaults
+from bloggy.core.db import session_scope
+from bloggy.core.repositories import AudioRepository, RunRepository
 from bloggy.providers.tts import (
     ElevenLabsProvider,
     FishAudioProvider,
     TTSResult,
+    Voice,
     capabilities_for,
 )
 from bloggy.providers.wordpress import WordPressClient
@@ -813,6 +816,41 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     # The refused upload means the newest render is still not on the post, but the
     # publication itself is current (the render predates it).
     assert research.get_run(run_id)["publication"]["stale_video"] is False
+
+
+def test_preview_voice_synthesizes_a_sample_without_touching_a_run(
+    db: str, home: Path
+) -> None:
+    class _VoiceTTS(FakeTTS):
+        def list_voices(self):
+            return [Voice(id="ben", name="Ben"), Voice(id="ada", name="Ada")]
+
+    tts = _VoiceTTS()
+    service = AudioService(
+        config=_config(),
+        narrator=_fake_narrator,
+        provider_factory=lambda name, cfg: tts,
+        assets=LocalAssetStore(home / "assets"),
+    )
+
+    audio_bytes, fmt = service.preview_voice("ben")
+    assert audio_bytes == b"ID3fake-audio" and fmt == "mp3"
+    # One short line in the asked-for voice, and nothing recorded against a run.
+    assert tts.calls == [(AudioService.PREVIEW_TEXT, "ben", "mp3")]
+    with session_scope() as session:
+        assert RunRepository(session).list() == []
+        assert AudioRepository(session).latest_for_run(0) is None
+    # The sample is returned, never stored: no preview files land in the asset store.
+    assert not (home / "assets" / "audio" / "preview").exists()
+
+    # A voice the provider does not have is refused before any synthesis.
+    with pytest.raises(ValueError):
+        service.preview_voice("nobody")
+    assert len(tts.calls) == 1
+
+    # So is an empty choice.
+    with pytest.raises(ValueError):
+        service.preview_voice("  ")
 
 
 def test_wordpress_client_upload_media_rest() -> None:

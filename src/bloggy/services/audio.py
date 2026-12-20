@@ -31,6 +31,7 @@ from bloggy.providers.tts import (
     TTSError,
     capabilities_for,
     get_tts_provider,
+    verify_tts_voice,
 )
 from bloggy.services.export import display_markdown
 from bloggy.services.prompts import PromptStore
@@ -131,6 +132,29 @@ class AudioService:
             "formats": formats,
             "cost_cap_usd": self.config.defaults.cost_cap_usd,
         }
+
+    # The one line a voice preview speaks: enough to judge the voice, cheap to synthesize.
+    PREVIEW_TEXT = "Hello. This is how your article will sound."
+
+    def preview_voice(self, voice: str, provider: str | None = None) -> tuple[bytes, str]:
+        """Synthesize a short sample so the editor can hear a voice before committing."""
+        self._refresh_config()
+        voice_id = (voice or "").strip()
+        if not voice_id:
+            raise ValueError("Pick a voice to preview.")
+        provider_name = (
+            (provider or "").strip()
+            or (self.config.tts_provider or "").strip()
+            or "elevenlabs"
+        )
+        client, matched, _ = verify_tts_voice(
+            provider_name,
+            voice_id,
+            config=self.config,
+            provider_factory=self.provider_factory,
+        )
+        result = client.synthesize(self.PREVIEW_TEXT, matched.id, "mp3")
+        return result.audio, result.format or "mp3"
 
     def _refresh_config(self) -> None:
         if self._config_is_default:

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 
@@ -75,6 +77,49 @@ def test_tts_voices_endpoint_returns_json(
     body = response.json()
     assert "connected" in body
     assert "voices" in body
+
+
+def test_tts_voice_preview_endpoint_returns_audio(
+    app_client: TestClient, auth: dict[str, str], tmp_path: Path
+) -> None:
+    from bloggy.agents.schemas import NarrationScript
+    from bloggy.core.assets import LocalAssetStore
+    from bloggy.core.config import Config, Defaults
+    from bloggy.providers.tts import TTSResult, Voice, capabilities_for
+    from bloggy.services.audio import AudioService
+
+    class _PreviewTTS:
+        name = "elevenlabs"
+        capabilities = capabilities_for("elevenlabs")
+
+        def synthesize(self, script: str, voice: str, fmt: str = "mp3") -> TTSResult:
+            return TTSResult(
+                audio=b"preview-bytes", chars=len(script), cost_usd=0.0, format=fmt
+            )
+
+        def list_voices(self):
+            return [Voice(id="ben", name="Ben")]
+
+    app_client.app.state.audio_service = AudioService(
+        config=Config(
+            provider="anthropic", model="test-model", decision_model="",
+            defaults=Defaults(),
+        ),
+        narrator=lambda **kwargs: (NarrationScript(script="x"), {}),
+        provider_factory=lambda name, cfg: _PreviewTTS(),
+        assets=LocalAssetStore(tmp_path / "assets"),
+    )
+    response = app_client.post(
+        "/api/v1/connectors/tts/preview", headers=auth, json={"voice": "ben"}
+    )
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("audio/mpeg")
+    assert response.content == b"preview-bytes"
+    # A voice the provider does not have is a 400, not a crash.
+    bad = app_client.post(
+        "/api/v1/connectors/tts/preview", headers=auth, json={"voice": "nobody"}
+    )
+    assert bad.status_code == 400
 
 
 def test_set_tts_voice_endpoint_remembers_the_default(

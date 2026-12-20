@@ -189,6 +189,9 @@ test("init → research accept → draft → feedback → refine → video", asy
   await saveVoice.click();
   await expect(page.getByText("New runs will start with Ben.")).toBeVisible();
   await expect(saveVoice).toHaveCount(0);
+  // The picked voice can be heard before committing to a full narration.
+  await page.getByRole("button", { name: "Hear this voice" }).click();
+  await expect(page.locator('audio[src^="blob:"]')).toBeVisible({ timeout: 15_000 });
   const sync = page.getByRole("checkbox", { name: "Sync voice-over audio with video" });
   await sync.check();
   // The voice-over follows the narration voice and shows names, not ids.

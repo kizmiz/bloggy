@@ -1199,6 +1199,8 @@ export default function App() {
   const [savedDefaultVoice, setSavedDefaultVoice] = useState("");
   const [voiceDefaultBusy, setVoiceDefaultBusy] = useState(false);
   const [voiceDefaultNotice, setVoiceDefaultNotice] = useState<string | null>(null);
+  const [voicePreviewUrl, setVoicePreviewUrl] = useState("");
+  const [voicePreviewBusy, setVoicePreviewBusy] = useState(false);
   const [videoIncludeAudio, setVideoIncludeAudio] = useState(false);
   const [videoVoiceId, setVideoVoiceId] = useState("");
   const [ttsVoices, setTtsVoices] = useState<TTSVoicesState | null>(null);
@@ -1500,6 +1502,10 @@ export default function App() {
     setPublishNotice(null);
     setMetricsNotice(null);
     setVoiceDefaultNotice(null);
+    setVoicePreviewUrl((previous) => {
+      if (previous) URL.revokeObjectURL(previous);
+      return "";
+    });
     // Video voice pairing is per-run: clear the previous run's choice so the pairing
     // effect applies this run's narration voice once its detail loads.
     pairedVoiceRunRef.current = null;
@@ -2288,6 +2294,43 @@ export default function App() {
       setError(exc instanceof Error ? exc.message : String(exc));
     } finally {
       setVoiceDefaultBusy(false);
+    }
+  }
+
+  // Hear a short sample of the picked voice before committing to a full narration.
+  async function previewVoice() {
+    if (!audioVoice || voicePreviewBusy) return;
+    setVoicePreviewBusy(true);
+    setError(null);
+    try {
+      const response = await fetch("/api/v1/connectors/tts/preview", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          voice: audioVoice,
+          provider: ttsVoices?.provider || undefined,
+        }),
+      });
+      if (!response.ok) {
+        const text = await response.text();
+        let detail = text;
+        try {
+          detail = JSON.parse(text)?.detail ?? text;
+        } catch {
+          /* not JSON; show the raw text */
+        }
+        throw new Error(cleanErrorText(detail || response.statusText));
+      }
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      setVoicePreviewUrl((previous) => {
+        if (previous) URL.revokeObjectURL(previous);
+        return url;
+      });
+    } catch (exc) {
+      setError(exc instanceof Error ? exc.message : String(exc));
+    } finally {
+      setVoicePreviewBusy(false);
     }
   }
 
@@ -3970,6 +4013,17 @@ export default function App() {
                           >
                             Manage in Connectors
                           </button>
+                          {audioVoice ? (
+                            <button
+                              type="button"
+                              onClick={() => void previewVoice()}
+                              disabled={voicePreviewBusy}
+                              title="Play a short sample in this voice"
+                              className="pb-2 text-xs text-[var(--blue)] underline underline-offset-4 disabled:opacity-40"
+                            >
+                              {voicePreviewBusy ? "Playing…" : "Hear this voice"}
+                            </button>
+                          ) : null}
                           {audioVoice && audioVoice !== defaultVoice ? (
                             <button
                               type="button"
@@ -3987,6 +4041,9 @@ export default function App() {
                             </span>
                           ) : null}
                         </div>
+                        {voicePreviewUrl ? (
+                          <audio controls src={voicePreviewUrl} className="mt-2 w-full rounded-xl" />
+                        ) : null}
                         <label className="mt-3 block text-xs text-[var(--muted)]">
                           Narration script
                           <textarea

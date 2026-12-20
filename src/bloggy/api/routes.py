@@ -1521,6 +1521,30 @@ def list_tts_voices(
         raise
 
 
+class TTSVoicePreviewRequest(BaseModel):
+    voice: str
+    provider: str | None = None
+
+
+@router.post("/api/v1/connectors/tts/preview")
+def preview_tts_voice(
+    body: TTSVoicePreviewRequest,
+    service: AudioService = Depends(get_audio_service),
+    tenant: str = Depends(require_auth),
+) -> Response:
+    try:
+        audio_bytes, fmt = service.preview_voice(body.voice, body.provider)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    media_type = "audio/wav" if fmt == "wav" else "audio/mpeg"
+    return Response(
+        content=audio_bytes,
+        media_type=media_type,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
 @router.post("/api/v1/connectors/tts/voice")
 def set_tts_voice(body: TTSVoiceUpdate, tenant: str = Depends(require_auth)) -> dict[str, Any]:
     from bloggy.services.connectors import set_tts_voice as do_set_voice
