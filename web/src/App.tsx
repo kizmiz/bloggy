@@ -5707,7 +5707,12 @@ export default function App() {
                 </thead>
                 <tbody>
                   {digest.top.map((row) => (
-                    <tr key={row.run_id} className="border-b border-[var(--rule)]">
+                    <tr
+                      key={row.run_id}
+                      onClick={() => openRun(row.run_id, "publish")}
+                      className="cursor-pointer border-b border-[var(--rule)] hover:bg-[var(--field)]"
+                      title="Open this run on the Publish tab"
+                    >
                       <td className="py-2 pr-4 tabular-nums text-[var(--muted)]">
                         #{row.run_id}
                       </td>
@@ -5736,7 +5741,11 @@ export default function App() {
               {digest.learning.recent.map((signal) => (
                 <li
                   key={signal.id}
-                  className="flex flex-wrap items-baseline gap-x-3 gap-y-1 rounded-2xl border border-[var(--rule)] px-4 py-2.5 text-sm"
+                  onClick={() =>
+                    openRun(signal.run_id, signal.stage === "research" ? "research" : "draft")
+                  }
+                  className="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1 rounded-2xl border border-[var(--rule)] px-4 py-2.5 text-sm hover:border-[var(--blue)]"
+                  title="Open the run this decision was made on"
                 >
                   <span className="text-xs tabular-nums text-[var(--muted)]">
                     #{signal.run_id}

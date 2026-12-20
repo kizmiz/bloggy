@@ -211,6 +211,31 @@ test("init → research accept → draft → feedback → refine → video", asy
   );
   await expect(page.getByText("Not published yet.")).toBeVisible();
 
+  // Marking it published by hand and recording numbers keeps everything in one place.
+  await page.getByLabel(/Paste the link/).fill("https://example.com/manual-post");
+  await page.getByRole("button", { name: "Mark as published" }).click();
+  await expect(page.getByText(/Published \(marked by hand\)/)).toBeVisible();
+  await page.getByLabel("Views", { exact: true }).fill("42");
+  await page.getByLabel("Clicks", { exact: true }).fill("3");
+  await page.getByRole("button", { name: "Save metrics" }).click();
+  await expect(page.getByText(/Metrics (recorded|saved)/)).toBeVisible();
+
+  // The desk links every number and learning signal back to its run.
+  await page.getByRole("button", { name: "Desk" }).click();
+  await expect(page.getByText("Top articles")).toBeVisible();
+  await page.getByRole("row").filter({ hasText: "Cache-safe prompt layouts" }).click();
+  await expect(page.getByRole("tab", { name: "Publish", exact: true })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.getByRole("button", { name: "Desk" }).click();
+  await page
+    .getByRole("listitem")
+    .filter({ hasText: "Make the equation bigger." })
+    .first()
+    .click();
+  await expect(page.getByRole("tab", { name: "Draft" })).toHaveAttribute("aria-selected", "true");
+
   // The wire describes events in words instead of repeating their type.
   await page.getByRole("button", { name: "Activity" }).click();
   await expect(page.getByText("Video ready").first()).toBeVisible();
