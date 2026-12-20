@@ -270,15 +270,25 @@ test("init → research accept → draft → feedback → refine → video", asy
   await page.getByRole("button", { name: "Save metrics" }).click();
   await expect(page.getByText(/Metrics (recorded|saved)/)).toBeVisible();
 
-  // The desk links every number and learning signal back to its run.
+  // The desk is organised in tabs: performance numbers, what the agents are learning, and
+  // edit proposals; every row links back to its run.
   await page.getByRole("button", { name: "Desk" }).click();
+  const deskTabs = page.getByRole("tablist", { name: "Desk sections" });
+  await expect(deskTabs.getByRole("tab", { name: /^Performance/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
   await expect(page.getByText("Top articles")).toBeVisible();
+  await expect(page.getByText("Recent learning signals")).toHaveCount(0);
   await page.getByRole("row").filter({ hasText: "Cache-safe prompt layouts" }).click();
   await expect(page.getByRole("tab", { name: "Publish", exact: true })).toHaveAttribute(
     "aria-selected",
     "true",
   );
   await page.getByRole("button", { name: "Desk" }).click();
+  await deskTabs.getByRole("tab", { name: /^Learning/ }).click();
+  await expect(page.getByText("Recent learning signals")).toBeVisible();
+  await expect(page.getByText("Top articles")).toHaveCount(0);
   await page
     .getByRole("listitem")
     .filter({ hasText: "Make the equation bigger." })

@@ -88,9 +88,11 @@ the Write tab or pass `--direct-draft` to `bloggy new`.
   views: **Research** (brief, sources, verdict), **Draft** (the article, feedback on any section
   in place, verdict), **Voice and video** (narration, storyboard, per-scene notes with the same pre-set buttons as
 sections, render and
-  player) and **Publish** (WordPress, performance, edit proposals, downloads). On **The desk**,
-  clicking a top article opens its Publish tab and clicking a learning signal opens its run at the
-  stage the decision was made on. The desk bar at the
+  player) and **Publish** (WordPress, performance, edit proposals, downloads). **The desk** has three
+  tabs: Performance (WordPress stats refresh, totals, top articles), Learning (recent learning
+  signals, what they say most, and the learned instructions) and Edit proposals. A top article
+  or a proposal opens its run's Publish tab; a learning signal opens its run at the stage the
+  decision was made on. The desk bar at the
   bottom shows what the newsroom is doing and offers "Give your verdict" when a brief or draft is
   waiting for you.
 - **Activity** — the full one-line event wire.

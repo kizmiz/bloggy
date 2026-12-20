@@ -1309,6 +1309,9 @@ export default function App() {
   const [savedDefaultVoice, setSavedDefaultVoice] = useState("");
   const [voiceDefaultBusy, setVoiceDefaultBusy] = useState(false);
   const [voiceDefaultNotice, setVoiceDefaultNotice] = useState<string | null>(null);
+  const [deskView, setDeskView] = useState<"performance" | "learning" | "proposals">(
+    "performance",
+  );
   const [figurePrompts, setFigurePrompts] = useState<Record<string, string>>({});
   const [figureBusy, setFigureBusy] = useState<string | null>(null);
   const [voicePreviewUrl, setVoicePreviewUrl] = useState("");
@@ -6079,220 +6082,272 @@ export default function App() {
         <main className="mx-auto w-full max-w-6xl px-6 py-8 flex-1">
           <h1 className="serif text-4xl leading-tight tracking-tight">The desk</h1>
           <p className="mt-2 text-[15px] text-[var(--body)]">
-            How published articles are doing and what the managing editor suggests next.
+            How published articles are doing, what your decisions are teaching the agents, and
+            what the managing editor suggests next.
           </p>
-          <div className="mt-4 flex flex-wrap items-center gap-3">
-            <button
-              type="button"
-              onClick={() => void refreshAllMetrics()}
-              disabled={metricsSweepBusy || !wpStatus?.connected}
-              className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--blue)] disabled:opacity-40"
-            >
-              {metricsSweepBusy ? "Refreshing WordPress stats…" : "Refresh all WordPress stats"}
-            </button>
-            {!wpStatus?.connected ? (
-              <span className="text-xs text-[var(--muted)]">
-                Connect WordPress to pull views automatically.
-              </span>
-            ) : metricsSweep ? (
-              <span className="text-xs text-[var(--muted)]">
-                {metricsSweep.posts
-                  ? `Refreshed ${metricsSweep.refreshed} of ${plural(metricsSweep.posts, "live post")}, with ${plural(metricsSweep.learned, "new learning signal")}${metricsSweep.failed ? ` and ${metricsSweep.failed} failed` : ""}.`
-                  : "No live WordPress posts yet."}
-              </span>
-            ) : (
-              <span className="text-xs text-[var(--muted)]">
-                Changed numbers become performance learning signals; unchanged readings are
-                skipped.
-              </span>
-            )}
-          </div>
-          {metricsSweep?.results.some((row) => !row.ok) ? (
-            <ul className="mt-2 space-y-1">
-              {metricsSweep.results
-                .filter((row) => !row.ok)
-                .map((row) => (
-                  <li key={row.run_id} className="text-xs text-[var(--red)]">
-                    #{row.run_id} {row.topic}: {row.error}
-                  </li>
-                ))}
-            </ul>
-          ) : null}
-          <div className="mt-6 grid gap-4 sm:grid-cols-4">
-            <div className="rounded-2xl bg-[var(--field)] p-4">
-              <p className="text-xs text-[var(--muted)]">Articles tracked</p>
-              <p className="serif mt-1 text-3xl">{digest?.totals.articles ?? 0}</p>
-            </div>
-            <div className="rounded-2xl bg-[var(--field)] p-4">
-              <p className="text-xs text-[var(--muted)]">Views</p>
-              <p className="serif mt-1 text-3xl">{digest?.totals.views ?? 0}</p>
-            </div>
-            <div className="rounded-2xl bg-[var(--field)] p-4">
-              <p className="text-xs text-[var(--muted)]">Clicks</p>
-              <p className="serif mt-1 text-3xl">{digest?.totals.clicks ?? 0}</p>
-            </div>
-            <div className="rounded-2xl bg-[var(--field)] p-4">
-              <p className="text-xs text-[var(--muted)]">Impressions</p>
-              <p className="serif mt-1 text-3xl">{digest?.totals.impressions ?? 0}</p>
-            </div>
-          </div>
-
-          <h2 className="mt-8 text-sm text-[var(--muted)]">Top articles</h2>
-          {digest?.top.length ? (
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-sm">
-                <thead className="text-xs text-[var(--muted)]">
-                  <tr className="border-b border-[var(--rule)]">
-                    <th className="py-2 pr-4 font-normal">Run</th>
-                    <th className="py-2 pr-4 font-normal">Article</th>
-                    <th className="py-2 pr-4 text-right font-normal">Views</th>
-                    <th className="py-2 pr-4 text-right font-normal">Clicks</th>
-                    <th className="py-2 text-right font-normal">CTR</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {digest.top.map((row) => (
-                    <tr
-                      key={row.run_id}
-                      onClick={() => openRun(row.run_id, "publish")}
-                      className="cursor-pointer border-b border-[var(--rule)] hover:bg-[var(--field)]"
-                      title="Open this run on the Publish tab"
-                    >
-                      <td className="py-2 pr-4 tabular-nums text-[var(--muted)]">
-                        #{row.run_id}
-                      </td>
-                      <td className="max-w-[42ch] truncate py-2 pr-4">
-                        {row.title || row.topic}
-                      </td>
-                      <td className="py-2 pr-4 text-right tabular-nums">{row.views}</td>
-                      <td className="py-2 pr-4 text-right tabular-nums">{row.clicks}</td>
-                      <td className="py-2 text-right tabular-nums">
-                        {row.ctr ? `${(row.ctr * 100).toFixed(2)}%` : "—"}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          ) : (
-            <p className="mt-3 text-[15px] text-[var(--body)]">
-              No metrics recorded yet. Open a run and add performance numbers.
-            </p>
-          )}
-
-          <h2 className="mt-8 text-sm text-[var(--muted)]">Recent learning signals</h2>
-          {digest?.learning?.recent.length ? (
-            <ul className="mt-3 space-y-2">
-              {digest.learning.recent.map((signal) => (
-                <li
-                  key={signal.id}
-                  onClick={() =>
-                    openRun(signal.run_id, signal.stage === "research" ? "research" : "draft")
-                  }
-                  className="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1 rounded-2xl border border-[var(--rule)] px-4 py-2.5 text-sm hover:border-[var(--blue)]"
-                  title="Open the run this decision was made on"
+          <div
+            role="tablist"
+            aria-label="Desk sections"
+            className="mt-6 flex gap-6 border-b border-[var(--rule)]"
+          >
+            {(
+              [
+                ["performance", "Performance", digest?.totals.articles ?? 0],
+                ["learning", "Learning", digest?.learning?.recent.length ?? 0],
+                ["proposals", "Edit proposals", digest?.pending_proposals.length ?? 0],
+              ] as const
+            ).map(([value, label, count]) => {
+              const selected = deskView === value;
+              return (
+                <button
+                  key={value}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setDeskView(value)}
+                  className={`-mb-px border-b-2 pb-2 text-sm ${
+                    selected
+                      ? "border-[var(--ink)] text-[var(--ink)]"
+                      : "border-transparent text-[var(--muted)] hover:text-[var(--ink)]"
+                  }`}
                 >
-                  <span className="text-xs tabular-nums text-[var(--muted)]">
-                    #{signal.run_id}
-                  </span>
-                  <span className="text-xs rounded-full border border-[var(--rule)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
-                    {decisionLabel(signal.stage, signal.verdict)}
-                  </span>
-                  <span className="text-xs tabular-nums text-[var(--muted)]">
-                    weight {signal.weight.toFixed(2)}
-                  </span>
-                  {signal.category_labels.length ? (
-                    <span className="text-xs text-[var(--blue)]">
-                      {signal.category_labels.join(", ")}
+                  {label}
+                  {count ? (
+                    <span className="ml-1.5 rounded-full bg-[var(--band)] px-1.5 py-px text-[11px] tabular-nums text-[var(--body)]">
+                      {count}
                     </span>
                   ) : null}
-                  <span className="w-full text-[var(--body)]">
-                    {signal.comment || signal.quote || signal.topic}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-3 text-[15px] text-[var(--body)]">
-              No editorial feedback yet. Accept, reject or annotate a brief or draft to teach
-              Bloggy.
-            </p>
-          )}
-          {digest?.learning?.by_category?.length ? (
-            <div className="mt-3 flex flex-wrap gap-2">
-              {digest.learning.by_category.map((cat) => (
-                <span
-                  key={cat.key}
-                  className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--body)]"
-                >
-                  {cat.label} <span className="tabular-nums">×{cat.count}</span>{" "}
-                  <span className="text-[var(--muted)] tabular-nums">
-                    (avg weight {cat.avg_weight.toFixed(2)})
-                  </span>
-                </span>
-              ))}
-            </div>
-          ) : null}
+                </button>
+              );
+            })}
+          </div>
 
-          {digest?.learning?.fragments?.length ? (
-            <>
-              <div className="mt-8 flex flex-wrap items-baseline justify-between gap-2">
-                <h2 className="text-sm text-[var(--muted)]">
-                  Learned instructions ({digest.learning.fragment_count ?? digest.learning.fragments.length} active)
-                </h2>
-                {digest.learning.last_commit ? (
-                  <p className="text-xs text-[var(--muted)]">
-                    Last change on {formatWhen(digest.learning.last_commit.created_at)}:{" "}
-                    {digest.learning.last_commit.message}
-                  </p>
-                ) : null}
+          {deskView === "performance" ? (
+            <section role="tabpanel" aria-label="Performance" className="mt-6">
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => void refreshAllMetrics()}
+                  disabled={metricsSweepBusy || !wpStatus?.connected}
+                  className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] hover:border-[var(--blue)] disabled:opacity-40"
+                >
+                  {metricsSweepBusy ? "Refreshing WordPress stats…" : "Refresh all WordPress stats"}
+                </button>
+                {!wpStatus?.connected ? (
+                  <span className="text-xs text-[var(--muted)]">
+                    Connect WordPress to pull views automatically.
+                  </span>
+                ) : metricsSweep ? (
+                  <span className="text-xs text-[var(--muted)]">
+                    {metricsSweep.posts
+                      ? `Refreshed ${metricsSweep.refreshed} of ${plural(metricsSweep.posts, "live post")}, with ${plural(metricsSweep.learned, "new learning signal")}${metricsSweep.failed ? ` and ${metricsSweep.failed} failed` : ""}.`
+                      : "No live WordPress posts yet."}
+                  </span>
+                ) : (
+                  <span className="text-xs text-[var(--muted)]">
+                    Changed numbers become performance learning signals; unchanged readings are
+                    skipped.
+                  </span>
+                )}
               </div>
-              <ul className="mt-3 space-y-2">
-                {digest.learning.fragments.map((fragment) => (
-                  <li
-                    key={fragment.id}
-                    className="rounded-2xl border border-[var(--rule)] px-4 py-2.5"
-                  >
-                    <p className="text-xs text-[var(--muted)]">
-                      {instructionAudience(
-                        fragment.agent_role,
-                        fragment.scope_type,
-                        fragment.scope_value,
-                      )}
-                      , revision {fragment.version}
-                    </p>
-                    <p className="mt-1 text-sm leading-6 text-[var(--body)]">{fragment.text}</p>
-                  </li>
-                ))}
-              </ul>
-              <button
-                type="button"
-                onClick={() => setTab("prompts")}
-                className="mt-3 text-xs text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
-              >
-                Open prompt history and diffs
-              </button>
-            </>
+              {metricsSweep?.results.some((row) => !row.ok) ? (
+                <ul className="mt-2 space-y-1">
+                  {metricsSweep.results
+                    .filter((row) => !row.ok)
+                    .map((row) => (
+                      <li key={row.run_id} className="text-xs text-[var(--red)]">
+                        #{row.run_id} {row.topic}: {row.error}
+                      </li>
+                    ))}
+                </ul>
+              ) : null}
+              <div className="mt-6 grid gap-4 sm:grid-cols-4">
+                <div className="rounded-2xl bg-[var(--field)] p-4">
+                  <p className="text-xs text-[var(--muted)]">Articles tracked</p>
+                  <p className="serif mt-1 text-3xl">{digest?.totals.articles ?? 0}</p>
+                </div>
+                <div className="rounded-2xl bg-[var(--field)] p-4">
+                  <p className="text-xs text-[var(--muted)]">Views</p>
+                  <p className="serif mt-1 text-3xl">{digest?.totals.views ?? 0}</p>
+                </div>
+                <div className="rounded-2xl bg-[var(--field)] p-4">
+                  <p className="text-xs text-[var(--muted)]">Clicks</p>
+                  <p className="serif mt-1 text-3xl">{digest?.totals.clicks ?? 0}</p>
+                </div>
+                <div className="rounded-2xl bg-[var(--field)] p-4">
+                  <p className="text-xs text-[var(--muted)]">Impressions</p>
+                  <p className="serif mt-1 text-3xl">{digest?.totals.impressions ?? 0}</p>
+                </div>
+              </div>
+              <h2 className="mt-8 text-sm text-[var(--muted)]">Top articles</h2>
+              {digest?.top.length ? (
+                <div className="mt-3 overflow-x-auto">
+                  <table className="w-full text-left text-sm">
+                    <thead className="text-xs text-[var(--muted)]">
+                      <tr className="border-b border-[var(--rule)]">
+                        <th className="py-2 pr-4 font-normal">Run</th>
+                        <th className="py-2 pr-4 font-normal">Article</th>
+                        <th className="py-2 pr-4 text-right font-normal">Views</th>
+                        <th className="py-2 pr-4 text-right font-normal">Clicks</th>
+                        <th className="py-2 text-right font-normal">CTR</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {digest.top.map((row) => (
+                        <tr
+                          key={row.run_id}
+                          onClick={() => openRun(row.run_id, "publish")}
+                          className="cursor-pointer border-b border-[var(--rule)] hover:bg-[var(--field)]"
+                          title="Open this run on the Publish tab"
+                        >
+                          <td className="py-2 pr-4 tabular-nums text-[var(--muted)]">
+                            #{row.run_id}
+                          </td>
+                          <td className="max-w-[42ch] truncate py-2 pr-4">
+                            {row.title || row.topic}
+                          </td>
+                          <td className="py-2 pr-4 text-right tabular-nums">{row.views}</td>
+                          <td className="py-2 pr-4 text-right tabular-nums">{row.clicks}</td>
+                          <td className="py-2 text-right tabular-nums">
+                            {row.ctr ? `${(row.ctr * 100).toFixed(2)}%` : "—"}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p className="mt-3 text-[15px] text-[var(--body)]">
+                  No metrics recorded yet. Open a run and add performance numbers.
+                </p>
+              )}
+            </section>
           ) : null}
 
-          <h2 className="mt-8 text-sm text-[var(--muted)]">Pending edit proposals</h2>
-          {digest?.pending_proposals.length ? (
-            <ul className="mt-3 space-y-3">
-              {digest.pending_proposals.map((proposal) => (
-                <li
-                  key={proposal.id}
-                  className="rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3"
-                >
-                  <p className="text-sm font-medium">
-                    #{proposal.run_id} {proposal.headline}
-                  </p>
-                  <p className="mt-1 text-sm text-[var(--body)]">{proposal.rationale}</p>
-                </li>
-              ))}
-            </ul>
-          ) : (
-            <p className="mt-3 text-[15px] text-[var(--body)]">No pending proposals.</p>
-          )}
+          {deskView === "learning" ? (
+            <section role="tabpanel" aria-label="Learning" className="mt-6">
+              {digest?.learning?.by_category?.length ? (
+                <div className="mb-5 flex flex-wrap gap-2">
+                  {digest.learning.by_category.map((cat) => (
+                    <span
+                      key={cat.key}
+                      className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--body)]"
+                    >
+                      {cat.label} <span className="tabular-nums">×{cat.count}</span>{" "}
+                      <span className="text-[var(--muted)] tabular-nums">
+                        (avg weight {cat.avg_weight.toFixed(2)})
+                      </span>
+                    </span>
+                  ))}
+                </div>
+              ) : null}
+              <h2 className="text-sm text-[var(--muted)]">Recent learning signals</h2>
+              {digest?.learning?.recent.length ? (
+                <ul className="mt-3 space-y-2">
+                  {digest.learning.recent.map((signal) => (
+                    <li
+                      key={signal.id}
+                      onClick={() =>
+                        openRun(signal.run_id, signal.stage === "research" ? "research" : "draft")
+                      }
+                      className="flex cursor-pointer flex-wrap items-baseline gap-x-3 gap-y-1 rounded-2xl border border-[var(--rule)] px-4 py-2.5 text-sm hover:border-[var(--blue)]"
+                      title="Open the run this decision was made on"
+                    >
+                      <span className="text-xs tabular-nums text-[var(--muted)]">
+                        #{signal.run_id}
+                      </span>
+                      <span className="text-xs rounded-full border border-[var(--rule)] px-2 py-0.5 text-[11px] text-[var(--muted)]">
+                        {decisionLabel(signal.stage, signal.verdict)}
+                      </span>
+                      <span className="text-xs tabular-nums text-[var(--muted)]">
+                        weight {signal.weight.toFixed(2)}
+                      </span>
+                      {signal.category_labels.length ? (
+                        <span className="text-xs text-[var(--blue)]">
+                          {signal.category_labels.join(", ")}
+                        </span>
+                      ) : null}
+                      <span className="w-full text-[var(--body)]">
+                        {signal.comment || signal.quote || signal.topic}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-3 text-[15px] text-[var(--body)]">
+                  No editorial feedback yet. Accept, reject or annotate a brief or draft to teach
+                  Bloggy.
+                </p>
+              )}
+              {digest?.learning?.fragments?.length ? (
+                <>
+                  <div className="mt-8 flex flex-wrap items-baseline justify-between gap-2">
+                    <h2 className="text-sm text-[var(--muted)]">
+                      Learned instructions ({digest.learning.fragment_count ?? digest.learning.fragments.length} active)
+                    </h2>
+                    {digest.learning.last_commit ? (
+                      <p className="text-xs text-[var(--muted)]">
+                        Last change on {formatWhen(digest.learning.last_commit.created_at)}:{" "}
+                        {digest.learning.last_commit.message}
+                      </p>
+                    ) : null}
+                  </div>
+                  <ul className="mt-3 space-y-2">
+                    {digest.learning.fragments.map((fragment) => (
+                      <li
+                        key={fragment.id}
+                        className="rounded-2xl border border-[var(--rule)] px-4 py-2.5"
+                      >
+                        <p className="text-xs text-[var(--muted)]">
+                          {instructionAudience(
+                            fragment.agent_role,
+                            fragment.scope_type,
+                            fragment.scope_value,
+                          )}
+                          , revision {fragment.version}
+                        </p>
+                        <p className="mt-1 text-sm leading-6 text-[var(--body)]">{fragment.text}</p>
+                      </li>
+                    ))}
+                  </ul>
+                  <button
+                    type="button"
+                    onClick={() => setTab("prompts")}
+                    className="mt-3 text-xs text-[var(--blue)] underline underline-offset-2 hover:text-[var(--ink)]"
+                  >
+                    Open prompt history and diffs
+                  </button>
+                </>
+              ) : null}
+            </section>
+          ) : null}
+
+          {deskView === "proposals" ? (
+            <section role="tabpanel" aria-label="Edit proposals" className="mt-6">
+              <h2 className="text-sm text-[var(--muted)]">Pending edit proposals</h2>
+              {digest?.pending_proposals.length ? (
+                <ul className="mt-3 space-y-3">
+                  {digest.pending_proposals.map((proposal) => (
+                    <li
+                      key={proposal.id}
+                      onClick={() => openRun(proposal.run_id, "publish")}
+                      title="Open this run on the Publish tab to apply or dismiss it"
+                      className="cursor-pointer rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 hover:border-[var(--blue)]"
+                    >
+                      <p className="text-sm font-medium">
+                        #{proposal.run_id} {proposal.headline}
+                      </p>
+                      <p className="mt-1 text-sm text-[var(--body)]">{proposal.rationale}</p>
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="mt-3 text-[15px] text-[var(--body)]">
+                  No pending proposals. Ask the managing editor from a published run's Publish tab.
+                </p>
+              )}
+            </section>
+          ) : null}
         </main>
       ) : null}
 
