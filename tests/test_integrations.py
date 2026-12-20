@@ -794,9 +794,13 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     assert len(wp.uploads) == 2
     assert '<!-- wp:video {"id":102} -->' in wp.published[-1][1]
 
+    # A new render makes the post stale until it goes up again.
+    assert research.get_run(run_id)["publication"]["stale_video"] is False
+    _render_ready()
+    assert research.get_run(run_id)["publication"]["stale_video"] is True
+
     # A new render is uploaded on the next update; if the site refuses video uploads,
     # the post still goes out with its article and narration.
-    _render_ready()
     wp.fail_video = True
     third = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
     assert third["status"] == "published"
@@ -806,6 +810,9 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     assert len(wp.uploads) == 2
     assert "<video" not in wp.published[-1][1]
     assert '<!-- wp:audio {"id":101} -->' in wp.published[-1][1]
+    # The refused upload means the newest render is still not on the post, but the
+    # publication itself is current (the render predates it).
+    assert research.get_run(run_id)["publication"]["stale_video"] is False
 
 
 def test_wordpress_client_upload_media_rest() -> None:

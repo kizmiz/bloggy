@@ -185,7 +185,9 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   also offers the narration as a plain audio file download ("Download the audio file") next to
   the audio-player checkbox. Raw `<script>` or
   JSON-LD blocks a draft may contain are never published; the parsed structured data is in the
-  export bundle as `seo/structured-data.json`.
+  export bundle as `seo/structured-data.json`. When the draft, the narration or the render
+  changed since the post went up, the Publish view says so in one line ("Since the last
+  publish, the draft changed and a new render is ready. Update the post to match.").
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
   `--refresh` reads view counts from WordPress once you install the small
   `wordpress/bloggy-stats.php` plugin (copy it into `wp-content/mu-plugins/`). It reads Jetpack

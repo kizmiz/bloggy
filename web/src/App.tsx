@@ -130,6 +130,7 @@ type Publication = {
   audio_url?: string | null;
   stale_article?: boolean;
   stale_audio?: boolean;
+  stale_video?: boolean;
 };
 type FeedbackCategoryOption = {
   key: string;
@@ -439,6 +440,19 @@ function learningChangeSummary(last: LearningStatus["last"]): string {
   if (last.revised) parts.push(`${last.revised} revised`);
   if (last.retired) parts.push(`${last.retired} retired`);
   return parts.join(", ");
+}
+// What changed since the post went up, in one line, or "" when it is current.
+function stalePublicationHint(publication: Publication): string {
+  const parts: string[] = [];
+  if (publication.stale_article) parts.push("the draft changed");
+  if (publication.stale_audio) parts.push("a new narration is ready");
+  if (publication.stale_video) parts.push("a new render is ready");
+  if (!parts.length) return "";
+  const list =
+    parts.length === 1
+      ? parts[0]
+      : `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}`;
+  return `Since the last publish, ${list}. Update the post to match.`;
 }
 // How the last update touched one instruction: "added", "revised" or "".
 function lastUpdateChange(
@@ -4508,13 +4522,9 @@ export default function App() {
                             <div className="mt-3">{narrationHint}</div>
                           ) : null}
                           <p className="mt-3 text-sm text-[var(--body)]">{publicationLine}</p>
-                          {publication && (publication.stale_article || publication.stale_audio) ? (
+                          {publication && stalePublicationHint(publication) ? (
                             <p className="mt-1 text-xs text-[var(--muted)]">
-                              {publication.stale_article && publication.stale_audio
-                                ? "The draft and the narration changed since the last publish. Update the post to match."
-                                : publication.stale_article
-                                  ? "The draft changed since the last publish. Update the post to match."
-                                  : "A new narration is ready. Update the post to use it."}
+                              {stalePublicationHint(publication)}
                             </p>
                           ) : null}
                           {showPublicationError ? (

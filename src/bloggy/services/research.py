@@ -3082,6 +3082,7 @@ class ResearchService:
         # Say what changed since the post went up, so an update is never a guess.
         stale_article = False
         stale_audio = False
+        stale_video = False
         if publication is not None and publication.status in ("published", "draft"):
             if (
                 publication.article_updated_at is not None
@@ -3104,9 +3105,24 @@ class ResearchService:
                     and ready_audio.created_at > publication.created_at
                 ):
                     stale_audio = True
+            ready_video = video_repo.latest_ready_for_run(run.id)
+            if (
+                ready_video is not None
+                and ready_video.final_key
+                and ready_video.final_key != (publication.video_key or "")
+            ):
+                # The post carries an older render, or a video was finished after the
+                # post went up without one attached.
+                if publication.video_key or (
+                    ready_video.created_at is not None
+                    and publication.created_at is not None
+                    and ready_video.created_at > publication.created_at
+                ):
+                    stale_video = True
         if publication_data is not None:
             publication_data["stale_article"] = stale_article
             publication_data["stale_audio"] = stale_audio
+            publication_data["stale_video"] = stale_video
         metric = PerformanceRepository(session, self.tenant_id).latest_for_run(run.id)
         proposals = ProposalRepository(session, self.tenant_id).for_run(run.id)
         run_data = run_to_dict(run)
