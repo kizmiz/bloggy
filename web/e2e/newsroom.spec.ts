@@ -67,6 +67,18 @@ test("init → research accept → draft → feedback → refine → video", asy
   // The Prompts page says how many decisions are waiting and learns from them on demand.
   await page.getByRole("button", { name: "Prompts" }).click();
   await expect(page.getByText(/^\d+ decisions? since the last update/)).toBeVisible();
+  // Which decisions are waiting is spelled out, and each opens the run it was made on.
+  await page.getByText("Which decisions are waiting").click();
+  await expect(page.getByText("Name the query in the heading.")).toBeVisible();
+  await expect(page.getByText("Make the equation bigger.")).toBeVisible();
+  await page.getByTitle("Open the run this decision was made on").first().click();
+  await expect(page).toHaveURL(new RegExp(`#/research/${runId}$`));
+  await expect(page.getByRole("tab", { name: /^Draft/ })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await page.getByRole("button", { name: "Prompts" }).click();
+  await expect(page.getByText(/^\d+ decisions? since the last update/)).toBeVisible();
   // The editor can see what the refiner would change before applying it.
   await page.getByRole("button", { name: "See what it would change" }).click();
   await expect(page.getByText("What the next update would do")).toBeVisible({ timeout: 20_000 });
@@ -74,7 +86,13 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.getByText("why: Test feedback.")).toBeVisible();
   await page.getByRole("button", { name: "Discard" }).click();
   await expect(page.getByText("What the next update would do")).toHaveCount(0);
+  // The Write tab says when decisions are waiting, so nothing is learned late by surprise.
+  await page.getByRole("button", { name: "Write", exact: true }).click();
+  await expect(
+    page.getByText(/\d+ decisions? from your latest runs (is|are) waiting to be learned from\./),
+  ).toBeVisible();
   await page.getByRole("button", { name: "Update instructions now" }).click();
+  await page.getByRole("button", { name: "Prompts" }).click();
   await expect(page.getByRole("status")).toHaveText(
     "Instructions updated: Learn from recent decisions (1 added)",
     { timeout: 20_000 },

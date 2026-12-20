@@ -840,7 +840,13 @@ def test_learning_status_counts_decisions_waiting_for_the_next_update(db: str) -
 
     # Nothing to learn from yet.
     empty = service.learning_status()
-    assert empty == {"waiting": 0, "waiting_ids": [], "run_id": None, "last": None}
+    assert empty == {
+        "waiting": 0,
+        "waiting_ids": [],
+        "waiting_decisions": [],
+        "run_id": None,
+        "last": None,
+    }
 
     first = service.submit_feedback(
         run["id"], target_type="article", target_id=None, verdict="reject", comment="Answer first."
@@ -855,6 +861,11 @@ def test_learning_status_counts_decisions_waiting_for_the_next_update(db: str) -
     before = service.learning_status()
     assert before["waiting"] == 2 and before["waiting_ids"] == [first["id"], second["id"]]
     assert before["run_id"] == run["id"] and before["last"] is None
+    # The waiting decisions are listed newest first, with what the editor said.
+    assert [item["id"] for item in before["waiting_decisions"]] == [second["id"], first["id"]]
+    assert before["waiting_decisions"][0]["comment"] == "Shorter sentences."
+    assert before["waiting_decisions"][0]["target_type"] == "article"
+    assert {item["run_id"] for item in before["waiting_decisions"]} == {run["id"]}
 
     # Once learned, the decisions it looked at stop waiting; new ones wait again.
     service._refine_safe(run["id"], "test")

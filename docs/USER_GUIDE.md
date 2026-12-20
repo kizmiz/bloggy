@@ -52,7 +52,10 @@ with the waiting decisions and shows each instruction it would add, revise or re
 reason, before anything is applied. The Prompts tab also says how many decisions were made since
 the last update, with an "Update
 instructions now" button to learn from them straight away; `bloggy prompts list` prints the same
-count with the `bloggy prompts refine <run>` command to run. After an update, both say what
+count with the `bloggy prompts refine <run>` command to run. Which decisions are waiting is
+spelled out too ("Which decisions are waiting", each opening its run), the CLI lists them with
+the count, and the Write tab says when decisions are waiting so nothing is learned late by
+surprise. After an update, both say what
 changed ("2 added, 1 revised"), and the instructions it added or revised are tagged "added in
 the last update" or "revised in the last update" in the list.
 

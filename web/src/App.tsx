@@ -384,9 +384,21 @@ type InstructionHistory = Fragment & {
   }[];
 };
 // Decisions waiting to be learned from, and how the last instruction update went.
+type WaitingDecision = {
+  id: number;
+  run_id: number;
+  stage: string;
+  target_type: string;
+  target_id: string | null;
+  verdict: string;
+  categories: string[];
+  comment: string;
+  at: string | null;
+};
 type LearningStatus = {
   waiting: number;
   waiting_ids: number[];
+  waiting_decisions?: WaitingDecision[];
   run_id: number | null;
   last: {
     type: "refined" | "unchanged" | "failed";
@@ -3146,6 +3158,24 @@ export default function App() {
               </section>
             ) : null}
             <Composer busy={busy} onSubmit={startRun} />
+            {learning && learning.waiting > 0 && learning.run_id !== null ? (
+              <p className="mt-3 flex flex-wrap items-center justify-center gap-x-2 gap-y-1 text-xs text-[var(--body)]">
+                <span>
+                  {plural(learning.waiting, "decision")} from your latest runs{" "}
+                  {learning.waiting === 1 ? "is" : "are"} waiting to be learned from. The agents
+                  will not use {learning.waiting === 1 ? "it" : "them"} until the instructions
+                  are updated.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => void updateInstructions()}
+                  disabled={learningBusy}
+                  className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--ink)] hover:border-[var(--live)] disabled:opacity-40"
+                >
+                  {learningBusy ? "Updating…" : "Update instructions now"}
+                </button>
+              </p>
+            ) : null}
           </div>
         </main>
       ) : null}
@@ -5233,6 +5263,44 @@ export default function App() {
                 </span>
               ) : null}
             </div>
+          ) : null}
+
+          {learning && learning.waiting > 0 && (learning.waiting_decisions ?? []).length ? (
+            <details className="mt-2">
+              <summary className="cursor-pointer text-xs text-[var(--muted)]">
+                Which decisions are waiting
+              </summary>
+              <ul className="mt-2 space-y-1.5">
+                {(learning.waiting_decisions ?? []).map((decision) => (
+                  <li
+                    key={decision.id}
+                    className="flex flex-wrap items-center gap-2 text-sm text-[var(--body)]"
+                  >
+                    <span className="rounded-full bg-[var(--band)] px-2 py-0.5 text-xs text-[var(--ink)]">
+                      {decisionLabel(decision.target_type, decision.verdict)}
+                    </span>
+                    {decision.comment ? (
+                      <span className="min-w-0 flex-1 truncate" title={decision.comment}>
+                        {decision.comment}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        openRun(
+                          decision.run_id,
+                          decision.stage === "research" ? "research" : "draft",
+                        )
+                      }
+                      title="Open the run this decision was made on"
+                      className="text-xs text-[var(--blue)] underline underline-offset-4"
+                    >
+                      Run {decision.run_id}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </details>
           ) : null}
 
           {refinePreview ? (

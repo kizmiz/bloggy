@@ -1342,6 +1342,13 @@ def prompts_list(ctx: typer.Context) -> None:
             + (f" ({since} UTC)" if since else "")
             + f". Run `bloggy prompts refine {learning['run_id']}` to learn from them now."
         )
+        for item in (learning.get("waiting_decisions") or [])[:5]:
+            action = _DECISION_WORDS.get(item.get("verdict") or "", "note")
+            comment = (item.get("comment") or "").strip()
+            typer.echo(
+                f"  - Run #{item.get('run_id')}: {item.get('target_type')} {action}"
+                + (f', "{comment[:120]}"' if comment else "")
+            )
 
 
 def _change_summary(last: dict[str, Any]) -> str:

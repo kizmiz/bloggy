@@ -2066,9 +2066,25 @@ class ResearchService:
             # or the newest decision of all when nothing new is waiting.
             latest = waiting or feedback.waiting_since(learned_ids=None, since=None)
             run_id = latest[-1].run_id if latest else None
+            waiting_decisions = [
+                {
+                    "id": row.id,
+                    "run_id": row.run_id,
+                    "stage": row.stage,
+                    "target_type": row.target_type,
+                    "target_id": row.target_id,
+                    "verdict": row.verdict,
+                    "categories": list(row.categories or []),
+                    "comment": (row.comment or "").strip()[:200],
+                    "at": row.created_at.isoformat() if row.created_at else None,
+                }
+                # Newest first, so the freshest lesson leads the list.
+                for row in reversed(waiting)
+            ]
         return {
             "waiting": len(waiting),
             "waiting_ids": [row.id for row in waiting],
+            "waiting_decisions": waiting_decisions,
             "run_id": run_id,
             "last": last_info,
         }
