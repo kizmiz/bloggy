@@ -33,7 +33,7 @@ from bloggy.providers.images import (
 from bloggy.services.export import figure_keys_in, resolve_figure_refs
 from bloggy.services.figures import FigureService
 from bloggy.services.performance import PerformanceService
-from bloggy.services.research import ResearchService
+from bloggy.services.research import NotFound, ResearchService
 from bloggy.video.compiler import compile_storyboard
 from bloggy.video.renderer import RenderOutput
 
@@ -402,3 +402,57 @@ def test_figure_endpoints(app_client, auth: dict[str, str], db: str, home: Path)
     assert queued.status_code == 200 and queued.json()["prompt"] == "Another stack, no text."
     missing = app_client.post(f"/api/v1/runs/{run_id}/figures/nope/regenerate", headers=auth)
     assert missing.status_code == 404
+
+
+# ---- learning ---------------------------------------------------------------
+
+
+def test_figure_notes_reach_the_drafter_and_the_refiner(db: str, home: Path) -> None:
+    from fakes import fake_refiner_factory as refiner_factory
+
+    seen: dict = {}
+
+    def capturing_refiner(*, feedback, fragments, profile, config, **kwargs):
+        seen["feedback"] = feedback
+        return refiner_factory()(
+            feedback=feedback, fragments=fragments, profile=profile, config=config
+        )
+
+    research, figures, *_ = _services(home)
+    research.refiner = capturing_refiner
+    run_id = _drafted(research)
+    _wait_figures(figures, run_id)
+
+    note = research.submit_feedback(
+        run_id,
+        target_type="figure",
+        target_id="fig-1",
+        verdict="note",
+        categories=["too_verbose"],
+        comment="Show the cache as a shelf, not a stack.",
+    )
+    assert note["stage"] == "draft" and note["target_id"] == "fig-1"
+    with pytest.raises(NotFound):
+        research.submit_feedback(
+            run_id, target_type="figure", target_id="fig-9", verdict="note", comment="x"
+        )
+
+    # The refiner sees what the figure was, so it can teach the drafter how to ask for it.
+    research.refine_preview(run_id)
+    (entry,) = [item for item in seen["feedback"] if item["target_type"] == "figure"]
+    assert entry["figure"]["engine"] == "image"
+    assert entry["figure"]["prompt"].startswith("A neat stack")
+
+    # A redraft carries the note together with the figure it is about.
+    captured: dict = {}
+    research.drafter = fake_drafter_factory(captured, figures=True)
+    research.decide_article(run_id, "reject", reasons=["Figure misses the point"])
+    research.redo_article(run_id)
+    deadline = time.time() + 5
+    while time.time() < deadline and research.get_run(run_id)["status"] != "article_ready":
+        time.sleep(0.05)
+    figure_notes = [
+        item for item in captured["brief"]["draft_feedback"] if item["target_type"] == "figure"
+    ]
+    assert figure_notes[0]["figure"]["key"] == "fig-1"
+    assert figure_notes[0]["comment"] == "Show the cache as a shelf, not a stack."

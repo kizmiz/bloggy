@@ -171,7 +171,9 @@ Figures are made as soon as the draft is saved (`defaults.auto_figures`). A redr
 figure whose request did not change, so it is not paid for twice. On the Draft tab each figure
 shows in place with its caption, or its state (waiting, being made, or why it failed); the
 **Figures** list lets you reword an image prompt and make it again, redraw a Manim figure, or
-download it. From the CLI: `bloggy figures <run>` lists them, `--regenerate fig-1 [--prompt ...]`
+download it. Each figure also takes a note with the same pre-set buttons as sections; figure
+notes are learning signals like any other, and the Refiner turns them into drafter lessons
+about which figures to ask for, which engine to use and how to write image prompts. From the CLI: `bloggy figures <run>` lists them, `--regenerate fig-1 [--prompt ...]`
 remakes one and `--download fig-1` saves it; agents get the MCP `bloggy_figures` tool.
 
 Publishing uploads each finished figure to the WordPress Media Library once and reuses it on

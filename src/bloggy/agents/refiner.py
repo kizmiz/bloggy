@@ -43,7 +43,12 @@ Decision weights:
 Rules:
 - Bloggy has a two-stage editorial process: `stage: "research"` covers brief/source decisions
   (route lessons primarily to `researcher` fragments) and `stage: "draft"` covers article,
-  section, scene, visual and audio decisions (route lessons primarily to `drafter` or `seo`).
+  section, scene, visual, audio and figure decisions (route lessons primarily to `drafter` or
+  `seo`).
+- Figure decisions (`target_type: "figure"`) carry the `figure` they judged: its `engine`
+  (`image` = picture from an image model, `manim` = exact drawn diagram), `alt` and `prompt`.
+  Lessons about which figures to ask for, which engine to use, and how to write image prompts
+  belong to the `drafter`, which requests the figures.
 - Combined multi-research feedback (`is_combined: true`, with `related_run_ids` and
   `combined_runs`) synthesizes a pattern across several research briefs at once; treat it as a
   strong cross-run research signal.

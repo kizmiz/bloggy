@@ -46,6 +46,12 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(page.locator('img[src*="/figures/fig-1/file?v=2"]')).toBeVisible({
     timeout: 15_000,
   });
+  // A note on a figure, with the same pre-set buttons, teaches the drafter for next time.
+  const figureNote = figures.getByLabel("Note on figure fig-1");
+  await figureNote.fill("Show the cache as a shelf, not a stack.");
+  await figures.getByRole("button", { name: "Too long or repetitive" }).first().click();
+  await figures.getByRole("button", { name: "Send" }).first().click();
+  await expect(figureNote).toHaveValue("");
 
   // The draft view holds the article and its verdict only: media and publishing have
   // their own views, so nothing is duplicated on one long page.

@@ -1406,6 +1406,8 @@ class ResearchService:
                     if quoted:
                         item["quote"] = quoted
                     section_heading = (fb.weight_meta or {}).get("section_heading")
+                    if (fb.weight_meta or {}).get("figure"):
+                        item["figure"] = fb.weight_meta["figure"]
                     if fb.target_id:
                         item["target_id"] = fb.target_id
                         if section_heading:
@@ -1950,6 +1952,8 @@ class ResearchService:
                 entry["quote"] = quoted
             if meta.get("section_heading"):
                 entry["section_heading"] = meta["section_heading"]
+            if meta.get("figure"):
+                entry["figure"] = meta["figure"]
             if is_combined:
                 entry["is_combined"] = True
                 entry["related_run_ids"] = related_ids
@@ -2400,6 +2404,7 @@ class ResearchService:
             "research",
             "scene",
             "audio",
+            "figure",
         ):
             raise ValueError("Unknown feedback target")
         if verdict not in ("note", "accept", "reject"):
@@ -2410,10 +2415,26 @@ class ResearchService:
         resolved_target_id = target_id
         section_heading: str | None = None
         quote_matched = False
+        figure_info: dict[str, Any] | None = None
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:
                 raise NotFound(f"Run {run_id} not found")
+            if target_type == "figure":
+                figure_row = (
+                    FigureRepository(session, self.tenant_id).get(run_id, target_id)
+                    if target_id
+                    else None
+                )
+                if figure_row is None:
+                    raise NotFound(f"Figure {target_id} not found on run {run_id}")
+                # What the figure was, so the drafter and refiner know what the note is about.
+                figure_info = {
+                    "key": figure_row.key,
+                    "engine": figure_row.engine,
+                    "alt": figure_row.alt,
+                    "prompt": (figure_row.prompt or "")[:400],
+                }
             if target_type in ("article", "section") and (
                 target_id or section or clean_quote
             ):
@@ -2441,6 +2462,8 @@ class ResearchService:
                 categories=norm_cats,
                 quote=clean_quote,
             )
+            if figure_info:
+                context["figure"] = figure_info
         weight, weight_usage = self._weigh(
             target_type=resolved_target_type,
             verdict=verdict,
@@ -2455,6 +2478,8 @@ class ResearchService:
             extra_meta["section_heading"] = section_heading
         if clean_quote:
             extra_meta["quote_matched"] = quote_matched
+        if figure_info:
+            extra_meta["figure"] = figure_info
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
             if run is None:

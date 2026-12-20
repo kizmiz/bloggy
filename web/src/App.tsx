@@ -540,6 +540,7 @@ const TARGET_LABEL: Record<string, string> = {
   scene: "Scene",
   visual: "Visual",
   audio: "Audio",
+  figure: "Figure",
   draft: "Draft",
 };
 
@@ -859,7 +860,13 @@ function SectionNote({
           onKeyDown={(event) => {
             if (event.key === "Enter") send();
           }}
-          placeholder={targetType === "scene" ? "Note on this scene" : "Note on this section"}
+          placeholder={
+            targetType === "scene"
+              ? "Note on this scene"
+              : targetType === "figure"
+                ? "What should this figure do better?"
+                : "Note on this section"
+          }
           aria-label={`Note on ${block.heading}`}
           className="min-w-0 flex-1 rounded-full border border-[var(--rule)] bg-[var(--paper)] px-3 py-1.5 text-sm placeholder:text-[var(--muted)]"
         />
@@ -4169,6 +4176,16 @@ export default function App() {
                                         </span>
                                       ) : null}
                                     </div>
+                                    {/* Notes teach the drafter which figures to ask for and how. */}
+                                    <ul className="mt-2">
+                                      <SectionNote
+                                        runId={detail.id}
+                                        block={{ id: figure.key, heading: `figure ${figure.key}` }}
+                                        targetType="figure"
+                                        categories={draftCategoryOptions}
+                                        onSent={() => loadDetail(detail.id)}
+                                      />
+                                    </ul>
                                   </li>
                                 );
                               })}
