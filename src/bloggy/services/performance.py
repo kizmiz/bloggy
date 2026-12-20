@@ -992,7 +992,15 @@ class PerformanceService:
     # ---- performance metrics -------------------------------------------
 
     def _metrics_comment(
-        self, source: str, views: int, clicks: int, impressions: int, ctr: float | None
+        self,
+        source: str,
+        views: int,
+        clicks: int,
+        impressions: int,
+        ctr: float | None,
+        *,
+        likes: int = 0,
+        comments: int = 0,
     ) -> str:
         parts = [f"{views} views"]
         if clicks:
@@ -1001,6 +1009,10 @@ class PerformanceService:
             parts.append(f"{impressions} impressions")
         if ctr is not None:
             parts.append(f"CTR {ctr:.1%}")
+        if likes:
+            parts.append(f"{likes} likes")
+        if comments:
+            parts.append(f"{comments} comments")
         label = "WordPress" if source == "wordpress" else "Recorded"
         return f"{label} metrics: " + ", ".join(parts) + "."
 
@@ -1109,7 +1121,15 @@ class PerformanceService:
         weight_usage: dict[str, Any] = {}
         comment = ""
         if should_learn:
-            comment = self._metrics_comment(source, views, clicks, impressions, ctr)
+            comment = self._metrics_comment(
+                source,
+                views,
+                clicks,
+                impressions,
+                ctr,
+                likes=int((raw or {}).get("likes") or 0),
+                comments=int((raw or {}).get("comments") or 0),
+            )
             weight, weight_usage = self._prepare_metrics_weight(run_id, comment, learn_context)
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)

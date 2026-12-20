@@ -205,6 +205,8 @@ type Metric = {
   impressions: number;
   ctr: number | null;
   avg_position: number | null;
+  likes?: number;
+  comments?: number;
   collected_at: string;
 };
 type Proposal = {
@@ -5012,6 +5014,8 @@ export default function App() {
                             {detail.metrics.clicks} clicks, {detail.metrics.impressions}{" "}
                             impressions
                             {detail.metrics.ctr ? `, CTR ${(detail.metrics.ctr * 100).toFixed(2)}%` : ""}
+                            {detail.metrics.likes ? `, ${detail.metrics.likes} likes` : ""}
+                            {detail.metrics.comments ? `, ${detail.metrics.comments} comments` : ""}
                           </p>
                         ) : null}
                         {metricsNotice ? (

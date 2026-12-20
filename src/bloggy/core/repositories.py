@@ -1856,6 +1856,9 @@ def metric_to_dict(metric: PerformanceMetric) -> dict:
         "ctr": metric.ctr,
         "avg_position": metric.avg_position,
         "raw": metric.raw or {},
+        # Jetpack Stats reports these alongside views; manual entries have none.
+        "likes": int((metric.raw or {}).get("likes") or 0),
+        "comments": int((metric.raw or {}).get("comments") or 0),
         "collected_at": metric.collected_at.isoformat() if metric.collected_at else None,
     }
 

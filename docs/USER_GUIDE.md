@@ -227,7 +227,8 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
   `--refresh` reads view counts from WordPress: the small `wordpress/bloggy-stats.php` plugin
   (copy it into `wp-content/mu-plugins/`) when installed, otherwise Jetpack Stats through the
-  site's own REST proxy (works on WordPress.com sites, no plugin needed; views only).
+  site's own REST proxy (works on WordPress.com sites, no plugin needed; views, likes and
+  comments — likes and comments show on the metrics line and in the learning note).
   Live posts have their stats pulled automatically every 12 hours
   (`defaults.metrics_refresh_hours`, 0 turns it off), so views feed the learning loop on
   their own; the Desk shows when the last and next refresh are. Sites with neither source

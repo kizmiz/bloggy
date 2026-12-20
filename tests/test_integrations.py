@@ -2099,3 +2099,34 @@ def test_metrics_fall_back_to_jetpack_stats_when_the_plugin_is_missing() -> None
     )
     with pytest.raises(WordPressError, match="Jetpack Stats on this site refused"):
         denied.fetch_metrics(7)
+
+
+def test_jetpack_likes_and_comments_show_in_the_metrics_and_the_learning_note(
+    db: str,
+) -> None:
+    research = _research(db)
+    run_id = _drafted_run(db, research)
+
+    class _JetpackWordPress(FakeWordPress):
+        def fetch_metrics(self, post_id: int) -> dict:
+            return {"views": 60, "clicks": 0, "impressions": 0, "likes": 4, "comments": 2}
+
+    config = _config()
+    config.wordpress_url = "https://site.example"
+    config.wordpress_username = "editor"
+    service = PerformanceService(
+        config=config,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda cfg: _JetpackWordPress(),
+    )
+    service.publish(run_id, target="wordpress", mode="publish")
+    refreshed = service.refresh_metrics(run_id)
+    assert refreshed["views"] == 60
+    metric = service.metrics(run_id)["latest"]
+    assert metric["likes"] == 4 and metric["comments"] == 2
+    notes = [
+        item
+        for item in research.get_run(run_id)["draft_feedback"]
+        if item["categories"] == ["performance"]
+    ]
+    assert "60 views, 4 likes, 2 comments." in notes[-1]["comment"]
