@@ -5,28 +5,69 @@ from __future__ import annotations
 from typing import Any
 
 from bloggy.core.config import load_config, save_config
-from bloggy.core.secrets import delete_key, get_key, store_key
+from bloggy.core.secrets import (
+    default_tts_voice,
+    delete_key,
+    get_dotenv_key,
+    get_key,
+    get_stored_key,
+    store_key,
+)
 
 ELEVENLABS_ENV = "ELEVENLABS_API_KEY"
+
+
+def _elevenlabs_source() -> tuple[str | None, str | None]:
+    """Where the ElevenLabs key comes from: (source, .env path when from a file)."""
+    if get_stored_key("elevenlabs"):
+        return "stored", None
+    found = get_dotenv_key("elevenlabs")
+    if found:
+        return "dotenv", str(found[1])
+    return None, None
 
 
 def elevenlabs_status() -> dict[str, Any]:
     config = load_config()
     key = get_key("elevenlabs")
+    source, dotenv_path = _elevenlabs_source() if key else (None, None)
+    provider = config.tts_provider or "elevenlabs"
+    voice = default_tts_voice(provider, config.tts_voice)
     return {
         "configured": bool(key),
         "has_key": bool(key),
-        "provider": config.tts_provider or "elevenlabs",
-        "voice": config.tts_voice or "",
+        "provider": provider,
+        "voice": voice,
+        "voice_source": (
+            "config"
+            if (config.tts_voice or "").strip()
+            else "ELEVENLABS_VOICE_ID"
+            if voice
+            else None
+        ),
         "env_var": ELEVENLABS_ENV,
+        "source": source,
+        "dotenv_path": dotenv_path,
     }
 
 
-def connect_elevenlabs(api_key: str, voice: str | None = None) -> dict[str, Any]:
-    api_key = (api_key or "").strip()
-    if not api_key:
-        raise ValueError("Paste an ELEVENLABS_API_KEY to connect ElevenLabs.")
-    store_key("elevenlabs", api_key)
+def connect_elevenlabs(
+    api_key: str = "", voice: str | None = None, *, from_dotenv: bool = False
+) -> dict[str, Any]:
+    if from_dotenv:
+        # Use the key already sitting in .env as it is: nothing is copied into the keychain,
+        # so rotating the .env value takes effect without reconnecting.
+        found = get_dotenv_key("elevenlabs")
+        if not found:
+            raise ValueError(
+                f"No {ELEVENLABS_ENV} found in a .env file. Put {ELEVENLABS_ENV}=... in "
+                ".env in this folder or in ~/.bloggy/.env, or paste the key here."
+            )
+    else:
+        api_key = (api_key or "").strip()
+        if not api_key:
+            raise ValueError("Paste an ELEVENLABS_API_KEY to connect ElevenLabs.")
+        store_key("elevenlabs", api_key)
     config = load_config()
     config.tts_provider = "elevenlabs"
     if voice is not None:
@@ -66,7 +107,9 @@ def list_tts_voices(provider: str | None = None) -> dict[str, Any]:
         return {
             "connected": False,
             "provider": provider or config.tts_provider or "",
-            "default_voice": config.tts_voice or "",
+            "default_voice": default_tts_voice(
+                provider or config.tts_provider, config.tts_voice
+            ),
             "voices": [],
             "error": str(exc),
         }
@@ -81,14 +124,14 @@ def list_tts_voices(provider: str | None = None) -> dict[str, Any]:
         return {
             "connected": True,
             "provider": provider_name,
-            "default_voice": config.tts_voice or "",
+            "default_voice": default_tts_voice(provider_name, config.tts_voice),
             "voices": [],
             "error": str(exc),
         }
     return {
         "connected": True,
         "provider": provider_name,
-        "default_voice": config.tts_voice or "",
+        "default_voice": default_tts_voice(provider_name, config.tts_voice),
         "voices": voices,
         "error": None,
     }

@@ -157,8 +157,10 @@ class PublishRequest(BaseModel):
 
 
 class ElevenLabsConnectRequest(BaseModel):
-    api_key: str
+    api_key: str = ""
     voice: str | None = None
+    # Use ELEVENLABS_API_KEY straight from a .env file instead of pasting a key.
+    from_dotenv: bool = False
 
 
 class MetricsRequest(BaseModel):
@@ -1572,7 +1574,7 @@ def connect_elevenlabs(
     from bloggy.services.connectors import connect_elevenlabs as do_connect
 
     try:
-        return do_connect(body.api_key, body.voice)
+        return do_connect(body.api_key, body.voice, from_dotenv=body.from_dotenv)
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
         raise

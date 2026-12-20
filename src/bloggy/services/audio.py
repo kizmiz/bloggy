@@ -28,6 +28,7 @@ from bloggy.core.repositories import (
     audio_to_dict,
     profile_to_dict,
 )
+from bloggy.core.secrets import default_tts_voice
 from bloggy.core.telemetry import span
 from bloggy.providers.tts import (
     TTSError,
@@ -185,7 +186,7 @@ class AudioService:
                 run_id,
                 article.id,
                 provider=provider or load_config().tts_provider or "elevenlabs",
-                voice=voice or load_config().tts_voice or "",
+                voice=voice or self._default_voice(provider),
             )
             repo.update(audio, status="scripting")
             job = JobRepository(session, self.tenant_id).create(
@@ -223,7 +224,7 @@ class AudioService:
                     run_id,
                     article.id,
                     provider=load_config().tts_provider or "elevenlabs",
-                    voice=load_config().tts_voice or "",
+                    voice=self._default_voice(None),
                     script=script,
                 )
             if audio.status in ("queued", "synthesizing", "scripting"):
@@ -284,8 +285,7 @@ class AudioService:
             resolved_voice = (
                 voice
                 or (latest.voice if latest else None)
-                or load_config().tts_voice
-                or ""
+                or self._default_voice(resolved_provider)
             )
             if not resolved_voice:
                 raise ValueError(
@@ -355,6 +355,12 @@ class AudioService:
             raise NotFound(f"No audio file for run {run_id}")
         media_type = "audio/mpeg" if fmt == "mp3" else "audio/wav"
         return self.assets.location(key), media_type
+
+    @staticmethod
+    def _default_voice(provider: str | None) -> str:
+        """The voice for a new narration: config's tts_voice, else ELEVENLABS_VOICE_ID."""
+        config = load_config()
+        return default_tts_voice(provider or config.tts_provider, config.tts_voice)
 
     def download(self, run_id: int) -> tuple[bytes, str, str]:
         """The run's audio file as a ready podcast episode: (bytes, media type, format).

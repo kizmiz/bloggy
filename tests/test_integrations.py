@@ -2469,3 +2469,78 @@ def test_wordpress_clients_send_the_schedule_date() -> None:
     cli._post_url = lambda post_id: f"https://cli.example/?p={post_id}"  # type: ignore[method-assign]
     cli.publish("T", "C", status="future", date_gmt="2026-12-24T08:00:00")
     assert "--post_date_gmt=2026-12-24 08:00:00" in calls[0]
+
+
+def test_elevenlabs_connects_from_the_key_in_dotenv(
+    app_client, auth: dict[str, str], home: Path, monkeypatch
+) -> None:
+    import bloggy.services.connectors as connectors
+
+    monkeypatch.delenv("BLOGGY_IGNORE_DOTENV", raising=False)
+    monkeypatch.delenv("ELEVENLABS_API_KEY", raising=False)
+    monkeypatch.setattr(connectors, "get_stored_key", lambda provider: None)
+    monkeypatch.setattr(connectors, "get_key", lambda provider: "xi-from-dotenv")
+    found: dict[str, tuple[str, Path] | None] = {"value": None}
+    monkeypatch.setattr(connectors, "get_dotenv_key", lambda provider: found["value"])
+    stored: dict[str, str] = {}
+    monkeypatch.setattr(
+        connectors, "store_key", lambda provider, key: stored.update({provider: key}) or "file"
+    )
+
+    # Nothing to pick up yet: the error says where the key can live.
+    missing = app_client.post(
+        "/api/v1/connectors/elevenlabs", headers=auth, json={"from_dotenv": True}
+    )
+    assert missing.status_code == 400
+    assert "No ELEVENLABS_API_KEY found in a .env file" in missing.json()["detail"]
+
+    env_file = home / ".env"
+    env_file.write_text("ELEVENLABS_API_KEY=xi-from-dotenv\n")
+    found["value"] = ("xi-from-dotenv", env_file)
+    overview = app_client.get("/api/v1/connectors", headers=auth).json()["elevenlabs"]
+    assert overview["source"] == "dotenv" and overview["dotenv_path"] == str(env_file)
+
+    connected = app_client.post(
+        "/api/v1/connectors/elevenlabs",
+        headers=auth,
+        json={"from_dotenv": True, "voice": "voice-9"},
+    )
+    assert connected.status_code == 200
+    body = connected.json()
+    assert body["configured"] is True and body["source"] == "dotenv"
+    assert body["voice"] == "voice-9" and body["dotenv_path"] == str(env_file)
+    # The key stays in .env; nothing is copied into the keychain.
+    assert "elevenlabs" not in stored
+    from bloggy.core.config import load_config
+
+    assert load_config().tts_provider == "elevenlabs"
+
+
+def test_elevenlabs_voice_id_is_picked_up_from_env(home: Path, monkeypatch) -> None:
+    import bloggy.core.secrets as secrets
+    from bloggy.core.config import Config
+    from bloggy.core.secrets import default_tts_voice
+    from bloggy.services.audio import AudioService
+    from bloggy.services.connectors import elevenlabs_status
+
+    # Only look in this test's .env, not the developer's project .env.
+    monkeypatch.setattr(secrets, "_dotenv_candidates", lambda: [home / ".env"])
+    monkeypatch.delenv("BLOGGY_IGNORE_DOTENV", raising=False)
+    monkeypatch.delenv("ELEVENLABS_VOICE_ID", raising=False)
+    # A configured voice always wins.
+    assert default_tts_voice("elevenlabs", "voice-config") == "voice-config"
+    assert default_tts_voice("fish", None) == ""
+    # ELEVENLABS_VOICE_ID from the environment or .env stands in when none is configured.
+    monkeypatch.setenv("ELEVENLABS_VOICE_ID", "voice-env")
+    assert default_tts_voice("elevenlabs", None) == "voice-env"
+    assert default_tts_voice("fish", None) == ""
+    monkeypatch.delenv("ELEVENLABS_VOICE_ID")
+    (home / ".env").write_text("ELEVENLABS_VOICE_ID=voice-dotenv\n")
+    assert default_tts_voice("elevenlabs", "") == "voice-dotenv"
+    assert AudioService._default_voice("elevenlabs") == "voice-dotenv"
+
+    status = elevenlabs_status()
+    assert status["voice"] == "voice-dotenv"
+    assert status["voice_source"] == "ELEVENLABS_VOICE_ID"
+    cfg = Config(tts_voice="voice-config")
+    assert default_tts_voice("elevenlabs", cfg.tts_voice) == "voice-config"

@@ -161,9 +161,11 @@ class VideoService:
                         "Voice synthesis needs explicit consent before attaching audio to video. "
                         "Run `bloggy init --voice-consent` or enable voice consent in Connectors."
                     )
+                from bloggy.core.secrets import default_tts_voice
+
                 candidate_voice = (
                     (voice_id or "").strip()
-                    or (self.config.tts_voice or "").strip()
+                    or default_tts_voice(resolved_provider, self.config.tts_voice)
                     or (latest_audio_voice or "").strip()
                 )
                 try:

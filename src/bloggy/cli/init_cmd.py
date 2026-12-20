@@ -408,9 +408,11 @@ def run_init(
                 env_path = write_dotenv_key("ELEVENLABS_API_KEY", eleven_key)
                 typer.echo(f"Wrote ELEVENLABS_API_KEY to {env_path}")
         if tts_voice is None and interactive:
+            from bloggy.core.secrets import get_env_setting
+
             tts_voice = typer.prompt(
                 "ElevenLabs voice id (leave blank to choose later)",
-                default=config.tts_voice or "",
+                default=config.tts_voice or get_env_setting("ELEVENLABS_VOICE_ID") or "",
             )
         if not voice_consent and interactive:
             voice_consent = typer.confirm(
@@ -464,6 +466,12 @@ def run_init(
     config.tts_provider = tts_provider or config.tts_provider
     if tts_voice is not None:
         config.tts_voice = tts_voice or None
+        if tts_voice and tts_provider == "elevenlabs" and yes:
+            # Keep the voice id in .env next to the key so it travels with the project.
+            from bloggy.core.secrets import get_env_setting, write_dotenv_key
+
+            if get_env_setting("ELEVENLABS_VOICE_ID") is None:
+                write_dotenv_key("ELEVENLABS_VOICE_ID", tts_voice)
     config.voice_consent = bool(voice_consent or config.voice_consent)
     if telegram_bot is not None:
         config.telegram_bot_username = telegram_bot.lstrip("@").strip() or None

@@ -240,6 +240,9 @@ type ElevenLabsStatus = {
   provider: string;
   voice: string;
   env_var: string;
+  source?: "stored" | "dotenv" | null;
+  dotenv_path?: string | null;
+  voice_source?: "config" | "ELEVENLABS_VOICE_ID" | null;
   voice_consent?: boolean;
 };
 type WordPressStatus = {
@@ -2864,13 +2867,17 @@ export default function App() {
     }
   }
 
-  async function connectElevenLabs() {
+  async function connectElevenLabs(fromDotenv = false) {
     setBusy(true);
     setError(null);
     try {
       const status = await api<ElevenLabsStatus>("/api/v1/connectors/elevenlabs", {
         method: "POST",
-        body: JSON.stringify(elevenlabsForm),
+        body: JSON.stringify(
+          fromDotenv
+            ? { from_dotenv: true, voice: elevenlabsForm.voice }
+            : elevenlabsForm,
+        ),
       });
       setElevenlabsStatus(status);
       setElevenlabsForm((form) => ({ ...form, api_key: "" }));
@@ -6642,9 +6649,21 @@ export default function App() {
                     <code className="rounded bg-[var(--band)] px-1.5 py-0.5 text-xs">
                       {elevenlabsStatus.voice || "not set"}
                     </code>
+                    {elevenlabsStatus.voice_source === "ELEVENLABS_VOICE_ID" ? (
+                      <span className="text-[var(--muted)]"> (from ELEVENLABS_VOICE_ID in .env)</span>
+                    ) : null}
                   </p>
                   <p className="mt-1 text-xs text-[var(--muted)]">
-                    Key found via <code>{elevenlabsStatus.env_var}</code> or the keychain.
+                    {elevenlabsStatus.source === "dotenv" ? (
+                      <>
+                        Key read from <code>{elevenlabsStatus.env_var}</code> in{" "}
+                        <code>{elevenlabsStatus.dotenv_path}</code>.
+                      </>
+                    ) : (
+                      <>
+                        Key found via <code>{elevenlabsStatus.env_var}</code> or the keychain.
+                      </>
+                    )}
                   </p>
                   <div className="mt-4 flex items-center gap-3">
                     <button
@@ -6705,14 +6724,24 @@ export default function App() {
                       />
                     </label>
                   </div>
-                  <button
-                    onClick={connectElevenLabs}
-                    disabled={busy || !elevenlabsForm.api_key.trim()}
-                    className="mt-4 flex items-center gap-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
-                  >
-                    <ElevenLabsIcon size={16} />
-                    Connect ElevenLabs
-                  </button>
+                  <div className="mt-4 flex flex-wrap items-center gap-2">
+                    <button
+                      onClick={() => connectElevenLabs()}
+                      disabled={busy || !elevenlabsForm.api_key.trim()}
+                      className="flex items-center gap-2 rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
+                    >
+                      <ElevenLabsIcon size={16} />
+                      Connect ElevenLabs
+                    </button>
+                    <button
+                      onClick={() => connectElevenLabs(true)}
+                      disabled={busy}
+                      title="Read ELEVENLABS_API_KEY from .env in this folder or ~/.bloggy/.env; nothing is copied into the keychain"
+                      className="rounded-full border border-[var(--rule)] px-4 py-1.5 text-sm text-[var(--body)] disabled:opacity-40"
+                    >
+                      Use ELEVENLABS_API_KEY from .env
+                    </button>
+                  </div>
                 </>
               )}
             </section>

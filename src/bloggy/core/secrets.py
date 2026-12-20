@@ -53,6 +53,41 @@ def get_dotenv_key(provider: str) -> tuple[str, Path] | None:
     return None
 
 
+def get_env_setting(name: str) -> str | None:
+    """A plain setting (not a secret) from the environment or a .env file, e.g. a voice id."""
+    if os.environ.get(name, "").strip():
+        return os.environ[name].strip()
+    if os.environ.get("BLOGGY_IGNORE_DOTENV"):
+        return None
+    for path in _dotenv_candidates():
+        if not path.is_file():
+            continue
+        try:
+            values = dotenv_values(path)
+        except OSError:
+            continue
+        value = values.get(name)
+        if value and value.strip():
+            return value.strip()
+    return None
+
+
+ELEVENLABS_VOICE_ENV = "ELEVENLABS_VOICE_ID"
+
+
+def default_tts_voice(provider: str | None, configured: str | None = None) -> str:
+    """The voice to use when none is picked: the configured one, else ELEVENLABS_VOICE_ID.
+
+    ElevenLabs users often keep the voice id in `.env` next to the API key; for any other
+    provider only the configured voice counts.
+    """
+    if configured and configured.strip():
+        return configured.strip()
+    if (provider or "elevenlabs").strip().lower() == "elevenlabs":
+        return get_env_setting(ELEVENLABS_VOICE_ENV) or ""
+    return ""
+
+
 def _fallback_path() -> Path:
     return bloggy_home() / "secrets.json"
 

@@ -18,6 +18,13 @@ in the README), or set it up manually:
    Telegram, database, and starts the local daemon on http://127.0.0.1:7373. It asks whether to
    copy `ELEVENLABS_API_KEY` into `.env` (yes by default); `bloggy init -y` says yes to all
    prompts and writes it automatically.
+   Already have `ELEVENLABS_API_KEY` in `.env` (this folder or `~/.bloggy/.env`)? Bloggy
+   reads it from there without asking (`bloggy tts setup` reports the file), and the Connectors
+   page has a "Use ELEVENLABS_API_KEY from .env" button that connects straight from that file
+   (nothing is copied into the keychain; rotate the `.env` value and it applies on the next
+   narration). The default voice id can come from `ELEVENLABS_VOICE_ID` the same way (in the
+   environment or `.env`) whenever no voice is set in config; it is used for new narration
+   scripts, synthesis and video voice-overs, and Connectors shows it came from there.
 3. Open the web UI. If your profile is empty, the Write tab offers a short first-run card; fill in
    your name, audience and subject, or skip it and set it later with `bloggy profile set`.
 
