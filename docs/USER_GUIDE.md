@@ -248,6 +248,10 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   (`defaults.metrics_refresh_hours`, 0 turns it off), so views feed the learning loop on
   their own; the Desk shows when the last and next refresh are. Sites with neither source
   fall back to metrics entered by hand.
+  Each learning note also says what the live post carried (the narrated or silent video on top,
+  the narration player, how many figures), e.g. "The post went out with the narrated video on
+  top and 2 figures.", so the Refiner can tell over several posts whether video, narration or
+  figures draw more readers in a category and teach the drafter accordingly.
 - **Managing editor**: `bloggy proposals generate <run>` compares the article's metrics to the
   cohort and proposes edits with rationale and evidence; `bloggy proposals apply <id>` creates a
   new article version, and `bloggy digest` (or the Desk tab) shows the performance summary.

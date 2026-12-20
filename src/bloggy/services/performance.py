@@ -12,6 +12,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+from sqlalchemy import select
+
 from bloggy.agents.managing_editor import ManagingEditorError, run_managing_editor
 from bloggy.agents.schemas import EditProposalBatch
 from bloggy.agents.usage import USAGE_LOCK, merge_usage
@@ -20,7 +22,7 @@ from bloggy.core.config import Config, bloggy_home, load_config, save_config
 from bloggy.core.db import session_scope
 from bloggy.core.feedback_taxonomy import category_labels
 from bloggy.core.jsonutil import jsonable
-from bloggy.core.models import DEFAULT_TENANT, Feedback
+from bloggy.core.models import DEFAULT_TENANT, Feedback, Video
 from bloggy.core.repositories import (
     ArticleRepository,
     AudioRepository,
@@ -145,6 +147,63 @@ def _wordpress_video_block(
         "</figure>\n"
         "<!-- /wp:video -->"
     )
+
+
+def _post_packaging(session: Any, tenant_id: str, run_id: int) -> dict[str, Any]:
+    """What went out with the live WordPress post: video, narration player, figures.
+
+    Performance notes carry this so the Refiner can compare how differently packaged posts
+    do. Empty when the run has no live WordPress post (a link marked by hand says nothing
+    about what the post carries).
+    """
+    pub = PublicationRepository(session, tenant_id).latest_wordpress_for_run(run_id)
+    if pub is None or pub.status != "published":
+        return {}
+    video_on_top = bool(pub.video_url)
+    video_voiced = False
+    if video_on_top and pub.video_key:
+        video = session.scalar(
+            select(Video).where(
+                Video.tenant_id == tenant_id,
+                Video.run_id == run_id,
+                Video.final_key == pub.video_key,
+            )
+        )
+        video_voiced = bool(video is not None and video.audio_key)
+    figures = sum(
+        1
+        for row in FigureRepository(session, tenant_id).list_for_run(run_id)
+        if row.status == "ready" and row.wp_url
+    )
+    return {
+        "video_on_top": video_on_top,
+        "video_voiced": video_voiced,
+        "narration_player": bool(pub.audio_url),
+        "figures": figures,
+    }
+
+
+def _packaging_sentence(packaging: dict[str, Any]) -> str:
+    """Say in words what the post carried, for the performance learning note."""
+    parts: list[str] = []
+    if packaging.get("video_on_top"):
+        parts.append(
+            "the narrated video on top"
+            if packaging.get("video_voiced")
+            else "the silent video on top"
+        )
+    if packaging.get("narration_player"):
+        parts.append("the narration player" + ("" if parts else " on top"))
+    figures = int(packaging.get("figures") or 0)
+    if figures:
+        parts.append("1 figure" if figures == 1 else f"{figures} figures")
+    if not parts:
+        return "The post went out as text only."
+    if len(parts) == 1:
+        joined = parts[0]
+    else:
+        joined = ", ".join(parts[:-1]) + " and " + parts[-1]
+    return f"The post went out with {joined}."
 
 
 def _featured_figure(
@@ -1219,6 +1278,9 @@ class PerformanceService:
                     learn_context["category"] = article.category
                 if article.tags:
                     learn_context["tags"] = list(article.tags)
+            packaging = _post_packaging(session, self.tenant_id, run_id)
+            if packaging:
+                learn_context["packaging"] = packaging
         weight: DecisionWeight | None = None
         weight_usage: dict[str, Any] = {}
         comment = ""
@@ -1232,6 +1294,8 @@ class PerformanceService:
                 likes=int((raw or {}).get("likes") or 0),
                 comments=int((raw or {}).get("comments") or 0),
             )
+            if packaging:
+                comment = f"{comment} {_packaging_sentence(packaging)}"
             weight, weight_usage = self._prepare_metrics_weight(run_id, comment, learn_context)
         with session_scope() as session:
             run = RunRepository(session, self.tenant_id).get(run_id)
@@ -1267,6 +1331,7 @@ class PerformanceService:
                             "clicks": clicks,
                             "impressions": impressions,
                         },
+                        **({"packaging": packaging} if packaging else {}),
                     },
                 )
                 EventRepository(session, self.tenant_id).append(

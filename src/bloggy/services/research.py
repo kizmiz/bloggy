@@ -2000,6 +2000,8 @@ class ResearchService:
                 entry["figure"] = meta["figure"]
             if meta.get("audio"):
                 entry["audio"] = meta["audio"]
+            if meta.get("packaging"):
+                entry["packaging"] = meta["packaging"]
             if is_combined:
                 entry["is_combined"] = True
                 entry["related_run_ids"] = related_ids

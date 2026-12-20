@@ -49,6 +49,11 @@ Rules:
   `format`, `duration_s` and the start of the narration `script`. Lessons about the spoken
   script (hook, pacing, length, numbers as words, what to leave out) and the chosen voice
   belong to the `narrator`, which writes the narration script.
+- Performance notes (`categories: ["performance"]`) may carry `packaging`: what went out with
+  the live post (`video_on_top`, `video_voiced`, `narration_player`, `figures`). Compare it
+  across posts before drawing a lesson: if posts with figures or a narrated video draw more
+  views, likes or comments in a category, tell the `drafter` to ask for figures or a
+  video-friendly structure there; one post alone is not a pattern.
 - Figure decisions (`target_type: "figure"`) carry the `figure` they judged: its `engine`
   (`image` = picture from an image model, `manim` = exact drawn diagram), `alt` and `prompt`.
   Lessons about which figures to ask for, which engine to use, and how to write image prompts

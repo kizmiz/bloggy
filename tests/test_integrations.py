@@ -979,6 +979,18 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     perf.publish(run_id, target="wordpress", mode="publish")
     assert "featured_media" not in wp.last_kwargs
 
+    # Traffic on the post is learned from together with what the post carried.
+    perf.publish(run_id, target="wordpress", mode="publish", include_video=True)
+    perf.record_metrics(run_id, views=120, clicks=6, impressions=900)
+    (perf_note,) = [
+        item
+        for item in research.get_run(run_id)["draft_feedback"]
+        if item["categories"] == ["performance"]
+    ]
+    assert "The post went out with the narrated video on top." in perf_note["comment"]
+    assert perf_note["weight_meta"]["packaging"]["video_voiced"] is True
+    assert perf_note["weight_meta"]["packaging"]["narration_player"] is False
+
 
 def test_preview_voice_synthesizes_a_sample_without_touching_a_run(
     db: str, home: Path
@@ -2292,3 +2304,25 @@ def test_jetpack_likes_and_comments_show_in_the_metrics_and_the_learning_note(
         if item["categories"] == ["performance"]
     ]
     assert "60 views, 4 likes, 2 comments." in notes[-1]["comment"]
+    # The note says what the post carried, so the Refiner can compare packaging across posts.
+    assert "The post went out as text only." in notes[-1]["comment"]
+    assert notes[-1]["weight_meta"]["packaging"] == {
+        "video_on_top": False,
+        "video_voiced": False,
+        "narration_player": False,
+        "figures": 0,
+    }
+
+
+def test_packaging_sentence_names_what_the_post_carried() -> None:
+    from bloggy.services.performance import _packaging_sentence
+
+    assert _packaging_sentence(
+        {"video_on_top": True, "video_voiced": True, "narration_player": False, "figures": 2}
+    ) == "The post went out with the narrated video on top and 2 figures."
+    assert _packaging_sentence(
+        {"video_on_top": False, "video_voiced": False, "narration_player": True, "figures": 1}
+    ) == "The post went out with the narration player on top and 1 figure."
+    assert _packaging_sentence(
+        {"video_on_top": True, "video_voiced": False, "narration_player": True, "figures": 0}
+    ) == "The post went out with the silent video on top and the narration player."
