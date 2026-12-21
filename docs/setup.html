@@ -5,17 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Bloggy setup: hand the install to your coding agent, or do it manually." />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="theme.js"></script>
     <title>Bloggy setup</title>
     <style>
       :root {
-        --paper: #edede8;
-        --field: #f6f6f2;
-        --band: #e5e5df;
-        --ink: #1a1d21;
-        --body: #3b4247;
-        --muted: #6a7176;
-        --rule: #d3d3cc;
-        --blue: #2b4c8c;
+        color-scheme: light dark;
+        --paper: light-dark(#edede8, #17191c);
+        --field: light-dark(#f6f6f2, #1f2226);
+        --band: light-dark(#e5e5df, #2a2e33);
+        --ink: light-dark(#1a1d21, #e9e9e4);
+        --body: light-dark(#3b4247, #c3c7c9);
+        --muted: light-dark(#6a7176, #8d9397);
+        --rule: light-dark(#d3d3cc, #33383d);
+        --blue: light-dark(#2b4c8c, #8fa9de);
+        --live: light-dark(#1f7a5c, #5fbf98);
       }
       * { box-sizing: border-box; }
       body {
@@ -60,6 +64,7 @@
       .note { border-left: 2px solid var(--blue); padding: 2px 0 2px 16px; margin: 20px 0; color: var(--body); }
       .foot { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
     </style>
+    <link rel="stylesheet" href="theme.css" />
   </head>
   <body>
     <main>
@@ -136,16 +141,65 @@ uv run bloggy ping           # starts the daemon and records a test event</code>
         <code>brew install wp-cli</code> (or downloads the WP-CLI phar with <code>curl</code> into
         <code>~/.bloggy/bin/wp</code>). It then checks whether WP-CLI can reach a site, prompts for
         the WordPress path or SSH target if needed, and offers the REST API with an application
-        password as a fallback. For ElevenLabs, after the CLI/key step it asks whether to also copy
-        <code>ELEVENLABS_API_KEY</code> into <code>.env</code> (yes by default).
+        password as a fallback. Then it sets up the voice.
       </p>
+
+      <h3 id="elevenlabs">Voice: ElevenLabs key and voice id</h3>
       <p>
-        Next it asks for the voice TTS platform (only ElevenLabs is supported for now). It checks
-        the official ElevenLabs CLI (<code>elevenlabs auth status</code>) and, if you are not
-        logged in, prompts you to run <code>elevenlabs auth login</code>. Bloggy then asks for the
-        key ElevenLabs names <code>ELEVENLABS_API_KEY</code> (or finds it in <code>.env</code>).
-        You can also run <code>bloggy tts setup</code> or sign in from the web UI
-        <strong>Connectors</strong> page.
+        Narration and video voice-overs use ElevenLabs. Bloggy needs two things from your
+        ElevenLabs account: an API key, and the id of the voice to read in.
+      </p>
+      <ol>
+        <li>
+          <strong>Create an API key.</strong> In ElevenLabs, open your account's API keys page and
+          create a key. If you restrict it, allow Text to Speech and read access to Voices: Bloggy
+          lists your voices so you can pick one by name.
+        </li>
+        <li>
+          <strong>Copy a voice id.</strong> In ElevenLabs, open your voices and copy the id of the
+          one you want (a string like <code>21m00Tcm4TlvDq8ikWAM</code>, not the voice's name). You
+          can skip this and pick a voice by name in Bloggy later.
+        </li>
+        <li>
+          <strong>Put both in <code>.env</code></strong>, next to your other keys:
+<pre><code>ELEVENLABS_API_KEY=your-key
+ELEVENLABS_VOICE_ID=your-voice-id</code></pre>
+          Bloggy reads <code>.env</code> from the folder you run it in, the Bloggy checkout, or
+          <code>~/.bloggy/.env</code>. Exported environment variables work the same way.
+        </li>
+        <li>
+          <strong>Connect.</strong> Run <code>bloggy init</code> (or <code>bloggy tts setup</code>):
+          it finds the key in <code>.env</code> without asking, and offers the voice id as the
+          default. In the web UI, <strong>Connectors</strong> has a
+          <em>Use ELEVENLABS_API_KEY from .env</em> button that connects straight from the file.
+        </li>
+        <li>
+          <strong>Confirm the voice is yours to use.</strong> A cloned voice must be your own or
+          properly licensed. <code>bloggy init</code> asks once; otherwise pass
+          <code>--voice-consent</code> or switch it on in <strong>Connectors</strong>. Narration
+          and video voice-overs wait for this.
+        </li>
+        <li>
+          <strong>Check it.</strong> <code>bloggy tts setup</code> reports where the key came from,
+          and <strong>Connectors</strong> shows the voice and whether it came from
+          <code>ELEVENLABS_VOICE_ID</code>. On a run's <strong>Voice and video</strong> tab,
+          <em>Hear this voice</em> plays a short sample.
+        </li>
+      </ol>
+      <p>Without a <code>.env</code> file, pass both on the command line instead:</p>
+<pre><code>bloggy tts setup --api-key your-key --voice your-voice-id
+# or sign in with the official ElevenLabs CLI first:
+elevenlabs auth login
+bloggy tts setup --use-cli</code></pre>
+      <p class="note">
+        <strong>Which key and voice win.</strong> A key exported in the environment comes first,
+        then one saved in the keychain (by <code>bloggy init</code>, <code>tts setup</code> or the
+        Connectors key form), then <code>.env</code>. To go back to the <code>.env</code> key after
+        saving one, use <em>Disconnect</em> on the ElevenLabs card in Connectors, then
+        <em>Use ELEVENLABS_API_KEY from .env</em>. For the voice, one you save in Bloggy
+        (<code>--voice</code>, or <em>Use this voice by default</em> on a run) wins;
+        <code>ELEVENLABS_VOICE_ID</code> is used whenever none is saved. Change the
+        <code>.env</code> value and the next narration uses it.
       </p>
 
       <h3>Docker (one-line deployment)</h3>

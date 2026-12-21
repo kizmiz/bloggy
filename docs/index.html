@@ -8,18 +8,21 @@
       content="See Bloggy in action: the composer, the research and article gates, figures, voice and video, WordPress publishing, the desk and the self-learning loop."
     />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="theme.js"></script>
     <title>Bloggy: see it in action</title>
     <style>
       :root {
-        --paper: #edede8;
-        --field: #f6f6f2;
-        --band: #e5e5df;
-        --ink: #1a1d21;
-        --body: #3b4247;
-        --muted: #6a7176;
-        --rule: #d3d3cc;
-        --blue: #2b4c8c;
-        --live: #1f7a5c;
+        color-scheme: light dark;
+        --paper: light-dark(#edede8, #17191c);
+        --field: light-dark(#f6f6f2, #1f2226);
+        --band: light-dark(#e5e5df, #2a2e33);
+        --ink: light-dark(#1a1d21, #e9e9e4);
+        --body: light-dark(#3b4247, #c3c7c9);
+        --muted: light-dark(#6a7176, #8d9397);
+        --rule: light-dark(#d3d3cc, #33383d);
+        --blue: light-dark(#2b4c8c, #8fa9de);
+        --live: light-dark(#1f7a5c, #5fbf98);
       }
       * { box-sizing: border-box; }
       body {
@@ -145,6 +148,7 @@
         h2 { margin-top: 44px; }
       }
     </style>
+    <link rel="stylesheet" href="theme.css" />
   </head>
   <body>
     <div class="layout">

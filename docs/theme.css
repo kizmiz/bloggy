@@ -1,0 +1,50 @@
+/* Night mode for the docs. Each page's tokens hold a day and a night value (light-dark());
+   color-scheme picks one. The theme follows the system unless theme.js pins it. */
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="dark"] { color-scheme: dark; }
+
+/* The loop diagram is inline SVG with the day palette in its attributes; CSS wins over
+   presentation attributes, so each colour maps back onto its token. */
+.diagram [fill="#1a1d21"] { fill: var(--ink); }
+.diagram [fill="#6a7176"] { fill: var(--muted); }
+.diagram [fill="#2b4c8c"] { fill: var(--blue); }
+.diagram [fill="#f6f6f2"] { fill: var(--field); }
+.diagram [fill="#e8eef8"] { fill: color-mix(in srgb, var(--blue) 14%, var(--field)); }
+.diagram [stroke="#2b4c8c"] { stroke: var(--blue); }
+.diagram [stroke="#6a7176"] { stroke: var(--muted); }
+.diagram [stroke="#d3d3cc"] { stroke: var(--rule); }
+.diagram [stroke="#1f7a5c"] { stroke: var(--live); }
+
+/* A thin light rim so the panda's dark fur reads on a dark page. */
+:root { --panda-rim: light-dark(transparent, rgb(233 233 228 / 0.5)); }
+.top img,
+.brand img {
+  filter: drop-shadow(1px 0 0 var(--panda-rim)) drop-shadow(-1px 0 0 var(--panda-rim))
+    drop-shadow(0 1px 0 var(--panda-rim)) drop-shadow(0 -1px 0 var(--panda-rim));
+}
+
+/* The screenshots show the light app; take the glare off them at night. */
+:root[data-theme="dark"] .shot img { filter: brightness(0.9); }
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) .shot img { filter: brightness(0.9); }
+}
+
+.theme-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1;
+  padding: 6px 10px;
+  cursor: pointer;
+}
+.theme-toggle:hover { border-color: var(--ink); color: var(--ink); }
+.theme-toggle:focus-visible { outline: 2px solid var(--blue); outline-offset: 3px; }
+.theme-toggle svg { width: 13px; height: 13px; }
+.top .theme-toggle { margin-left: auto; }
+.side .theme-toggle { margin: -8px 0 18px; }

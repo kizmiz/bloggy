@@ -5,18 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta name="description" content="Bloggy user guide: first run, review gates, web UI, CLI, video, tracing and troubleshooting." />
     <link rel="icon" type="image/svg+xml" href="favicon.svg" />
+    <meta name="color-scheme" content="light dark" />
+    <script src="theme.js"></script>
     <title>Bloggy user guide</title>
     <style>
       :root {
-        --paper: #edede8;
-        --field: #f6f6f2;
-        --band: #e5e5df;
-        --ink: #1a1d21;
-        --body: #3b4247;
-        --muted: #6a7176;
-        --rule: #d3d3cc;
-        --blue: #2b4c8c;
-        --live: #1f7a5c;
+        color-scheme: light dark;
+        --paper: light-dark(#edede8, #17191c);
+        --field: light-dark(#f6f6f2, #1f2226);
+        --band: light-dark(#e5e5df, #2a2e33);
+        --ink: light-dark(#1a1d21, #e9e9e4);
+        --body: light-dark(#3b4247, #c3c7c9);
+        --muted: light-dark(#6a7176, #8d9397);
+        --rule: light-dark(#d3d3cc, #33383d);
+        --blue: light-dark(#2b4c8c, #8fa9de);
+        --live: light-dark(#1f7a5c, #5fbf98);
       }
       * { box-sizing: border-box; }
       body {
@@ -65,6 +68,7 @@
       }
       .foot { margin-top: 56px; padding-top: 20px; border-top: 1px solid var(--rule); font-size: 13px; color: var(--muted); }
     </style>
+    <link rel="stylesheet" href="theme.css" />
   </head>
   <body>
     <main>
@@ -152,7 +156,9 @@
         checks WP-CLI status, installs it automatically with Homebrew or the curl phar if missing,
         and prompts for a path/SSH target, or opens your site's "Approve Bloggy" page and asks for the Application Password it shows. Then you choose the voice TTS platform (ElevenLabs): it checks
         <code>elevenlabs auth status</code>, prompts for <code>elevenlabs auth login</code> if
-        needed, and asks for the key ElevenLabs names <code>ELEVENLABS_API_KEY</code>. WordPress
+        needed, and asks for the key ElevenLabs names <code>ELEVENLABS_API_KEY</code>, then the
+        voice id (<code>ELEVENLABS_VOICE_ID</code> in <code>.env</code> works too; see
+        <a href="setup.html#elevenlabs">Voice: ElevenLabs key and voice id</a>). WordPress
         supports REST with an application password and WP-CLI (<code>wp post create</code>) for
         local or SSH installs.
       </p>
