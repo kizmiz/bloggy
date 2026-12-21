@@ -382,6 +382,19 @@ test("init → research accept → draft → feedback → refine → video", asy
   await expect(staleFormats.getByText("Narration is from an earlier draft.")).toBeVisible();
   await staleFormats.getByRole("button", { name: "Render it again" }).click();
   await expect(page.locator("#video-render")).toBeInViewport();
+
+  // The editor can rewrite the draft by hand; it is saved as a new version the drafter
+  // learns from.
+  await page.getByRole("tab", { name: /^Draft/ }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  const editor = page.getByRole("form", { name: "Edit the article" });
+  const body = editor.getByRole("textbox", { name: /^Article/ });
+  await body.fill(`${await body.inputValue()}\n\nA closing line the editor wrote.\n`);
+  await editor.getByRole("textbox", { name: /What did you change/ }).fill("End on the point.");
+  await editor.getByRole("button", { name: "Save as a new version" }).click();
+  await expect(page.getByText(/^Saved as version \d+\. The drafter learns from your edit\.$/)).toBeVisible();
+  await expect(page.getByText("A closing line the editor wrote.")).toBeVisible();
+  await expect(page.getByRole("form", { name: "Edit the article" })).toHaveCount(0);
 });
 
 test("rejected briefs leave the active list; the sign-in form guides the approval", async ({

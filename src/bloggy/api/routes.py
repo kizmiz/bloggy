@@ -159,6 +159,14 @@ class PublishRequest(BaseModel):
     post_format: str | None = None
 
 
+class ArticleEditRequest(BaseModel):
+    # The article as the editor sees it: Markdown without section markers or the storyboard.
+    markdown: str
+    title: str | None = None
+    # What they changed and why; it teaches the drafter. Blank: Bloggy summarises the edit.
+    note: str = ""
+
+
 class PostFormatRequest(BaseModel):
     # "video", "audio" or "text"; null clears the choice so Bloggy suggests one again.
     post_format: str | None = None
@@ -795,6 +803,23 @@ def retry_research(
 class RedraftRequest(BaseModel):
     note: str | None = None
     categories: list[str] = Field(default_factory=list)
+
+
+@router.put("/api/v1/runs/{run_id}/article")
+def edit_article(
+    run_id: int,
+    body: ArticleEditRequest,
+    service: ResearchService = Depends(get_research_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        result = service.edit_article(
+            run_id, markdown=body.markdown, title=body.title, note=body.note
+        )
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
+    return {**result, "run": service.get_run(run_id)}
 
 
 @router.post("/api/v1/runs/{run_id}/article/redo")

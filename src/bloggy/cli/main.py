@@ -1180,6 +1180,68 @@ def article_reject(
         typer.echo(f"Run #{run_id} article rejected.")
 
 
+@app.command("article-edit")
+def article_edit(
+    ctx: typer.Context,
+    run_id: int = typer.Argument(..., help="Run id."),
+    file: Path | None = typer.Option(
+        None,
+        "--file",
+        "-f",
+        help="Markdown file with the edited article. Without it, $EDITOR opens the current draft.",
+    ),
+    title: str | None = typer.Option(None, "--title", help="New title."),
+    note: str = typer.Option(
+        "", "--note", help="What you changed and why; it teaches the drafter."
+    ),
+) -> None:
+    """Edit the drafted article by hand. Saved as a new version the drafter learns from."""
+
+    def current() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request("GET", f"/api/v1/runs/{run_id}")
+
+    if file is not None:
+        try:
+            markdown = file.read_text()
+        except OSError as exc:
+            typer.echo(f"Could not read {file}: {exc}", err=True)
+            raise typer.Exit(code=2) from None
+    else:
+        detail = _guard(current)
+        article = detail.get("article") or {}
+        if not article:
+            typer.echo(f"Run #{run_id} has no draft to edit yet.", err=True)
+            raise typer.Exit(code=1)
+        original = article.get("display_markdown") or article.get("markdown") or ""
+        edited = typer.edit(original, extension=".md")
+        if edited is None or edited.strip() == original.strip():
+            if title is None:
+                typer.echo("No changes.")
+                return
+            edited = original
+        markdown = edited
+
+    def run() -> dict[str, Any]:
+        client.ensure_daemon()
+        return client.request(
+            "PUT",
+            f"/api/v1/runs/{run_id}/article",
+            json_body={"markdown": markdown, "title": title, "note": note},
+        )
+
+    data = _guard(run)
+    if _json(ctx):
+        typer.echo(json.dumps({k: v for k, v in data.items() if k != "run"}, indent=2))
+    elif not data.get("changed"):
+        typer.echo("No changes.")
+    else:
+        typer.echo(
+            f"Run #{run_id}: saved as version {data.get('version')}. "
+            "The drafter learns from your edit."
+        )
+
+
 @app.command("feedback-categories")
 def feedback_categories_cmd(
     ctx: typer.Context,

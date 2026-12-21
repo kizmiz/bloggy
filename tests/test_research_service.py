@@ -423,6 +423,66 @@ def test_drafter_writes_for_the_planned_format() -> None:
     assert "planned as" not in text
 
 
+def test_editor_edits_the_article_by_hand_and_the_drafter_learns(db: str) -> None:
+    service = make_service(db)
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+    before = service.get_run(run["id"])
+    article = before["article"]
+    original = article["display_markdown"]
+    blocks = {block["heading"]: block["id"] for block in article["blocks"]}
+    heading = next(iter(blocks))
+
+    # Nothing changed: no version, no learning signal.
+    same = service.edit_article(run["id"], markdown=original)
+    assert same == {"changed": False, "version": None, "feedback_id": None}
+    with pytest.raises(ValueError):
+        service.edit_article(run["id"], markdown="   ")
+
+    edited = original.replace(f"## {heading}", f"## {heading}\n\nThe editor's own line.", 1)
+    edited += "\n## A new section\n\nWritten by hand.\n"
+    result = service.edit_article(
+        run["id"], markdown=edited, title="A sharper title", note="Lead with the claim."
+    )
+    assert result["changed"] is True
+
+    detail = service.get_run(run["id"])
+    assert detail["article"]["title"] == "A sharper title"
+    assert "The editor's own line." in detail["article"]["display_markdown"]
+    # The storyboard and section markers are rebuilt around the edit, and a section whose
+    # heading survived keeps its id, so notes anchored to it still point at it.
+    assert detail["article"]["storyboard"]["scenes"]
+    new_blocks = {block["heading"]: block["id"] for block in detail["article"]["blocks"]}
+    assert new_blocks[heading] == blocks[heading]
+    assert "A new section" in new_blocks
+    latest = detail["versions"][-1]
+    assert latest["author"] == "editor" and latest["note"] == "Lead with the claim."
+    assert latest["version"] == result["version"]
+
+    # The edit is a learning decision with a diff the refiner reads.
+    (decision,) = [f for f in detail["draft_feedback"] if f["verdict"] == "edited"]
+    assert decision["comment"] == "Lead with the claim."
+    assert decision["id"] == result["feedback_id"]
+    with session_scope() as session:
+        feedback, *_ = service._refine_context(session)
+    (entry,) = [item for item in feedback if item["verdict"] == "edited"]
+    assert "+The editor's own line." in entry["diff"]
+    assert "+# A sharper title" in entry["diff"]
+
+
+def test_hand_edit_summary_names_what_changed() -> None:
+    from bloggy.services.research import _hand_edit_summary
+
+    summary, diff = _hand_edit_summary(
+        "Title", "Lede.\n\n## One\n\nOld.\n\n## Two\n\nKeep.",
+        "Title", "Lede.\n\n## One\n\nNew.\n\n## Three\n\nAdded.",
+    )
+    assert summary == (
+        "Edited the draft by hand: rewrote “One”; added “Three”; removed “Two”."
+    )
+    assert "-Old." in diff and "+New." in diff
+
+
 def test_feedback_refines_prompt_and_checkout(db: str) -> None:
     operation = FragmentOperation(
         op="add",

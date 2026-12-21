@@ -92,7 +92,11 @@
         <a href="setup.html">Setup</a>; for the manual path:
       </p>
       <ol>
-        <li><code>./startup.sh</code> (or <code>uv sync --extra dev &amp;&amp; uv run bloggy init &amp;&amp; uv run bloggy serve</code>).</li>
+        <li><code>./startup.sh</code> (or <code>uv sync --extra dev &amp;&amp; uv run bloggy init &amp;&amp; uv run bloggy start</code>).
+          After the first setup, <code>bloggy start</code>, <code>bloggy stop</code> and
+          <code>bloggy restart</code> run the background daemon without setup again
+          (<code>--open</code> opens the web UI); <code>bloggy serve</code> runs it in the
+          foreground.</li>
         <li><code>bloggy init</code> walks through your profile, model provider and API key, database, optional Logfire tracing, and starts the local daemon on <code>http://127.0.0.1:7373</code>.</li>
         <li>Open the web UI. If your profile is empty, the Write tab offers a short first-run card; fill in your name, audience and subject, or skip it and set it later with <code>bloggy profile set</code>.</li>
       </ol>
@@ -106,7 +110,7 @@
       <p>Every topic starts as a research run:</p>
       <ol>
         <li><strong>Research gate</strong> — the Researcher searches the web and returns a brief with sources, key claims and uncertainties. Accept it to draft, or reject it with suggested reasons and a note. Sources can be kept or dropped individually.</li>
-        <li><strong>Article gate</strong> — the Drafter writes the article, the SEO/AEO specialist reviews it and the Drafter revises (up to 2 rounds by default). Accept or reject the draft, give feedback on any section in place, or comment on storyboard scenes.</li>
+        <li><strong>Article gate</strong> — the Drafter writes the article and the SEO/AEO specialist reviews it, deciding on its own whether to pass it to you or send it back with a redraft note (up to 3 reviews by default; a send-back on the last review reaches you as a note). Accept or reject the draft, give feedback on any section in place, comment on storyboard scenes, or <strong>edit it yourself</strong>: <em>Edit</em> on the Draft tab saves your version as a new one, and the drafter learns from how you rewrote it.</li>
       </ol>
       <p>
         Every decision (research verdict, source choice, section/scene note, article verdict) is
@@ -174,6 +178,7 @@ bloggy source 1 2 --reject --note "Not a primary source"
 bloggy draft 1
 bloggy article-accept 1
 bloggy article-reject 1 --reason "Lede is slow" --comment "Answer first"
+bloggy article-edit 1                    # edit the draft yourself ($EDITOR, or --file draft.md)
 bloggy feedback 1 --target section --target-id &lt;block-id&gt; --comment "Name the query"
 bloggy versions 1
 bloggy export 1 --out draft.md          # Markdown + YAML frontmatter

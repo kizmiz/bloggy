@@ -590,7 +590,9 @@ function decisionLabel(target: string, verdict: string): string {
           ? "kept"
           : verdict === "rejected"
             ? "dropped"
-            : verdict === "published"
+            : verdict === "edited"
+              ? "edited by you"
+              : verdict === "published"
               ? "published"
               : "note";
   return `${subject} ${action}`;
@@ -1931,6 +1933,14 @@ export default function App() {
   const [briefScopes, setBriefScopes] = useState({ category: "", tags: "" });
   const [reviewTab, setReviewTab] = useState<RunView>("research");
   const [sectionNotice, setSectionNotice] = useState<string | null>(null);
+  // Editing the draft by hand: the working copy, while the editor is open.
+  const [articleEdit, setArticleEdit] = useState<{
+    title: string;
+    markdown: string;
+    note: string;
+  } | null>(null);
+  const [articleEditBusy, setArticleEditBusy] = useState(false);
+  const [articleEditNotice, setArticleEditNotice] = useState<string | null>(null);
   const [wpStatus, setWpStatus] = useState<WordPressStatus | null>(null);
   const [elevenlabsStatus, setElevenlabsStatus] = useState<ElevenLabsStatus | null>(null);
   const [elevenlabsForm, setElevenlabsForm] = useState({ api_key: "", voice: "" });
@@ -2237,6 +2247,8 @@ export default function App() {
 
   useEffect(() => {
     setSectionNotice(null);
+    setArticleEdit(null);
+    setArticleEditNotice(null);
   }, [selectedId, selectedSectionId]);
 
   const scopeSource = detail?.article ?? detail?.brief;
@@ -2888,6 +2900,40 @@ export default function App() {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [selectedId, narrationVoice]);
+
+  // Save the editor's own edit as a new version; the drafter learns from it.
+  async function saveArticleEdit() {
+    if (selectedId === null || !articleEdit || articleEditBusy) return;
+    const runId = selectedId;
+    setArticleEditBusy(true);
+    setError(null);
+    try {
+      const result = await api<{ changed: boolean; version: number | null }>(
+        `/api/v1/runs/${runId}/article`,
+        {
+          method: "PUT",
+          body: JSON.stringify({
+            markdown: articleEdit.markdown,
+            title: articleEdit.title,
+            note: articleEdit.note,
+          }),
+        },
+      );
+      if (selectedRef.current !== runId) return;
+      setArticleEdit(null);
+      setVersionIndex(null);
+      setArticleEditNotice(
+        result.changed
+          ? `Saved as version ${result.version}. The drafter learns from your edit.`
+          : "No changes to save.",
+      );
+      await loadDetail(runId);
+    } catch (exc) {
+      setError(cleanErrorText(exc));
+    } finally {
+      setArticleEditBusy(false);
+    }
+  }
 
   // Save the run's post format; the server remembers it for the CLI, agents and publishing.
   async function choosePostFormat(next: PostFormat) {
@@ -4729,10 +4775,33 @@ export default function App() {
                       <section>
                         <div className="flex items-baseline justify-between gap-4">
                           <h2 className="text-sm text-[var(--muted)]">Draft</h2>
-                          <span className="text-xs text-[var(--muted)]">
+                          <span className="flex items-center gap-3 text-xs text-[var(--muted)]">
                             {activeVersion
                               ? `Version ${activeVersion.version} by ${activeVersion.author}`
                               : "Written from the research brief"}
+                            {!articleEdit && !running ? (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setArticleEditNotice(null);
+                                  setPendingSelection(null);
+                                  setSelectedSectionId("");
+                                  setArticleEdit({
+                                    title: draftTitle,
+                                    markdown: draftMarkdown,
+                                    note: "",
+                                  });
+                                }}
+                                title={
+                                  activeVersion
+                                    ? "Edit starting from this version; saving makes it the current draft"
+                                    : "Edit the draft yourself; it is saved as a new version"
+                                }
+                                className="rounded-full border border-[var(--rule)] px-3 py-1 text-xs text-[var(--ink)] hover:border-[var(--ink)]"
+                              >
+                                Edit
+                              </button>
+                            ) : null}
                           </span>
                         </div>
                         {draftTitle && draftTitle !== runHeading ? (
@@ -4778,6 +4847,11 @@ export default function App() {
                             </select>
                           ) : null}
                         </div>
+                        {articleEditNotice ? (
+                          <p role="status" className="mt-3 text-sm text-[var(--live)]">
+                            {articleEditNotice}
+                          </p>
+                        ) : null}
                         {seoReview?.unresolved && seoReview.redraft_note ? (
                           <p className="mt-3 rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-2.5 text-sm leading-6 text-[var(--body)]">
                             <span className="text-[var(--red)]">
@@ -4820,7 +4894,76 @@ export default function App() {
                             </div>
                           </div>
                         ) : null}
-                        {!activeVersion && articleSections.some((sec) => sec.markdown) ? (
+                        {articleEdit ? (
+                          <form
+                            onSubmit={(event) => {
+                              event.preventDefault();
+                              void saveArticleEdit();
+                            }}
+                            aria-label="Edit the article"
+                            className="mt-4 max-w-[68ch] space-y-3"
+                          >
+                            <label className="block text-xs text-[var(--muted)]">
+                              Title
+                              <input
+                                value={articleEdit.title}
+                                onChange={(event) =>
+                                  setArticleEdit((edit) =>
+                                    edit ? { ...edit, title: event.target.value } : edit,
+                                  )
+                                }
+                                className="serif mt-1 w-full rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-xl text-[var(--ink)]"
+                              />
+                            </label>
+                            <label className="block text-xs text-[var(--muted)]">
+                              Article (Markdown: sections start with <code>## </code>, figures stay
+                              as <code>![alt](figure:fig-1)</code> lines)
+                              <textarea
+                                value={articleEdit.markdown}
+                                onChange={(event) =>
+                                  setArticleEdit((edit) =>
+                                    edit ? { ...edit, markdown: event.target.value } : edit,
+                                  )
+                                }
+                                rows={Math.min(40, Math.max(16, articleEdit.markdown.split("\n").length + 2))}
+                                className="mt-1 w-full resize-y rounded-2xl border border-[var(--rule)] bg-[var(--field)] px-4 py-3 text-[15px] leading-7 text-[var(--ink)]"
+                              />
+                            </label>
+                            <label className="block text-xs text-[var(--muted)]">
+                              What did you change, and why? Optional; it teaches the drafter.
+                              <input
+                                value={articleEdit.note}
+                                onChange={(event) =>
+                                  setArticleEdit((edit) =>
+                                    edit ? { ...edit, note: event.target.value } : edit,
+                                  )
+                                }
+                                placeholder="Tightened the lede so it answers the question first"
+                                className="mt-1 w-full rounded-xl border border-[var(--rule)] bg-[var(--field)] px-3 py-2 text-sm text-[var(--ink)]"
+                              />
+                            </label>
+                            <div className="flex flex-wrap items-center gap-3">
+                              <button
+                                type="submit"
+                                disabled={articleEditBusy || !articleEdit.markdown.trim()}
+                                className="rounded-full btn-primary px-4 py-1.5 text-sm disabled:opacity-40"
+                              >
+                                {articleEditBusy ? "Saving…" : "Save as a new version"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setArticleEdit(null)}
+                                className="text-sm text-[var(--muted)] underline underline-offset-4 hover:text-[var(--ink)]"
+                              >
+                                Cancel
+                              </button>
+                              <span className="text-xs text-[var(--muted)]">
+                                Narration, video and a live post made from the old text are marked
+                                out of date.
+                              </span>
+                            </div>
+                          </form>
+                        ) : !activeVersion && articleSections.some((sec) => sec.markdown) ? (
                           <div className="mt-4 max-w-[68ch] space-y-2">
                             {articleSections.map((sec) => {
                               const isSelected = selectedSectionId === sec.id;

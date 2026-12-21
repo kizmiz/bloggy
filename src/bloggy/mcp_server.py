@@ -233,6 +233,30 @@ def build_server() -> MCPServer:
         )
 
     @server.tool(
+        description=(
+            "Replace the drafted article with an edited version, as the editor would by hand. "
+            "markdown is the full article as returned in the run's article.display_markdown "
+            "(no section markers or storyboard); title is optional. The edit is saved as a new "
+            "version and becomes a learning signal for the drafter; note says what changed and "
+            "why. Fails while the run is still researching or drafting. Returns changed, "
+            "version and feedback_id."
+        )
+    )
+    def bloggy_edit_article(
+        run_id: int,
+        markdown: str,
+        title: str | None = None,
+        note: str = "",
+    ) -> dict[str, Any]:
+        client.ensure_daemon()
+        result = client.request(
+            "PUT",
+            f"/api/v1/runs/{run_id}/article",
+            json_body={"markdown": markdown, "title": title, "note": note},
+        )
+        return {key: value for key, value in result.items() if key != "run"}
+
+    @server.tool(
         description="List canonical editorial feedback categories (optionally filtered by stage)."
     )
     def bloggy_feedback_categories(stage: str | None = None) -> dict[str, Any]:

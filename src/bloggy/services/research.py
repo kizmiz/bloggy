@@ -91,6 +91,7 @@ from bloggy.services.export import (
     figure_keys_in,
     render_article_document,
     resolve_figure_refs,
+    strip_block_markers,
     strip_script_blocks,
     strip_storyboard_fence,
 )
@@ -245,8 +246,15 @@ def _total_cost(
     )
 
 
-def add_block_markers(markdown: str) -> tuple[str, list[dict[str, str]]]:
-    """Wrap each H2 section in stable markers for section-level feedback."""
+def add_block_markers(
+    markdown: str, keep: dict[str, str] | None = None
+) -> tuple[str, list[dict[str, str]]]:
+    """Wrap each H2 section in stable markers for section-level feedback.
+
+    ``keep`` maps headings to existing block ids, so a section whose heading survives an
+    edit keeps its id and the notes anchored to it.
+    """
+    reuse = dict(keep or {})
     lines = markdown.splitlines()
     out: list[str] = []
     blocks: list[dict[str, str]] = []
@@ -255,8 +263,8 @@ def add_block_markers(markdown: str) -> tuple[str, list[dict[str, str]]]:
         if line.startswith("## "):
             if open_block:
                 out.append("<!-- /bloggy:block -->")
-            block_id = uuid.uuid4().hex[:8]
             heading = line[3:].strip()
+            block_id = reuse.pop(heading, None) or uuid.uuid4().hex[:8]
             out.append(f"<!-- bloggy:block={block_id} -->")
             blocks.append({"id": block_id, "heading": heading})
             open_block = True
@@ -2057,6 +2065,8 @@ class ResearchService:
                 entry["audio"] = meta["audio"]
             if meta.get("packaging"):
                 entry["packaging"] = meta["packaging"]
+            if meta.get("diff"):
+                entry["diff"] = meta["diff"]
             if is_combined:
                 entry["is_combined"] = True
                 entry["related_run_ids"] = related_ids
@@ -2469,6 +2479,107 @@ class ResearchService:
             detail = self.get_run(run_id)
         self.refine_async(run_id, f"article {verdict}")
         return detail
+
+    def edit_article(
+        self,
+        run_id: int,
+        *,
+        markdown: str,
+        title: str | None = None,
+        note: str = "",
+    ) -> dict:
+        """Save the editor's own edit of the draft as a new version, and learn from it.
+
+        ``markdown`` is the article as the editor sees it, without section markers or the
+        storyboard. Sections whose heading survives keep their block ids. The edit becomes a
+        learning decision (verdict ``edited``) carrying a compact diff, so the drafter learns
+        from how the editor rewrites its work.
+        """
+        clean = strip_block_markers(strip_storyboard_fence(markdown or "")).strip()
+        if not clean:
+            raise ValueError("The article can't be empty.")
+        self._refresh_config()
+        with session_scope() as session:
+            run = RunRepository(session, self.tenant_id).get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            if run.status in ("queued", "researching", "drafting", "seo_review"):
+                raise InvalidState("Wait for the drafter to finish before editing the article.")
+            article_repo = ArticleRepository(session, self.tenant_id)
+            article = article_repo.get_for_run(run_id)
+            if article is None:
+                raise InvalidState("There is no draft to edit yet.")
+            before_title = article.title or ""
+            before = display_markdown(article.markdown or "").strip()
+            new_title = (title if title is not None else before_title).strip() or before_title
+            if new_title == before_title and clean == before:
+                return {"changed": False, "version": None, "feedback_id": None}
+            keep = {
+                str(block.get("heading")): str(block.get("id"))
+                for block in (article.blocks or [])
+                if block.get("heading") and block.get("id")
+            }
+            marked, blocks = add_block_markers(clean, keep=keep)
+            article_repo.update(
+                article,
+                title=new_title,
+                markdown=embed_storyboard(marked, article.storyboard or {}),
+                blocks=blocks,
+            )
+            summary, diff = _hand_edit_summary(before_title, before, new_title, clean)
+            version = article_repo.add_version(
+                run_id,
+                title=new_title,
+                markdown=clean,
+                author="editor",
+                note=(note or "").strip() or summary,
+            )
+            EventRepository(session, self.tenant_id).append(
+                "article.edited",
+                entity="run",
+                entity_id=str(run_id),
+                payload={"version": version.version, "summary": summary[:300]},
+            )
+            context = self._feedback_context(
+                session, run, target_type="article", target_id=None
+            )
+        comment = (note or "").strip() or summary
+        weight, weight_usage = self._weigh(
+            target_type="article",
+            verdict="edited",
+            reasons=["hand edit"],
+            comment=comment,
+            context={**context, "diff": diff},
+        )
+        with session_scope() as session:
+            row = self._store_feedback(
+                session,
+                run_id,
+                target_type="article",
+                target_id=None,
+                verdict="edited",
+                weight=weight,
+                reasons=["hand edit"],
+                comment=comment,
+                stage="draft",
+                extra_meta={"diff": diff, "version": version.version},
+            )
+            EventRepository(session, self.tenant_id).append(
+                "feedback.recorded",
+                entity="run",
+                entity_id=str(run_id),
+                payload={
+                    "stage": "draft",
+                    "target_type": "article",
+                    "verdict": "edited",
+                    "weight": round(float(row.weight or 1.0), 3),
+                    "weight_source": row.weight_source or "default",
+                },
+            )
+            feedback_id = row.id
+        self._record_weigher_usage(run_id, weight_usage)
+        self.refine_async(run_id, "feedback")
+        return {"changed": True, "version": version.version, "feedback_id": feedback_id}
 
     def submit_feedback(
         self,
@@ -3470,6 +3581,55 @@ class ResearchService:
             "sources": [source_to_dict(source) for source in sources],
             "references": [reference_to_dict(reference) for reference in references],
         }
+
+
+def _sections(markdown: str) -> dict[str, str]:
+    """Section text by H2 heading; text before the first heading is the lede."""
+    sections: dict[str, list[str]] = {"(lede)": []}
+    current = "(lede)"
+    for line in markdown.splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+            sections.setdefault(current, [])
+            continue
+        sections.setdefault(current, []).append(line)
+    return {heading: "\n".join(body).strip() for heading, body in sections.items()}
+
+
+def _hand_edit_summary(
+    before_title: str, before: str, after_title: str, after: str
+) -> tuple[str, str]:
+    """What the editor changed: one readable sentence, and a compact diff for the refiner."""
+    import difflib
+
+    parts: list[str] = []
+    if before_title.strip() != after_title.strip():
+        parts.append("the title")
+    old, new = _sections(before), _sections(after)
+    changed = [h for h in new if h in old and old[h] != new[h]]
+    added = [h for h in new if h not in old and new[h]]
+    removed = [h for h in old if h not in new and old[h]]
+    if changed:
+        parts.append("rewrote " + ", ".join(f"“{h}”" for h in changed[:4]))
+    if added:
+        parts.append("added " + ", ".join(f"“{h}”" for h in added[:4]))
+    if removed:
+        parts.append("removed " + ", ".join(f"“{h}”" for h in removed[:4]))
+    summary = "Edited the draft by hand: " + ("; ".join(parts) or "small changes") + "."
+    diff_lines = list(
+        difflib.unified_diff(
+            [f"# {before_title}", *before.splitlines()],
+            [f"# {after_title}", *after.splitlines()],
+            "before",
+            "after",
+            n=1,
+            lineterm="",
+        )
+    )[2:]
+    diff = "\n".join(diff_lines)
+    if len(diff) > 4000:
+        diff = diff[:4000].rstrip() + "\n… (diff shortened)"
+    return summary, diff
 
 
 def _suggestion_fields(session: Any, tenant_id: str, run_id: int) -> dict[str, str]:

@@ -97,6 +97,10 @@ export function describeEvent(
       return withReason("SEO review failed", error);
     case "article.ready":
       return withReason("Draft ready", str(payload.title));
+    case "article.edited": {
+      const version = num(payload.version);
+      return version ? `You edited the draft (version ${version})` : "You edited the draft";
+    }
     case "article.accepted":
       return "Article accepted";
     case "article.rejected":

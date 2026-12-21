@@ -9,7 +9,10 @@ make.
 You can hand setup to a coding agent with the prompt in [setup.html](setup.html) (also reproduced
 in the README), or set it up manually:
 
-1. `./startup.sh` (or `uv sync --extra dev && uv run bloggy init && uv run bloggy serve`).
+1. `./startup.sh` (or `uv sync --extra dev && uv run bloggy init && uv run bloggy start`).
+   After the first setup you never need `init` again: `bloggy start` runs the daemon in the
+   background (`--open` opens the web UI), `bloggy stop` stops it, `bloggy restart` does both
+   (after pulling new code or changing `.env`), and `bloggy serve` runs it in the foreground.
 2. `bloggy init` walks through your profile, model provider and API key, optional OpenRouter key
    for decision-model weighting (`--openrouter-api-key`, or `OPENROUTER_API_KEY` in `.env`),
    optional Logfire tracing, publisher (WordPress: checks WP-CLI, auto-installing it via
@@ -48,7 +51,13 @@ Every topic starts as a research run:
    cost cap stops the loop, the draft reaches you anyway with the specialist's note shown above
    it. The draft line shows "SEO 8/10, after 2 redrafts", and the wire logs each send-back.
    Accept or reject the draft, give feedback on any section in place, or comment on storyboard
-   scenes.
+   scenes. You can also **edit the draft yourself**: Edit on the Draft tab opens the title and
+   Markdown of the version you are looking at (`bloggy article-edit`, MCP `bloggy_edit_article`,
+   `PUT /api/v1/runs/<id>/article`). Saving makes a new version by "editor"; sections whose
+   heading survives keep their notes; narration, video and a live post made from the old text
+   are marked out of date. Each edit is also a learning decision (verdict `edited`) carrying a
+   compact diff, so the Refiner can teach the drafter how you rewrite its work; the optional
+   "what did you change" note says why.
 
 Every decision (research verdict, source choice, section/scene note, article verdict) is recorded
 as feedback. The Refiner turns that feedback into learned prompt fragments after each decision,
@@ -135,6 +144,7 @@ bloggy source 1 2 --reject --note "Not a primary source"
 bloggy draft 1
 bloggy article-accept 1
 bloggy article-reject 1 --reason "Lede is slow" --comment "Answer first"
+bloggy article-edit 1 [--file draft.md] [--title ...] [--note "why"]   # edit the draft yourself
 bloggy feedback 1 --target section --target-id <block-id> --comment "Name the query"
 bloggy versions 1
 bloggy export 1 --out draft.md          # Markdown + YAML frontmatter
@@ -237,8 +247,13 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   **formats**, chosen once per run on the Voice and video tab or the Publish view (or with
   `bloggy publish <run> --format video|audio|text`, MCP `bloggy_publish(..., post_format=...)`;
   `PUT /api/v1/runs/<id>/post-format` sets it without publishing). The choice is saved on the
-  run, so publishing, the CLI and agents all follow it; until you pick, Bloggy suggests one from
-  what is ready or already on WordPress (`post_format_suggested` on the run).
+  run, so publishing, the CLI and agents all follow it. Until you pick, Bloggy suggests one and
+  says why (`post_format_suggested`, `post_format_reason`): what is already on WordPress, else
+  the format you usually publish in (a clear majority of your last posts in the article's
+  category, else across the blog), else what is ready. The drafter is told the planned format:
+  a video post's storyboard has to carry the argument on its own, and an audio post is written
+  to be read aloud. The managing editor sees what a live post carried and how posts of the same
+  format perform.
   - **Video**: the finished render on top of the post, speaking with its own voice-over. Voice
     and video go hand in hand: a video post's renders start with the voice-over on (even before
     any narration exists), and there is no separate narration player, so the voice never plays

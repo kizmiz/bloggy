@@ -130,6 +130,11 @@ uv run bloggy init          # -y / --yes says yes to all prompts
 uv run bloggy doctor
 uv run bloggy video-setup    # optional: reuse existing Manim or create ~/.bloggy/render/env
 uv run bloggy ping           # starts the daemon and records a test event</code></pre>
+      <p>After that, you never need <code>init</code> again to run Bloggy:</p>
+      <pre><code>bloggy start      # background daemon; --open opens the web UI
+bloggy stop       # stop it; queued work resumes on the next start
+bloggy restart    # stop and start, e.g. after pulling new code or editing .env
+bloggy serve      # or run it in the foreground of this terminal</code></pre>
       <p>Or start everything with one script:</p>
       <pre><code>./startup.sh</code></pre>
       <p>Open <code>http://127.0.0.1:7373</code>. Everything local lives under <code>~/.bloggy</code>.</p>

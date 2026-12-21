@@ -60,7 +60,16 @@ Or step by step:
 cp .env.example .env      # keys stay local; .env is gitignored; OPENROUTER_API_KEY is optional
 uv sync --extra dev
 uv run bloggy init          # -y says yes to all prompts
-uv run bloggy serve
+uv run bloggy start         # run the daemon in the background (no setup); --open opens the UI
+```
+
+Day to day, without running setup again:
+
+```bash
+bloggy start            # start the background daemon; says so if it already runs
+bloggy stop             # stop it; queued work picks up again on the next start
+bloggy restart          # stop and start, e.g. after pulling new code or editing .env
+bloggy serve            # or run it in the foreground of this terminal
 ```
 
 See [docs/setup.html](docs/setup.html) for the complete manual setup and Docker one-liner.
@@ -78,6 +87,7 @@ bloggy redraft 2                             # redraft a rejected article with y
 bloggy source 1 2 --reject --note "Not a primary source"
 bloggy article-accept 2                      # accept the draft
 bloggy article-reject 2 --reason "Lede is slow" --comment "Answer first"
+bloggy article-edit 2                        # edit the draft yourself ($EDITOR, or --file draft.md)
 bloggy feedback 2 --target section --target-id <block-id> --comment "Name the query"
 bloggy versions 2
 bloggy export 2 --out draft.md               # Markdown + YAML frontmatter

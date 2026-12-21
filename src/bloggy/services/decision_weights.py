@@ -121,6 +121,9 @@ def _heuristic_profile(
             sig, pers, label = (4.0 if has_detail else 3.0), 0.85, "final article rejection"
         elif decision == "published":
             sig, pers, label = 3.0, 0.8, "article published"
+        elif decision == "edited":
+            # The editor rewrote the draft themselves: direct evidence of what they want.
+            sig, pers, label = 3.0, 0.8, "editor's own edit"
         elif decision == "accept":
             sig, pers, label = (
                 (2.5 if has_detail else 2.0),
@@ -346,7 +349,10 @@ def _build_request(
                 "published post together with what the post carried: score how strong a craft "
                 "signal the change is, with a large, attributable change above a small one. "
                 "Publishing an article is the editor's approval in itself, even without a "
-                "comment. Ignore whether you personally agree with the editor."
+                "comment. A hand edit (verdict \"edited\") is the editor rewriting the draft "
+                "themselves, with the change in context.diff: a rewrite of phrasing, structure "
+                "or emphasis is a strong signal, a typo or one-word fix is noise. Ignore "
+                "whether you personally agree with the editor."
             ),
             criteria=list(SIGNIFICANCE_CRITERIA),
         ),

@@ -39,6 +39,10 @@ a small note is low-signal.
 - `scope_hint` is advice (global, category, tag or run_only). A run_only decision never becomes
   an instruction on its own; it can only corroborate a change other decisions justify.
 - A bare accept or reject with no reasons, categories or comment carries no lesson.
+- `verdict: "edited"` is the editor rewriting the draft by hand; `diff` shows the change
+  (lines starting with - were the drafter's, + the editor's). It is the most direct evidence
+  of what they want: teach the drafter the pattern behind it (phrasing, structure, what they
+  cut or add), not the article's specific facts. A typo or one-word fix teaches nothing.
 - `verdict: "published"` is the editor publishing the article as it stood. It approves the
   article, and its `comment` says which format it went out as (video, audio or text); read it
   together with the packaging in performance notes before teaching a format preference.
