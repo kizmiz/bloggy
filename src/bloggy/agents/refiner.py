@@ -39,6 +39,9 @@ a small note is low-signal.
 - `scope_hint` is advice (global, category, tag or run_only). A run_only decision never becomes
   an instruction on its own; it can only corroborate a change other decisions justify.
 - A bare accept or reject with no reasons, categories or comment carries no lesson.
+- `verdict: "published"` is the editor publishing the article as it stood. It approves the
+  article, and its `comment` says which format it went out as (video, audio or text); read it
+  together with the packaging in performance notes before teaching a format preference.
 - Combined feedback (`is_combined: true`, with `related_run_ids` and `combined_runs`) states a
   pattern across several briefs: treat it as a strong research signal.
 

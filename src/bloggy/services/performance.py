@@ -186,6 +186,22 @@ def _as_utc(value: datetime) -> datetime:
     return value.replace(tzinfo=UTC) if value.tzinfo is None else value.astimezone(UTC)
 
 
+def _published_comment(target: str, packaging: dict[str, Any]) -> str:
+    """What the editor's publish decision says, in words: what went out, and where.
+
+    The live post's URL is kept in the weight metadata rather than here, so the weigher, the
+    refiner and the Desk read a sentence instead of a link.
+    """
+    if target != "wordpress":
+        return "Published by hand."
+    fmt = packaging_format(packaging)
+    return {
+        "video": "Published to WordPress as a video post, the voiced video on top.",
+        "audio": "Published to WordPress as an audio post, the narration player on top.",
+        "text": "Published to WordPress as a text post, the article alone.",
+    }[fmt]
+
+
 def _post_packaging(session: Any, tenant_id: str, run_id: int) -> dict[str, Any]:
     """What went out with the live WordPress post: video, narration player, figures.
 
@@ -720,8 +736,9 @@ class PerformanceService:
             if parsed_url.scheme not in ("http", "https") or not parsed_url.netloc:
                 raise ValueError("Published URL must start with http:// or https://.")
             clean_url = url.strip()
+            manual_comment = "Published by hand."
             pub_weight, pub_usage = self._prepare_published_weight(
-                run_id, "manual publish", clean_url
+                run_id, "manual publish", clean_url, comment=manual_comment
             )
             with session_scope() as session:
                 article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
@@ -754,7 +771,7 @@ class PerformanceService:
                         clear_error=True,
                     )
                 pub_row = self._store_published_feedback(
-                    session, run_id, "manual publish", clean_url, pub_weight
+                    session, run_id, "manual publish", manual_comment, pub_weight, url=clean_url
                 )
                 newly_published = pub_row is not None
                 EventRepository(session, self.tenant_id).append(
@@ -985,8 +1002,12 @@ class PerformanceService:
         pub_weight: DecisionWeight | None = None
         pub_usage: dict[str, Any] = {}
         if mode == "publish" or keep_live:
+            wp_comment = _published_comment(
+                "wordpress",
+                {"video_on_top": bool(video_url), "narration_player": bool(audio_url)},
+            )
             pub_weight, pub_usage = self._prepare_published_weight(
-                run_id, "wordpress publish", result.get("link") or ""
+                run_id, "wordpress publish", result.get("link") or "", comment=wp_comment
             )
 
         resolved_site_url = configured_url
@@ -1057,7 +1078,12 @@ class PerformanceService:
                         clear_error=True,
                     )
                 pub_row = self._store_published_feedback(
-                    session, run_id, "wordpress publish", result.get("link") or "", pub_weight
+                    session,
+                    run_id,
+                    "wordpress publish",
+                    wp_comment,
+                    pub_weight,
+                    url=result.get("link") or "",
                 )
                 newly_published = pub_row is not None
             else:
@@ -1207,8 +1233,10 @@ class PerformanceService:
         return urls, uploads, note
 
     def _prepare_published_weight(
-        self, run_id: int, reason: str, comment: str
+        self, run_id: int, reason: str, url: str, *, comment: str
     ) -> tuple[DecisionWeight | None, dict[str, Any]]:
+        """Weigh a publish. ``url`` is the live post's link (kept in the context, not shown as
+        the editor's words); ``comment`` says what went out, for the weigher and the refiner."""
         if self._config_is_default:
             self.config = load_config()
         with session_scope() as session:
@@ -1218,6 +1246,8 @@ class PerformanceService:
             run = RunRepository(session, self.tenant_id).get(run_id, include_deleted=True)
             article = ArticleRepository(session, self.tenant_id).get_for_run(run_id)
             context: dict[str, Any] = {"run_id": run_id, "stage": "draft"}
+            if url:
+                context["url"] = url
             if run is not None:
                 context["topic"] = run.topic
                 context["run_status"] = run.status
@@ -1259,16 +1289,25 @@ class PerformanceService:
         """
         now = datetime.now(UTC)
         with session_scope() as session:
-            due: list[tuple[int, int, str]] = []
+            due: list[tuple[int, int, str, str]] = []
             repo = PublicationRepository(session, self.tenant_id)
             for row in repo.scheduled():
                 if row.published_at is not None and _as_utc(row.published_at) <= now:
                     latest = repo.latest_wordpress_for_run(row.run_id)
                     if latest is not None and latest.id == row.id:
-                        due.append((row.id, row.run_id, row.url or ""))
+                        comment = _published_comment(
+                            "wordpress",
+                            {
+                                "video_on_top": bool(latest.video_url),
+                                "narration_player": bool(latest.audio_url),
+                            },
+                        )
+                        due.append((row.id, row.run_id, row.url or "", comment))
         promoted: list[int] = []
-        for pub_id, run_id, link in due:
-            weight, usage = self._prepare_published_weight(run_id, "wordpress publish", link)
+        for pub_id, run_id, link, comment in due:
+            weight, usage = self._prepare_published_weight(
+                run_id, "wordpress publish", link, comment=comment
+            )
             with session_scope() as session:
                 repo = PublicationRepository(session, self.tenant_id)
                 pub = repo.get(pub_id)
@@ -1296,7 +1335,7 @@ class PerformanceService:
                         clear_error=True,
                     )
                 learned = self._store_published_feedback(
-                    session, run_id, "wordpress publish", link, weight
+                    session, run_id, "wordpress publish", comment, weight, url=link
                 )
                 EventRepository(session, self.tenant_id).append(
                     "article.published",
@@ -1316,6 +1355,8 @@ class PerformanceService:
         reason: str,
         comment: str,
         weight: DecisionWeight | None,
+        *,
+        url: str = "",
     ) -> Feedback | None:
         existing = FeedbackRepository(session, self.tenant_id).for_run(run_id)
         if any(row.verdict == "published" for row in existing):
@@ -1338,7 +1379,7 @@ class PerformanceService:
             weight=weight.weight,
             weight_source=weight.source,
             weight_model=weight.model,
-            weight_meta=weight.to_meta(),
+            weight_meta={**weight.to_meta(), **({"url": url} if url else {})},
         )
         EventRepository(session, self.tenant_id).append(
             "feedback.recorded",

@@ -902,6 +902,16 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     assert "Watch the explainer" in published_html
     assert "<video controls src=" in published_html
     assert published_html.index("<!-- wp:video") < published_html.index("<!-- wp:audio")
+    # Publishing is a learning signal that says what went out, not the post's URL.
+    (pub_note,) = [
+        item
+        for item in research.get_run(run_id)["draft_feedback"]
+        if item["verdict"] == "published"
+    ]
+    assert pub_note["comment"] == (
+        "Published to WordPress as a video post, the voiced video on top."
+    )
+    assert pub_note["weight_meta"]["url"] == "https://site.example/post-42"
 
     # Updating the post reuses both files already on the site.
     again = perf.publish(run_id, target="wordpress", mode="publish", include_video=True)

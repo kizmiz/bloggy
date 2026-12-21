@@ -27,16 +27,18 @@ ALLOWED_SCOPES = {"global", "category", "tag", "run_only"}
 SIGNIFICANCE_BASE = (0.25, 0.5, 1.0, 2.0, 4.0)
 
 SIGNIFICANCE_CRITERIA = [
-    "0 — Noise: a mechanical or effectively empty action with no editorial reasoning "
-    "(for example an unannotated toggle later undone, or a blank note).",
+    "0 — Noise: a bare toggle, accept, reject or note with no reasons, comment, categories "
+    "or quote, so there is nothing to learn from.",
     "1 — Minor: accepting or rejecting one individual source, or a small isolated note on a "
-    "block/scene/visual/audio that lacks broader reasoning.",
+    "block, scene, visual, figure or audio that lacks broader reasoning.",
     "2 — Moderate: accepting a research brief, approving an article, a concrete "
-    "section/scene/visual/audio/research note saying what to change, or a reasoned approval.",
+    "section/scene/visual/figure/audio/research note saying what to change, or a reasoned "
+    "approval.",
     "3 — Important: rejecting a research brief, rejecting an article, publishing an article, "
     "combined feedback across multiple research briefs, or a substantive reasoned note.",
-    "4 — Critical: final article rejection, or a strongly reasoned research rejection / combined "
-    "multi-research critique with explicit reasons or an editor note to steer future runs.",
+    "4 — Critical: final article rejection with stated reasons, or a strongly reasoned "
+    "research rejection / combined multi-research critique with explicit reasons or an editor "
+    "note to steer future runs.",
 ]
 
 
@@ -330,18 +332,21 @@ def _build_request(
     questions = {
         "significance": ScoreQuestion(
             instructions=(
-                "Score how important this editor decision is as a learning signal for how the "
-                "researcher, drafter and SEO agents should work on future runs. Base the score "
-                "on finality, blast radius and how clearly the reasons/comment/categories express "
-                "a reusable editorial preference. Feedback spans two stages (research vs draft), "
-                "and combined feedback synthesized across multiple research runs (combined=true, "
-                "run_count > 1) indicates a cross-run pattern deserving higher significance than "
-                "a single-run note. Factual errors (incorrect_info), unreliable/inaccurate "
-                "sources (source_unreliable), and missing the user's request (missed_request) "
-                "are high-significance signals; tone_style and vagueness on quoted sections are "
-                "durable craft signals. Final article rejection belongs near the top; accepting "
-                "or rejecting a single unannotated source belongs near the bottom. Ignore whether "
-                "you personally agree with the editor."
+                "Score how strong a learning signal this editor decision is for the agents "
+                "that work on future runs: the researcher, drafter, seo and narrator. A strong "
+                "signal is final (the editor rejected the finished article, or published it), "
+                "reaches far (it says how work should be done, not only what this one piece "
+                "needed), and is clear (the reasons, comment, categories or quote say what the "
+                "editor wanted). Use the criteria for the scale. context.stage tells the two "
+                "stages apart: research covers briefs and sources, draft covers the article "
+                "and its parts. A combined decision (context.combined is true, "
+                "context.run_count > 1) states a pattern across several briefs and counts for "
+                "more than a single-run note. Performance notes (categories "
+                "[\"performance\"], reasons [\"performance metrics\"]) report traffic on a "
+                "published post together with what the post carried: score how strong a craft "
+                "signal the change is, with a large, attributable change above a small one. "
+                "Publishing an article is the editor's approval in itself, even without a "
+                "comment. Ignore whether you personally agree with the editor."
             ),
             criteria=list(SIGNIFICANCE_CRITERIA),
         ),
@@ -357,9 +362,12 @@ def _build_request(
         ),
         "scope": ChoiceQuestion(
             instructions=(
-                "What is the broadest prompt scope where a lesson from this decision "
-                "should apply? A decision with no reasons, categories, quote or comment "
-                "gives nothing durable to learn, so choose run_only for it."
+                "What is the broadest prompt scope where a lesson from this decision should "
+                "apply? A decision with no reasons, categories, quote or comment gives nothing "
+                "durable to learn, so choose run_only for it. The exception is publishing an "
+                "article: shipping it is a durable approval and usually applies globally. A "
+                "lesson about how the agents should work in general is global; one that holds "
+                "only for this article's subject or audience fits its category or tag."
             ),
             criteria={
                 "global": "Across all topics and categories.",

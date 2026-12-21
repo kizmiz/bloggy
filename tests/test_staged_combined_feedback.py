@@ -314,8 +314,11 @@ def test_publishing_sets_published_at_validates_manual_url_and_records_weigher_c
     run = service.create_run("Publish review topic", direct_draft=True)
     service.execute(run["id"])
 
+    weighed: list[dict] = []
+
     def spy_weigher(**kwargs):
         assert kwargs["context"]["stage"] == "draft"
+        weighed.append(kwargs)
         return (
             DecisionWeight(
                 weight=2.4,
@@ -350,6 +353,11 @@ def test_publishing_sets_published_at_validates_manual_url_and_records_weigher_c
     published_fb = [f for f in detail["draft_feedback"] if f["verdict"] == "published"]
     assert len(published_fb) == 1
     assert published_fb[0]["weight"] == 2.4
+    # The publish reads as a sentence, not the post's URL; the link stays in the metadata.
+    assert published_fb[0]["comment"] == "Published by hand."
+    assert published_fb[0]["weight_meta"]["url"] == "https://blog.example/post-1"
+    assert weighed[-1]["comment"] == "Published by hand."
+    assert weighed[-1]["context"]["url"] == "https://blog.example/post-1"
 
 
 def test_recent_for_learning_deprioritizes_run_only_scope(db: str) -> None:
