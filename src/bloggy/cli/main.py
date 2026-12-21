@@ -196,6 +196,54 @@ def serve(
 
 
 @app.command()
+def start(
+    open_browser: bool = typer.Option(
+        False, "--open", help="Open the web UI in your browser once it is up."
+    ),
+) -> None:
+    """Start the local daemon in the background (no setup), or say it is already running."""
+    already = client.health() is not None
+    _guard(client.ensure_daemon)
+    url = client.base_url()
+    typer.echo(f"Bloggy is {'already ' if already else ''}running at {url}")
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(url)
+
+
+@app.command()
+def stop() -> None:
+    """Stop the local daemon. Runs and queued jobs pick up where they left off on start."""
+    outcome = _guard(client.stop_daemon)
+    if outcome == "not running":
+        typer.echo("Bloggy is not running.")
+    elif outcome == "killed":
+        typer.echo("Bloggy did not stop in time and was killed.")
+    else:
+        typer.echo("Bloggy stopped.")
+
+
+@app.command()
+def restart(
+    open_browser: bool = typer.Option(
+        False, "--open", help="Open the web UI in your browser once it is up."
+    ),
+) -> None:
+    """Stop the daemon if it runs, then start it again (picks up new code and settings)."""
+    outcome = _guard(client.stop_daemon)
+    if outcome == "killed":
+        typer.echo("The old daemon did not stop in time and was killed.")
+    _guard(client.ensure_daemon)
+    url = client.base_url()
+    typer.echo(f"Bloggy restarted at {url}")
+    if open_browser:
+        import webbrowser
+
+        webbrowser.open(url)
+
+
+@app.command()
 def migrate(
     ctx: typer.Context,
     aws: bool = typer.Option(False, "--aws", help="Migrate to AWS (Postgres + S3)."),

@@ -406,3 +406,56 @@ def test_live_prompts_add_edit_retire(live: LiveCli) -> None:
     # A retired or unknown instruction is an error, not a silent empty commit.
     live.cli("prompts", "retire", str(fragment["id"]), expect=1)
     live.cli("prompts", "add", "  ", "--role", "drafter", expect=1)
+
+
+def test_start_stop_and_restart_the_daemon_without_init(home: Path) -> None:
+    """bloggy start / stop / restart manage the real daemon in a scratch home."""
+    from bloggy.core.config import load_config, read_runtime, save_config
+
+    runner = LiveCli(home)
+    runner.env["BLOGGY_DISABLE_SCHEDULER"] = "1"
+    runner.cli(
+        "init",
+        "--yes",
+        "--no-start",
+        "--skip-validation",
+        "--provider",
+        "anthropic",
+        "--model",
+        "test-model",
+        "--name",
+        "Editor",
+    )
+    config = load_config()
+    config.port = runner.port
+    save_config(config)
+    url = f"http://127.0.0.1:{runner.port}/health"
+
+    def healthy() -> bool:
+        try:
+            return httpx.get(url, timeout=0.5).status_code == 200
+        except httpx.HTTPError:
+            return False
+
+    try:
+        assert "not running" in runner.cli("stop").stdout
+        started = runner.cli("start")
+        assert f"running at http://127.0.0.1:{runner.port}" in started.stdout
+        assert healthy()
+        first_pid = read_runtime().pid
+        assert "already running" in runner.cli("start").stdout
+
+        restarted = runner.cli("restart")
+        assert "restarted" in restarted.stdout
+        assert healthy()
+        assert read_runtime().pid != first_pid
+
+        assert "Bloggy stopped." in runner.cli("stop").stdout
+        assert not healthy()
+        assert read_runtime() is None
+        assert "not running" in runner.cli("stop").stdout
+    finally:
+        runtime = read_runtime()
+        if runtime is not None:
+            # Never leave a daemon behind if an assertion failed mid-way.
+            runner.cli("stop", expect=None)
