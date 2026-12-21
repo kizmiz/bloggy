@@ -278,7 +278,10 @@ test("init → research accept → draft → feedback → refine → video", asy
   const asAudio = formats.getByRole("radio", { name: /^Audio/ });
   const asText = formats.getByRole("radio", { name: /^Text/ });
   await expect(asVideo).toHaveAttribute("aria-checked", "true");
-  await expect(page.getByText("Suggested from what is ready. Pick one to keep it.")).toBeVisible();
+  // With nothing published yet, the suggestion comes from what is ready, and says so.
+  await expect(
+    page.getByText("Suggested: A voiced video is ready. Pick one to keep it."),
+  ).toBeVisible();
   await expect(
     page.getByText(
       "WordPress gets the article with the video on top, speaking with its voice-over.",

@@ -31,6 +31,10 @@ replaces the live article.
   replaces the live one: keep what works and change only what the edit calls for.
 - Use only facts already in the article; never invent numbers or sources.
 - The recent editor feedback shows what the editor wants; don't propose an edit it rules out.
+- The request says what the live post carried (its format: the voiced video, the narration
+  player or text alone, and its figures) and how posts of the same format do. A weak number
+  can come from the format as much as the words. Proposals can only change the article, so
+  when the format looks like the cause, say so in the summary.
 - If the article is doing well and no edit is warranted, return no proposals and say so in the
   summary.
 """
@@ -48,6 +52,8 @@ def run_managing_editor(
     feedback: list[dict[str, Any]] | None,
     config: Config,
     system_prompt: str | None = None,
+    packaging: dict[str, Any] | None = None,
+    profile: dict[str, Any] | None = None,
 ) -> tuple[EditProposalBatch, dict[str, Any]]:
     if config.provider != "anthropic":
         raise ManagingEditorError(f"Provider {config.provider!r} is not wired yet.")
@@ -62,15 +68,27 @@ def run_managing_editor(
         name="managing_editor",
         model_settings=anthropic_model_settings(),
     )
-    prompt = (
-        f"Article title: {article.get('title', '')}\n"
-        f"Summary: {article.get('summary', '')}\n\n"
-        f"Latest metrics:\n{json.dumps(metrics or {}, indent=2)}\n\n"
-        f"Cohort averages:\n{json.dumps(cohort, indent=2)}\n\n"
-        f"Recent editor feedback:\n{json.dumps(feedback or [], indent=2)}\n\n"
-        f"Article Markdown:\n{article.get('markdown', '')}\n\n"
-        "Return your performance read and edit proposals."
+    audience = {
+        key: value
+        for key, value in (profile or {}).items()
+        if key in ("about", "audience") and value
+    }
+    blocks = []
+    if audience:
+        blocks.append("Editor context:\n" + json.dumps(audience, indent=2))
+    blocks.append(
+        f"Article title: {article.get('title', '')}\nSummary: {article.get('summary', '')}"
     )
+    if packaging:
+        blocks.append("What the live post carried:\n" + json.dumps(packaging, indent=2))
+    blocks += [
+        "Latest metrics:\n" + json.dumps(metrics or {}, indent=2),
+        "Cohort averages:\n" + json.dumps(cohort, indent=2),
+        "Recent editor feedback:\n" + json.dumps(feedback or [], indent=2),
+        "Article Markdown:\n" + article.get("markdown", ""),
+        "Return your performance read and edit proposals.",
+    ]
+    prompt = "\n\n".join(blocks)
     try:
         result = agent.run_sync(prompt)
     except Exception as exc:  # noqa: BLE001 - provider errors are user-facing

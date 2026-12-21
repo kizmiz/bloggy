@@ -129,13 +129,31 @@ def _stable_prompt(topic: str, brief: dict[str, Any], sources: list[dict[str, An
     )
 
 
+# How the post will go out shapes what the draft has to carry. Text posts need no note.
+POST_FORMAT_NOTES = {
+    "video": (
+        "This is planned as a video post: the storyboard becomes the narrated video at the top "
+        "of the post, and many readers will watch it before reading. Make the storyboard carry "
+        "the article's argument on its own, from the hook to the takeaway."
+    ),
+    "audio": (
+        "This is planned as an audio post: the article is narrated in the editor's voice in a "
+        "player at the top. Write sentences that read well aloud, and say in the text what each "
+        "figure shows, since listeners won't see it."
+    ),
+}
+
+
 def _volatile_prompt(
     previous: dict[str, Any] | None = None,
     seo_notes: list[dict[str, Any]] | None = None,
     known_scopes: dict[str, list[str]] | None = None,
     seo_note: str | None = None,
+    post_format: str | None = None,
 ) -> str:
     blocks = [f"Today's date: {date.today().isoformat()}"]
+    if post_format in POST_FORMAT_NOTES:
+        blocks.append(POST_FORMAT_NOTES[post_format])
     if known_scopes and (known_scopes.get("categories") or known_scopes.get("tags")):
         blocks.append(
             "Known categories and tags (reuse when they fit):\n"
@@ -181,9 +199,10 @@ def _user_prompt(
     seo_notes: list[dict[str, Any]] | None = None,
     known_scopes: dict[str, list[str]] | None = None,
     seo_note: str | None = None,
+    post_format: str | None = None,
 ):
     stable = _stable_prompt(topic, brief, sources)
-    volatile = _volatile_prompt(previous, seo_notes, known_scopes, seo_note)
+    volatile = _volatile_prompt(previous, seo_notes, known_scopes, seo_note, post_format)
     # Cache the brief and sources so the first revision reads what the draft wrote.
     return [stable, CachePoint(), volatile]
 
@@ -200,6 +219,7 @@ def run_drafter(
     system_prompt: str | None = None,
     known_scopes: dict[str, list[str]] | None = None,
     seo_note: str | None = None,
+    post_format: str | None = None,
 ) -> tuple[ArticleDraft, dict[str, Any]]:
     if config.provider != "anthropic":
         raise DraftError(f"Provider {config.provider!r} is not wired yet.")
@@ -216,7 +236,9 @@ def run_drafter(
     )
     try:
         result = agent.run_sync(
-            _user_prompt(topic, brief, sources, previous, seo_notes, known_scopes, seo_note)
+            _user_prompt(
+                topic, brief, sources, previous, seo_notes, known_scopes, seo_note, post_format
+            )
         )
     except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
         raise DraftError(f"Drafter failed: {clean_provider_error(exc)}") from exc

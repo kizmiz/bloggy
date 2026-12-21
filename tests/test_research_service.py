@@ -20,6 +20,8 @@ from bloggy.core.repositories import (
     AudioRepository,
     BriefRepository,
     EventRepository,
+    PublicationRepository,
+    RunRepository,
     SnapshotRepository,
     VideoRepository,
 )
@@ -350,6 +352,75 @@ def test_seo_send_back_on_the_last_round_reaches_the_editor(db: str) -> None:
     assert detail["status"] == "article_ready"
     with session_scope() as session:
         assert "seo.unresolved" in [event.type for event in EventRepository(session).since(0)]
+
+
+def _live_post(category: str, fmt: str) -> None:
+    """A run published to WordPress in a category, carrying the given format."""
+    with session_scope() as session:
+        run = RunRepository(session).create(f"{category} {fmt} post")
+        article = ArticleRepository(session).create(
+            run.id, title="Old post", markdown="Body.", category=category
+        )
+        repo = PublicationRepository(session)
+        pub = repo.create(
+            run.id, article.id, target="wordpress", mode="publish", status="published"
+        )
+        repo.update(
+            pub,
+            video_url="https://site.example/v.mp4" if fmt == "video" else None,
+            audio_url="https://site.example/a.mp3" if fmt == "audio" else None,
+        )
+
+
+def test_post_format_is_learned_from_what_the_editor_publishes(db: str) -> None:
+    from bloggy.core.models import DEFAULT_TENANT
+    from bloggy.services.post_format import editor_habit
+
+    captured: dict = {}
+    base_researcher = fake_researcher_factory()
+
+    def researcher(**kwargs):
+        brief, usage = base_researcher(**kwargs)
+        brief.category = "Agents"
+        return brief, usage
+
+    service = make_service(
+        db, researcher=researcher, drafter=fake_drafter_factory(captured)
+    )
+    # Two of the last three Agents posts went out as video; the rest of the blog is text.
+    _live_post("Agents", "video")
+    _live_post("Agents", "video")
+    _live_post("Agents", "text")
+    _live_post("Cooking", "text")
+    with session_scope() as session:
+        fmt, reason = editor_habit(session, DEFAULT_TENANT, "Agents")
+        assert fmt == "video"
+        assert reason == "You published 2 of your last 3 Agents posts as video posts."
+        # Across the whole blog the history is split evenly, so no habit is claimed.
+        assert editor_habit(session, DEFAULT_TENANT, "") is None
+        # A category with too few posts of its own falls back to the whole blog.
+        assert editor_habit(session, DEFAULT_TENANT, "Cooking") is None
+
+    # The researcher files a new run under Agents, so it is drafted for video, and the
+    # suggestion says why.
+    run = service.create_run("topic")
+    service.execute(run["id"])
+    service.draft(run["id"])
+    detail = service.get_run(run["id"])
+    assert detail["article"]["category"] == "Agents"
+    assert captured["post_format"] == "video"
+    assert detail["post_format"] is None
+    assert detail["post_format_suggested"] == "video"
+    assert detail["post_format_reason"].startswith("You published 2 of your last 3 Agents")
+
+
+def test_drafter_writes_for_the_planned_format() -> None:
+    from bloggy.agents.drafter import _volatile_prompt
+
+    assert "planned as a video post" in _volatile_prompt(post_format="video")
+    assert "planned as an audio post" in _volatile_prompt(post_format="audio")
+    text = _volatile_prompt(post_format="text")
+    assert "planned as" not in text
 
 
 def test_feedback_refines_prompt_and_checkout(db: str) -> None:

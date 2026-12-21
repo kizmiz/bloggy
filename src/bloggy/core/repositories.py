@@ -1561,6 +1561,28 @@ class PublicationRepository:
                 live.append(row.run_id)
         return sorted(live)
 
+    def live_wordpress_posts(self, limit: int = 50) -> list[Publication]:
+        """Each run's latest WordPress publication when it is live, newest first."""
+        rows = self.session.scalars(
+            select(Publication)
+            .where(
+                Publication.tenant_id == self.tenant_id,
+                Publication.target == "wordpress",
+            )
+            .order_by(Publication.id.desc())
+        )
+        seen: set[int] = set()
+        live: list[Publication] = []
+        for row in rows:
+            if row.run_id in seen:
+                continue
+            seen.add(row.run_id)
+            if row.status == "published":
+                live.append(row)
+                if len(live) >= limit:
+                    break
+        return live
+
     def update(self, publication: Publication, **fields) -> Publication:
         for key, value in fields.items():
             if hasattr(publication, key):

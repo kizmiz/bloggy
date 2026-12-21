@@ -30,6 +30,7 @@ from bloggy.core.repositories import (
     FeedbackRepository,
     FigureRepository,
     PerformanceRepository,
+    ProfileRepository,
     PromptRepository,
     ProposalRepository,
     PublicationRepository,
@@ -37,6 +38,7 @@ from bloggy.core.repositories import (
     VideoRepository,
     infer_feedback_stage,
     metric_to_dict,
+    profile_to_dict,
     proposal_to_dict,
     publication_to_dict,
 )
@@ -66,7 +68,7 @@ from bloggy.services.export import (
 from bloggy.services.post_format import (
     POST_FORMATS,
     packaging_format,
-    suggest_post_format,
+    suggest_post_format_with_reason,
 )
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
@@ -1824,6 +1826,27 @@ class PerformanceService:
                     "markdown": display_markdown(article.markdown),
                 }
                 metric_dict = metric_to_dict(latest) if latest else None
+                # What the post carried, and how other posts of the same format do, so a weak
+                # number can be read against the format as well as the words.
+                packaging = _post_packaging(session, self.tenant_id, run_id)
+                if packaging:
+                    same = [
+                        row
+                        for row in cohort_rows
+                        if (_post_packaging(session, self.tenant_id, row.run_id) or {}).get(
+                            "format"
+                        )
+                        == packaging["format"]
+                    ]
+                    cohort["same_format"] = {
+                        "format": packaging["format"],
+                        "articles": len(same),
+                        "avg_views": round(sum(row.views for row in same) / len(same), 1)
+                        if same
+                        else 0,
+                    }
+                profile_row = ProfileRepository(session, self.tenant_id).get()
+                profile = profile_to_dict(profile_row) if profile_row else None
             try:
                 batch, usage = self.managing_editor(
                     article=article_dict,
@@ -1831,6 +1854,8 @@ class PerformanceService:
                     cohort=cohort,
                     feedback=feedback,
                     config=self.config,
+                    packaging=packaging or None,
+                    profile=profile,
                 )
             except ManagingEditorError:
                 raise
@@ -1937,10 +1962,12 @@ class PerformanceService:
             else:
                 config["post_format"] = post_format
             repo.update(run, config=config)
+            suggested, reason = suggest_post_format_with_reason(session, self.tenant_id, run_id)
             return {
                 "run_id": run_id,
                 "post_format": post_format,
-                "post_format_suggested": suggest_post_format(session, self.tenant_id, run_id),
+                "post_format_suggested": suggested,
+                "post_format_reason": reason,
             }
 
     def digest(self) -> dict:

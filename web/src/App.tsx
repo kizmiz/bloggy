@@ -345,6 +345,8 @@ type AgentUsage = Record<string, { cost_usd?: number | null; total_tokens?: numb
 type RunDetail = RunSummary & {
   // What Bloggy would pick when the editor has not chosen a post format.
   post_format_suggested?: PostFormat;
+  // Why that format is suggested, e.g. "You published 3 of your last 4 Agents posts as video posts."
+  post_format_reason?: string;
   brief: Brief | null;
   article: Article | null;
   figures?: FigureItem[];
@@ -963,6 +965,7 @@ function PostFormatPicker({
   states,
   onChange,
   compact = false,
+  reason,
 }: {
   value: PostFormat;
   chosen: boolean;
@@ -970,6 +973,8 @@ function PostFormatPicker({
   states: Record<PostFormat, PostFormatState>;
   onChange: (next: PostFormat) => void;
   compact?: boolean;
+  // Why the unchosen format is suggested.
+  reason?: string;
 }) {
   const keys = POST_FORMAT_OPTIONS.map((option) => option.key);
   return (
@@ -1063,7 +1068,7 @@ function PostFormatPicker({
       <p className="mt-2 text-xs text-[var(--muted)]">
         {chosen
           ? "Your choice for this post. Publishing, the CLI and agents all follow it."
-          : "Suggested from what is ready. Pick one to keep it."}
+          : `Suggested: ${reason || "from what is ready."} Pick one to keep it.`}
       </p>
     </div>
   );
@@ -2892,10 +2897,14 @@ export default function App() {
     setPostFormatBusy(true);
     setError(null);
     try {
-      const saved = await api<{ post_format: PostFormat | null; post_format_suggested: PostFormat }>(
-        `/api/v1/runs/${runId}/post-format`,
-        { method: "PUT", body: JSON.stringify({ post_format: next }) },
-      );
+      const saved = await api<{
+        post_format: PostFormat | null;
+        post_format_suggested: PostFormat;
+        post_format_reason?: string;
+      }>(`/api/v1/runs/${runId}/post-format`, {
+        method: "PUT",
+        body: JSON.stringify({ post_format: next }),
+      });
       if (selectedRef.current === runId) {
         setDetail((current) =>
           current && current.id === runId
@@ -2903,6 +2912,7 @@ export default function App() {
                 ...current,
                 post_format: saved.post_format,
                 post_format_suggested: saved.post_format_suggested,
+                post_format_reason: saved.post_format_reason,
               }
             : current,
         );
@@ -5010,6 +5020,7 @@ export default function App() {
                             busy={postFormatBusy}
                             states={formatStates}
                             onChange={(next) => void choosePostFormat(next)}
+                            reason={detail.post_format_reason}
                           />
                         </div>
                         <p className="mt-3 text-xs text-[var(--body)]">
@@ -5660,6 +5671,7 @@ export default function App() {
                               busy={postFormatBusy}
                               states={formatStates}
                               onChange={(next) => void choosePostFormat(next)}
+                              reason={detail.post_format_reason}
                             />
                             {audioDownload ? (
                               <p className="mt-1 text-xs text-[var(--body)]">

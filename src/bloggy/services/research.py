@@ -94,7 +94,10 @@ from bloggy.services.export import (
     strip_script_blocks,
     strip_storyboard_fence,
 )
-from bloggy.services.post_format import suggest_post_format
+from bloggy.services.post_format import (
+    run_post_format,
+    suggest_post_format_with_reason,
+)
 from bloggy.services.prompts import PromptStore
 from bloggy.video.storyboard import MANIM_CREDIT, normalize_storyboard, render_srt
 
@@ -1511,6 +1514,16 @@ class ResearchService:
             profile_dict = profile_to_dict(profile) if profile else None
             topic = run.topic
             known_scopes = self._known_scopes(session)
+            # The drafter writes for how the post will go out: the editor's choice, else
+            # the format they usually publish this category in.
+            format_run = RunRepository(session, self.tenant_id).get(run_id)
+            post_format = (
+                run_post_format(
+                    session, self.tenant_id, format_run, brief_dict.get("category") or ""
+                )
+                if format_run is not None
+                else "text"
+            )
 
         try:
             self._wait_for_refines(30)
@@ -1520,7 +1533,7 @@ class ResearchService:
                 category=brief_dict.get("category") or None,
                 tags=brief_dict.get("tags") or None,
             )
-            extra: dict[str, Any] = {}
+            extra: dict[str, Any] = {"post_format": post_format}
             if redraft_previous is not None:
                 extra["previous"] = redraft_previous
             current, usage = self.drafter(
@@ -1709,6 +1722,7 @@ class ResearchService:
                     },
                     seo_notes=notes,
                     seo_note=review.redraft_note.strip() or None,
+                    post_format=post_format,
                     system_prompt=system_text,
                     known_scopes=known_scopes,
                 )
@@ -3433,7 +3447,7 @@ class ResearchService:
             "video": video_data,
             "audio": audio_data,
             "publication": publication_data,
-            "post_format_suggested": suggest_post_format(session, self.tenant_id, run.id),
+            **_suggestion_fields(session, self.tenant_id, run.id),
             "metrics": metric_to_dict(metric) if metric else None,
             "proposals": [proposal_to_dict(row) for row in proposals],
             "versions": [
@@ -3456,6 +3470,12 @@ class ResearchService:
             "sources": [source_to_dict(source) for source in sources],
             "references": [reference_to_dict(reference) for reference in references],
         }
+
+
+def _suggestion_fields(session: Any, tenant_id: str, run_id: int) -> dict[str, str]:
+    """The suggested post format and the reason for it, for run detail."""
+    fmt, reason = suggest_post_format_with_reason(session, tenant_id, run_id)
+    return {"post_format_suggested": fmt, "post_format_reason": reason}
 
 
 def error_message(exc: Exception) -> str:
