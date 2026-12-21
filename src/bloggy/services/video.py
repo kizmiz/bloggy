@@ -100,7 +100,8 @@ class VideoService:
         """Queue a render.
 
         ``include_audio=None`` means auto: voice and video go hand in hand, so when the run
-        already has ready article narration the render syncs a voice-over in that same voice.
+        already has ready article narration the render syncs a voice-over in that same voice,
+        and a run whose post format is video gets a voice-over in the default voice.
         If pairing is not possible (no TTS connected, no consent, over the cost cap), auto mode
         falls back to a silent render and reports why in ``audio_skipped_reason``.
         """
@@ -127,6 +128,8 @@ class VideoService:
             ready_audio = audio_repo.latest_ready_for_run(run_id)
             narration_voice = (ready_audio.voice or "").strip() if ready_audio else ""
             narration_provider = (ready_audio.provider or "").strip() if ready_audio else ""
+            # A video post carries its own voice-over, so it is voiced even before narration.
+            video_post = (run.config or {}).get("post_format") == "video"
             spent = sum(
                 float((val or {}).get("cost_usd") or 0)
                 for agent, val in (run.agent_usage or {}).items()
@@ -140,7 +143,7 @@ class VideoService:
         auto_audio = include_audio is None
         audio_skipped_reason: str | None = None
         if auto_audio:
-            include_audio = bool(narration_voice)
+            include_audio = bool(narration_voice) or video_post
             if include_audio and not tts_provider and narration_provider:
                 tts_provider = narration_provider
             if include_audio and not (voice_id or "").strip():
@@ -206,7 +209,9 @@ class VideoService:
             article = article_repo.get_for_run(run_id)
             if article is None:
                 raise InvalidState("Draft an article before rendering a video.")
-            article_repo.update(article, storyboard=storyboard)
+            # Storing the normalized storyboard is bookkeeping, not an edit to the article:
+            # touching it would mark narration and earlier renders as out of date.
+            article_repo.update(article, storyboard=storyboard, touch=False)
             video_repo = VideoRepository(session, self.tenant_id)
             active = video_repo.active_for_run(run_id)
             if active is not None:
@@ -570,7 +575,8 @@ class VideoService:
                 article_repo = ArticleRepository(session, self.tenant_id)
                 article = article_repo.get_for_run(run_id)
                 if article is not None:
-                    article_repo.update(article, storyboard=storyboard)
+                    # Synced timings, not an edit: the voiced render must not call itself stale.
+                    article_repo.update(article, storyboard=storyboard, touch=False)
                 if synced_audio_path is not None:
                     video = VideoRepository(session, self.tenant_id).get(video_id)
                     if video is not None:

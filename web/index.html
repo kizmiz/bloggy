@@ -8,7 +8,15 @@
       content="Bloggy: a local-first research and drafting studio. You are the chief editor; the agents research, draft, review and learn from every decision."
     />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <meta name="color-scheme" content="light dark" />
     <title>Bloggy</title>
+    <script>
+      // Apply a pinned theme before first paint so a reload never flashes the wrong one.
+      try {
+        var theme = localStorage.getItem("bloggy-theme");
+        if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
+      } catch (e) {}
+    </script>
   </head>
   <body>
     <div id="root"></div>

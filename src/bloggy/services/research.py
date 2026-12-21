@@ -31,7 +31,7 @@ from bloggy.agents.schemas import (
     SeoReview,
 )
 from bloggy.agents.schemas import ResearchBrief as BriefOutput
-from bloggy.agents.seo import SEO_CORE, SeoError, run_seo
+from bloggy.agents.seo import SeoError, run_seo, seo_system_prompt
 from bloggy.agents.usage import USAGE_LOCK, merge_usage
 from bloggy.core.assets import LocalAssetStore, get_asset_store
 from bloggy.core.config import Config, bloggy_home, load_config
@@ -94,6 +94,7 @@ from bloggy.services.export import (
     strip_script_blocks,
     strip_storyboard_fence,
 )
+from bloggy.services.post_format import suggest_post_format
 from bloggy.services.prompts import PromptStore
 from bloggy.video.storyboard import MANIM_CREDIT, normalize_storyboard, render_srt
 
@@ -1548,10 +1549,15 @@ class ResearchService:
                 {"model": self.config.model, "fragments": fragment_ids},
             )
 
+        # The SEO specialist decides on its own whether the draft goes back to the drafter:
+        # each send-back is redrafted and reviewed again, up to `seo_rounds` reviews in all.
+        # A send-back on the last review reaches the editor as notes instead of a redraft.
         reviews: list[dict[str, Any]] = []
         cap_hit = False
         rounds = max(1, self.config.defaults.seo_rounds)
+        last_review: dict[str, Any] | None = None
         for round_index in range(rounds):
+            final_round = round_index == rounds - 1
             with session_scope() as session:
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None:
@@ -1570,7 +1576,7 @@ class ResearchService:
                     seo_category = current.category or brief_dict.get("category") or ""
                     seo_tags = list(current.tags) or list(brief_dict.get("tags") or [])
                 seo_system, seo_fragments = self.prompts.assemble(
-                    SEO_CORE,
+                    seo_system_prompt(profile_dict),
                     "seo",
                     category=seo_category,
                     tags=seo_tags,
@@ -1583,6 +1589,8 @@ class ResearchService:
                     profile=profile_dict,
                     config=self.config,
                     system_prompt=seo_system,
+                    previous_review=last_review,
+                    final_round=final_round,
                 )
             except Exception as exc:  # noqa: BLE001 - keep the draft
                 message = _error_text(exc)
@@ -1596,6 +1604,19 @@ class ResearchService:
                     )
                 break
             self._record_agent(run_id, "seo", seo_usage)
+            review_dict = {**review.model_dump(), "round": round_index + 1}
+            reviews.append(review_dict)
+            last_review = review_dict
+            sending_back = review.verdict == "send_back"
+            notes = [
+                issue.model_dump()
+                for issue in review.issues
+                if issue.severity in ("high", "medium")
+            ] or [issue.model_dump() for issue in review.issues]
+            if sending_back and not notes and not review.redraft_note.strip():
+                # A send-back with nothing to act on cannot be redrafted from.
+                sending_back = False
+                review_dict["verdict"] = "pass"
             with session_scope() as session:
                 SnapshotRepository(session, self.tenant_id).create(
                     run_id,
@@ -1607,20 +1628,32 @@ class ResearchService:
                     "seo.reviewed",
                     entity="run",
                     entity_id=str(run_id),
-                    payload={"score": review.score, "issues": len(review.issues)},
+                    payload={
+                        "score": review.score,
+                        "issues": len(review.issues),
+                        "verdict": review_dict["verdict"],
+                        "round": round_index + 1,
+                    },
                 )
-            reviews.append(review.model_dump())
-            blocking = [
-                issue for issue in review.issues if issue.severity in ("high", "medium")
-            ]
-            with session_scope() as session:
                 run = RunRepository(session, self.tenant_id).get(run_id)
                 if run is not None:
                     RunRepository(session, self.tenant_id).update(run, status="drafting")
-            if not blocking or round_index == rounds - 1:
+            if not sending_back:
+                break
+            if final_round:
+                # Out of rounds: the editor gets the specialist's note instead of a redraft.
+                review_dict["unresolved"] = True
+                with session_scope() as session:
+                    EventRepository(session, self.tenant_id).append(
+                        "seo.unresolved",
+                        entity="run",
+                        entity_id=str(run_id),
+                        payload={"rounds": rounds, "note": review.redraft_note[:300]},
+                    )
                 break
             if _total_cost(self._agent_usage(run_id), exclude=("refiner", "weigher")) >= cap:
                 cap_hit = True
+                review_dict["unresolved"] = True
                 with session_scope() as session:
                     run = RunRepository(session, self.tenant_id).get(run_id)
                     if run is not None:
@@ -1628,6 +1661,13 @@ class ResearchService:
                             run, error=f"Cost cap ${cap:.2f} reached during SEO review."
                         )
                 break
+            with session_scope() as session:
+                EventRepository(session, self.tenant_id).append(
+                    "seo.sent_back",
+                    entity="run",
+                    entity_id=str(run_id),
+                    payload={"round": round_index + 1, "note": review.redraft_note[:300]},
+                )
             try:
                 brief_category = brief_dict.get("category") or ""
                 brief_tags = list(brief_dict.get("tags") or [])
@@ -1667,7 +1707,8 @@ class ResearchService:
                         "markdown": current.markdown,
                         "figures": [figure.model_dump() for figure in current.figures],
                     },
-                    seo_notes=[issue.model_dump() for issue in blocking],
+                    seo_notes=notes,
+                    seo_note=review.redraft_note.strip() or None,
                     system_prompt=system_text,
                     known_scopes=known_scopes,
                 )
@@ -3392,6 +3433,7 @@ class ResearchService:
             "video": video_data,
             "audio": audio_data,
             "publication": publication_data,
+            "post_format_suggested": suggest_post_format(session, self.tenant_id, run.id),
             "metrics": metric_to_dict(metric) if metric else None,
             "proposals": [proposal_to_dict(row) for row in proposals],
             "versions": [

@@ -71,7 +71,8 @@ test("init → research accept → draft → feedback → refine → video", asy
 
   // Scene feedback from the storyboard, in the Voice and video view.
   await page.getByRole("tab", { name: "Voice and video" }).click();
-  await expect(page.getByText("Audio on top of the article")).toBeVisible();
+  // The view opens on one choice: how this post goes out (video, audio or text).
+  await expect(page.getByRole("radiogroup", { name: "Post format" })).toBeVisible();
   const storyboard = page.locator("section").filter({
     has: page.getByRole("heading", { name: "Storyboard and video" }),
   });
@@ -212,7 +213,7 @@ test("init → research accept → draft → feedback → refine → video", asy
   // The picked voice can be heard before committing to a full narration.
   await page.getByRole("button", { name: "Hear this voice" }).click();
   await expect(page.locator('audio[src^="blob:"]')).toBeVisible({ timeout: 15_000 });
-  const sync = page.getByRole("checkbox", { name: "Sync voice-over audio with video" });
+  const sync = page.getByRole("checkbox", { name: "Voice-over in sync with the video" });
   await sync.check();
   // The voice-over follows the narration voice and shows names, not ids.
   await expect(page.locator("select").filter({ hasText: "Ada" }).last()).toHaveValue("ben");
@@ -264,37 +265,48 @@ test("init → research accept → draft → feedback → refine → video", asy
   const bundle = page.waitForEvent("download");
   await page.getByRole("link", { name: "Download bundle (.zip)" }).click();
   expect((await bundle).suggestedFilename()).toBe("cache-safe-prompt-layouts-bundle.zip");
+  // Whatever the format, the narration downloads as a tagged MP3 for a podcast host.
   const narrationMp3 = page.waitForEvent("download");
-  await page.getByRole("link", { name: "Download the audio file" }).click();
+  await page.getByRole("link", { name: "download the narration", exact: true }).click();
   expect((await narrationMp3).suggestedFilename()).toBe(
     "cache-safe-prompt-layouts-narration.mp3",
   );
-  // Voice and video go hand in hand: the voiced video goes on top and carries the narration,
-  // so the audio player starts unticked; the line says exactly what WordPress gets.
-  const videoOnTop = page.getByLabel("Put the video at the top of the post");
-  const audioOnTop = page.getByLabel("Put the narration audio player at the top of the post");
-  await expect(videoOnTop).toBeChecked();
-  await expect(audioOnTop).not.toBeChecked();
+  // One choice for how the post goes out. With a voiced video ready, video is suggested, and
+  // a video post speaks with its own voice-over: no narration player on top as well.
+  const formats = page.getByRole("radiogroup", { name: "Post format" });
+  const asVideo = formats.getByRole("radio", { name: /^Video/ });
+  const asAudio = formats.getByRole("radio", { name: /^Audio/ });
+  const asText = formats.getByRole("radio", { name: /^Text/ });
+  await expect(asVideo).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText("Suggested from what is ready. Pick one to keep it.")).toBeVisible();
   await expect(
-    page.getByText("WordPress gets the article with the video on top; its voice-over carries the narration."),
+    page.getByText(
+      "WordPress gets the article with the video on top, speaking with its voice-over.",
+    ),
   ).toBeVisible();
   // The first figure in the article doubles as the post's featured image.
   await expect(
     page.getByText("fig-1, the first figure in the article, becomes the featured image."),
   ).toBeVisible();
-  // Leaving the video out brings the voice back as the audio player on top.
-  await videoOnTop.uncheck();
-  await expect(audioOnTop).toBeChecked();
+  // Audio puts the narration player on top instead; the choice is kept on the run.
+  await asAudio.click();
+  await expect(asAudio).toHaveAttribute("aria-checked", "true");
+  await expect(page.getByText(/^Your choice for this post\./)).toBeVisible();
   await expect(
     page.getByText("WordPress gets the article with the narration player on top."),
   ).toBeVisible();
-  // Both at once is allowed, with a note that the voice would play twice.
-  await videoOnTop.check();
-  await audioOnTop.check();
+  // Text sends the article alone; the narration stays a download.
+  await asText.click();
   await expect(
-    page.getByText("The video on top already carries this voice-over; the audio player would repeat it."),
+    page.getByText("WordPress gets the article alone. The narration stays here to download."),
   ).toBeVisible();
-  await audioOnTop.uncheck();
+  const saved = await (await page.request.get(`/api/v1/runs/${runId}`)).json();
+  expect(saved.post_format).toBe("text");
+  // Arrow keys move through the formats like any radio group.
+  await asText.press("ArrowLeft");
+  await expect(asAudio).toHaveAttribute("aria-checked", "true");
+  await asVideo.click();
+  await expect(asVideo).toHaveAttribute("aria-checked", "true");
   await expect(page.getByText("The video stays on this machine", { exact: false })).toHaveCount(0);
   await expect(page.getByText("Not published yet.")).toBeVisible();
 
@@ -317,7 +329,7 @@ test("init → research accept → draft → feedback → refine → video", asy
     "true",
   );
   await expect(page.getByText("Top articles")).toBeVisible();
-  await expect(page.getByText("Recent learning signals")).toHaveCount(0);
+  await expect(page.getByText("Decisions carrying the most weight")).toHaveCount(0);
   await page.getByRole("row").filter({ hasText: "Cache-safe prompt layouts" }).click();
   await expect(page.getByRole("tab", { name: "Publish", exact: true })).toHaveAttribute(
     "aria-selected",
@@ -325,10 +337,10 @@ test("init → research accept → draft → feedback → refine → video", asy
   );
   await page.getByRole("button", { name: "Desk" }).click();
   await deskTabs.getByRole("tab", { name: /^Learning/ }).click();
-  await expect(page.getByText("Recent learning signals")).toBeVisible();
+  await expect(page.getByText("Decisions carrying the most weight")).toBeVisible();
   await expect(page.getByText("Top articles")).toHaveCount(0);
   await page
-    .getByRole("listitem")
+    .getByRole("button")
     .filter({ hasText: "Make the equation bigger." })
     .first()
     .click();
@@ -357,16 +369,16 @@ test("init → research accept → draft → feedback → refine → video", asy
   // The video about to go on top tells the older draft; the editor hears it before publishing.
   await expect(
     page.getByText(
-      "The video was made from an earlier draft; redo it on the Voice and video tab, or leave it off this post.",
+      "The video was made from an earlier draft; redo it on the Voice and video tab, or pick another format for this post.",
     ),
   ).toBeVisible();
+  // Each format says what is out of date and offers the step that fixes it.
   await page.getByRole("tab", { name: "Voice and video" }).click();
-  await expect(
-    page.getByText("Rendered from an earlier draft. Render again so the video matches the article."),
-  ).toBeVisible();
-  await expect(
-    page.getByText(/^Narration was recorded from an earlier draft\./),
-  ).toBeVisible();
+  const staleFormats = page.getByRole("radiogroup", { name: "Post format" });
+  await expect(staleFormats.getByText("Rendered from an earlier draft.")).toBeVisible();
+  await expect(staleFormats.getByText("Narration is from an earlier draft.")).toBeVisible();
+  await staleFormats.getByRole("button", { name: "Render it again" }).click();
+  await expect(page.locator("#video-render")).toBeInViewport();
 });
 
 test("rejected briefs leave the active list; the sign-in form guides the approval", async ({

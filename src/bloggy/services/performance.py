@@ -63,6 +63,11 @@ from bloggy.services.export import (
     markdown_to_html,
     resolve_figure_refs,
 )
+from bloggy.services.post_format import (
+    POST_FORMATS,
+    packaging_format,
+    suggest_post_format,
+)
 from bloggy.services.research import InvalidState, NotFound, add_block_markers
 
 log = logging.getLogger("bloggy.performance")
@@ -207,12 +212,23 @@ def _post_packaging(session: Any, tenant_id: str, run_id: int) -> dict[str, Any]
         for row in FigureRepository(session, tenant_id).list_for_run(run_id)
         if row.status == "ready" and row.wp_url
     )
-    return {
+    packaging = {
         "video_on_top": video_on_top,
         "video_voiced": video_voiced,
         "narration_player": bool(pub.audio_url),
         "figures": figures,
     }
+    packaging["format"] = packaging_format(packaging)
+    return packaging
+
+
+    video = VideoRepository(session, tenant_id).latest_ready_for_run(run_id)
+    if video is not None and video.final_key and video.audio_key:
+        return "video"
+    audio = AudioRepository(session, tenant_id).latest_ready_for_run(run_id)
+    if audio is not None and audio.audio_key:
+        return "audio"
+    return "text"
 
 
 def _packaging_sentence(packaging: dict[str, Any]) -> str:
@@ -578,8 +594,13 @@ class PerformanceService:
         include_audio: bool | None = None,
         include_video: bool = False,
         publish_at: datetime | None = None,
+        post_format: str | None = None,
     ) -> dict:
         """Publish or mark published.
+
+        ``post_format`` ("video", "audio" or "text") says what goes on top of the post and is
+        remembered on the run: the voiced video, the narration player, or nothing. Without it,
+        and without explicit include flags, the format the editor chose earlier applies.
 
         Voice and video go hand in hand: with ``include_audio=None`` the narration player goes
         on top unless the chosen video already carries the voice-over, so it never plays twice.
@@ -601,6 +622,32 @@ class PerformanceService:
             publish_at = publish_at.astimezone(UTC)
             if publish_at <= datetime.now(UTC) + timedelta(minutes=1):
                 raise ValueError("Pick a time in the future to schedule the post.")
+        if post_format is not None and post_format not in POST_FORMATS:
+            raise ValueError("post_format must be video, audio or text")
+        if target == "wordpress":
+            with session_scope() as session:
+                run_repo = RunRepository(session, self.tenant_id)
+                run = run_repo.get(run_id)
+                if run is None:
+                    raise NotFound(f"Run {run_id} not found")
+                stored = (run.config or {}).get("post_format")
+                if post_format is not None:
+                    if stored != post_format:
+                        run_repo.update(
+                            run, config={**(run.config or {}), "post_format": post_format}
+                        )
+                elif include_audio is None and not include_video and stored in POST_FORMATS:
+                    post_format = stored
+                if post_format == "video":
+                    ready = VideoRepository(session, self.tenant_id).latest_ready_for_run(run_id)
+                    if ready is None or not ready.final_key:
+                        raise InvalidState(
+                            "This is a video post, but no video is rendered yet. Render it "
+                            "with its voice-over first, or publish it as an audio or text post."
+                        )
+            if post_format is not None:
+                include_video = post_format == "video"
+                include_audio = post_format == "audio"
         audio_key: str | None = None
         audio_format: str = "mp3"
         video_key: str | None = None
@@ -1031,6 +1078,9 @@ class PerformanceService:
                     "video_attached": bool(video_url),
                     "video_url": video_url,
                     "video_reused": video_reused,
+                    "post_format": packaging_format(
+                        {"video_on_top": bool(video_url), "narration_player": bool(audio_url)}
+                    ),
                     "featured_figure": featured_key,
                     "featured_video_still": featured_from_video,
                     "scheduled_for": (
@@ -1038,9 +1088,17 @@ class PerformanceService:
                     ),
                 },
             )
+            if post_format == "video" and video_url and not video_voiced and not video_note:
+                video_note = (
+                    "The video on top is silent. Render it again with its voice-over so the "
+                    "voice and the video go out together."
+                )
             payload_out = {
                 **publication_to_dict(pub),
                 "newly_published": newly_published,
+                "post_format": packaging_format(
+                    {"video_on_top": bool(video_url), "narration_player": bool(audio_url)}
+                ),
                 "audio_attached": bool(audio_url),
                 "audio_url": audio_url,
                 "audio_reused": audio_reused,
@@ -1823,6 +1881,27 @@ class PerformanceService:
             repo.update(proposal, status="dismissed")
             return proposal_to_dict(proposal)
 
+    def set_post_format(self, run_id: int, post_format: str | None) -> dict:
+        """Choose how the run's post goes out (video, audio or text); None clears the choice."""
+        if post_format is not None and post_format not in POST_FORMATS:
+            raise ValueError("post_format must be video, audio or text")
+        with session_scope() as session:
+            repo = RunRepository(session, self.tenant_id)
+            run = repo.get(run_id)
+            if run is None:
+                raise NotFound(f"Run {run_id} not found")
+            config = dict(run.config or {})
+            if post_format is None:
+                config.pop("post_format", None)
+            else:
+                config["post_format"] = post_format
+            repo.update(run, config=config)
+            return {
+                "run_id": run_id,
+                "post_format": post_format,
+                "post_format_suggested": suggest_post_format(session, self.tenant_id, run_id),
+            }
+
     def digest(self) -> dict:
         with session_scope() as session:
             metrics_repo = PerformanceRepository(session, self.tenant_id)
@@ -1834,9 +1913,12 @@ class PerformanceService:
             rows = []
             for metric in latest:
                 article = articles.get_for_run(metric.run_id)
+                packaging = _post_packaging(session, self.tenant_id, metric.run_id)
                 rows.append(
                     {
                         "run_id": metric.run_id,
+                        # How the live post went out; None for posts not live on WordPress.
+                        "format": packaging.get("format") if packaging else None,
                         "topic": topics.get(metric.run_id, ""),
                         "title": article.title if article else "",
                         "views": metric.views,
@@ -1850,6 +1932,25 @@ class PerformanceService:
                     }
                 )
             rows.sort(key=lambda row: row["views"], reverse=True)
+            # How each post format does: the same comparison the Refiner makes from its notes.
+            formats = []
+            for fmt in POST_FORMATS:
+                posts = [row for row in rows if row["format"] == fmt]
+                if not posts:
+                    continue
+                impressions = sum(row["impressions"] for row in posts)
+                formats.append(
+                    {
+                        "format": fmt,
+                        "posts": len(posts),
+                        "avg_views": round(sum(row["views"] for row in posts) / len(posts), 1),
+                        "ctr": (
+                            round(sum(row["clicks"] for row in posts) / impressions, 4)
+                            if impressions
+                            else None
+                        ),
+                    }
+                )
             learning_rows = [
                 row
                 for row in FeedbackRepository(session, self.tenant_id).recent_for_learning(
@@ -1945,6 +2046,7 @@ class PerformanceService:
                     "impressions": sum(row["impressions"] for row in rows),
                 },
                 "top": rows[:10],
+                "formats": formats,
                 "pending_proposals": [
                     proposal_to_dict(row) for row in proposals
                 ],

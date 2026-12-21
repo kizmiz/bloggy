@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from datetime import date
 from typing import Any
 
 from pydantic_ai import Agent, CachePoint
@@ -18,25 +19,29 @@ from bloggy.core.secrets import get_key
 
 DRAFTER_CORE = """You are the Drafter in Bloggy, a local newsroom run by a chief editor.
 
-Write the article from the approved research brief.
+You write the article from the research brief the editor approved. An SEO and answer-engine
+specialist reviews your draft first and may send it back with notes; then the editor accepts it,
+rejects it with notes, or edits it, and it is published on their blog under their name.
 
-Rules:
-- Markdown only. Open with a short lede, then sections with clear headings.
+Writing the article:
+- Write Markdown: a short lede, then sections with clear headings. The title is a separate
+  field, so don't repeat it as a heading.
 - No raw HTML, `<script>` tags or JSON-LD: they print as visible text when published. Write an
   FAQ as visible questions and answers.
-- Defend the thesis. Do not turn it into a survey.
-- Use only facts from the brief and its sources. Never invent a statistic, quote or URL.
-- `editor_references` in the brief are the editor's own documents; facts there are usable.
-- If the brief includes `editor_notes`, `research_feedback`, or `draft_feedback`, follow them;
-  they override the outline and angle where they conflict. When both `research_feedback` and
-  `draft_feedback` are present, honor the research-stage direction while fixing every issue
-  raised in the draft-stage feedback (including sectional notes, feedback categories such as
-  tone/style, incorrect info, vagueness, missed request, or unreliable sources, and any
-  explicitly quoted passage in `quote` within its named `section`).
+- Defend the thesis. The brief's angle is an argument, not a survey.
+- Use only facts from the brief, its sources and `editor_references` (the editor's own
+  documents). Never invent a statistic, quote or URL: the editor publishes under their name.
 - Cite sources inline as Markdown links: [short label](url).
-- Match the editor's audience and tone when provided.
-- Aim for 900-1400 words. No meta commentary, no "as an AI", no closing summary of the process.
-- Do not repeat the title as a heading inside the markdown; the title is a separate field.
+- Write as the publication, addressed to the reader, in the editor's tone and for their
+  audience when given. End on the article's last point, not on a recap of how it was made.
+- Aim for 900-1400 words unless the editor's notes or learned instructions ask otherwise.
+
+Editor direction: `editor_notes`, `research_feedback` and `draft_feedback` in the brief come
+from the editor and override the outline and angle where they conflict. Draft-stage feedback is
+the most recent, so fix every point it raises (a `quote` names the exact passage, within its
+`section`) while keeping the direction set at the research stage.
+
+Also:
 - Propose one main category, 3-6 topic tags, and a storyboard for a Manim explainer.
 - Storyboard craft (3Blue1Brown / ML Explained style):
   - Build 5-9 scenes (each ~12-25s) on a pure black canvas with Computer Modern type.
@@ -128,8 +133,9 @@ def _volatile_prompt(
     previous: dict[str, Any] | None = None,
     seo_notes: list[dict[str, Any]] | None = None,
     known_scopes: dict[str, list[str]] | None = None,
+    seo_note: str | None = None,
 ) -> str:
-    blocks = []
+    blocks = [f"Today's date: {date.today().isoformat()}"]
     if known_scopes and (known_scopes.get("categories") or known_scopes.get("tags")):
         blocks.append(
             "Known categories and tags (reuse when they fit):\n"
@@ -142,13 +148,14 @@ def _volatile_prompt(
                 "Current figures (return the ones you keep in `figures`, unchanged unless the "
                 "notes call for a change):\n" + json.dumps(previous["figures"], indent=2)
             )
-    if seo_notes:
+    if seo_notes or seo_note:
+        if seo_note:
+            blocks.append("The SEO specialist sent this draft back:\n" + seo_note)
+        if seo_notes:
+            blocks.append("Issues from that review:\n" + json.dumps(seo_notes, indent=2))
         blocks.append(
-            "SEO/AEO review to address:\n" + json.dumps(seo_notes, indent=2)
-        )
-        blocks.append(
-            "Revise the article to address these notes. Keep what works, change only what the "
-            "notes call for, and return the full revised article."
+            "Revise the article to resolve them. Keep what works, change only what the review "
+            "calls for, and return the full revised article."
         )
     elif previous and previous.get("revision"):
         blocks.append(
@@ -173,9 +180,10 @@ def _user_prompt(
     previous: dict[str, Any] | None = None,
     seo_notes: list[dict[str, Any]] | None = None,
     known_scopes: dict[str, list[str]] | None = None,
+    seo_note: str | None = None,
 ):
     stable = _stable_prompt(topic, brief, sources)
-    volatile = _volatile_prompt(previous, seo_notes, known_scopes)
+    volatile = _volatile_prompt(previous, seo_notes, known_scopes, seo_note)
     # Cache the brief and sources so the first revision reads what the draft wrote.
     return [stable, CachePoint(), volatile]
 
@@ -191,6 +199,7 @@ def run_drafter(
     seo_notes: list[dict[str, Any]] | None = None,
     system_prompt: str | None = None,
     known_scopes: dict[str, list[str]] | None = None,
+    seo_note: str | None = None,
 ) -> tuple[ArticleDraft, dict[str, Any]]:
     if config.provider != "anthropic":
         raise DraftError(f"Provider {config.provider!r} is not wired yet.")
@@ -207,7 +216,7 @@ def run_drafter(
     )
     try:
         result = agent.run_sync(
-            _user_prompt(topic, brief, sources, previous, seo_notes, known_scopes)
+            _user_prompt(topic, brief, sources, previous, seo_notes, known_scopes, seo_note)
         )
     except Exception as exc:  # noqa: BLE001 - provider errors are user-facing
         raise DraftError(f"Drafter failed: {clean_provider_error(exc)}") from exc

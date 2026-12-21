@@ -154,6 +154,14 @@ class PublishRequest(BaseModel):
     include_video: bool = False
     # With mode "schedule": when WordPress should publish the post (ISO 8601; UTC if no zone).
     publish_at: datetime | None = None
+    # "video" (voiced video on top), "audio" (narration player on top) or "text". Overrides
+    # the include flags and is remembered on the run; omitted, the run's saved format applies.
+    post_format: str | None = None
+
+
+class PostFormatRequest(BaseModel):
+    # "video", "audio" or "text"; null clears the choice so Bloggy suggests one again.
+    post_format: str | None = None
 
 
 class ElevenLabsConnectRequest(BaseModel):
@@ -1394,6 +1402,7 @@ def publish_run(
             include_audio=body.include_audio,
             include_video=body.include_video,
             publish_at=body.publish_at,
+            post_format=body.post_format,
         )
     except Exception as exc:  # noqa: BLE001
         _service_error(exc)
@@ -1401,6 +1410,20 @@ def publish_run(
     if result.get("newly_published"):
         research.refine_async(run_id, "published")
     return result
+
+
+@router.put("/api/v1/runs/{run_id}/post-format")
+def set_post_format(
+    run_id: int,
+    body: PostFormatRequest,
+    service: PerformanceService = Depends(get_performance_service),
+    tenant: str = Depends(require_auth),
+) -> dict[str, Any]:
+    try:
+        return service.set_post_format(run_id, body.post_format)
+    except Exception as exc:  # noqa: BLE001
+        _service_error(exc)
+        raise
 
 
 @router.get("/api/v1/runs/{run_id}/metrics")

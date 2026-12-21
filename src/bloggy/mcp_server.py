@@ -592,7 +592,10 @@ def build_server() -> MCPServer:
     @server.tool(
         description=(
             "Publish an article to WordPress or mark it published manually. "
-            "include_audio attaches the ready narration as an audio block on top (default: "
+            "post_format picks what goes on top and is remembered on the run: 'video' (the "
+            "voiced video), 'audio' (the narration player) or 'text' (the article alone); it "
+            "overrides the include flags. Otherwise include_audio attaches the ready "
+            "narration as an audio block on top (default: "
             "yes, unless include_video puts a voiced video on top that already carries it); "
             "include_video also uploads the finished video above it. mode='schedule' with "
             "publish_at (ISO 8601 date and time) has WordPress publish the post then."
@@ -606,6 +609,7 @@ def build_server() -> MCPServer:
         include_audio: bool | None = None,
         include_video: bool = False,
         publish_at: str | None = None,
+        post_format: str | None = None,
     ) -> dict[str, Any]:
         client.ensure_daemon()
         return client.request(
@@ -618,6 +622,7 @@ def build_server() -> MCPServer:
                 "include_audio": include_audio,
                 "include_video": include_video,
                 "publish_at": publish_at,
+                "post_format": post_format,
             },
             timeout=300.0,
         )

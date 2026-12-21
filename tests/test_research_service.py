@@ -273,6 +273,85 @@ def test_seo_revision_creates_versions(db: str) -> None:
     assert detail["article"]["blocks"]
 
 
+def _scripted_seo(verdicts: list[str], seen: list[dict]):
+    """An SEO specialist that gives the scripted verdicts in turn and records what it saw."""
+    from bloggy.agents.schemas import SeoReview
+
+    def seo(*, article, **kwargs):
+        seen.append({"article": article["markdown"], **kwargs})
+        verdict = verdicts[min(len(seen), len(verdicts)) - 1]
+        return (
+            SeoReview(
+                verdict=verdict,
+                redraft_note="Answer the query in the lede." if verdict == "send_back" else "",
+                summary="Round review.",
+                score=6 if verdict == "send_back" else 8,
+                issues=[
+                    SeoIssue(
+                        section="Why order matters",
+                        severity="high" if verdict == "send_back" else "low",
+                        issue="The lede does not answer the query",
+                        suggestion="Answer it in the first two sentences.",
+                    )
+                ],
+            ),
+            {"input_tokens": 80, "output_tokens": 40, "total_tokens": 120, "cost_usd": 0.001},
+        )
+
+    return seo
+
+
+def test_seo_sends_drafts_back_until_it_passes(db: str) -> None:
+    seen: list[dict] = []
+    captured: dict = {}
+    service = make_service(
+        db,
+        seo=_scripted_seo(["send_back", "send_back", "pass"], seen),
+        drafter=fake_drafter_factory(captured),
+    )
+    service.config.defaults.seo_rounds = 4
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+
+    detail = service.get_run(run["id"])
+    reviews = detail["article"]["seo_review"]["reviews"]
+    # Two send-backs, each redrafted and reviewed again, then a pass: no fourth review.
+    assert [review["verdict"] for review in reviews] == ["send_back", "send_back", "pass"]
+    assert [review["round"] for review in reviews] == [1, 2, 3]
+    assert len(detail["versions"]) == 3
+    assert not any(review.get("unresolved") for review in reviews)
+    # The drafter revises from the specialist's own note, and each re-review sees the
+    # review the revision answered.
+    assert captured["seo_note"] == "Answer the query in the lede."
+    assert seen[0]["previous_review"] is None
+    assert seen[1]["previous_review"]["verdict"] == "send_back"
+    assert [item["final_round"] for item in seen] == [False, False, False]
+    with session_scope() as session:
+        types = [event.type for event in EventRepository(session).since(0)]
+    assert types.count("seo.sent_back") == 2
+    assert "seo.unresolved" not in types
+
+
+def test_seo_send_back_on_the_last_round_reaches_the_editor(db: str) -> None:
+    seen: list[dict] = []
+    service = make_service(db, seo=_scripted_seo(["send_back"], seen))
+    service.config.defaults.seo_rounds = 2
+    run = service.create_run("topic", direct_draft=True)
+    service.execute(run["id"])
+
+    detail = service.get_run(run["id"])
+    reviews = detail["article"]["seo_review"]["reviews"]
+    # One redraft, then the last review still wants changes: no unreviewed third version,
+    # and the draft is handed to the editor flagged as unresolved.
+    assert len(reviews) == 2 and len(detail["versions"]) == 2
+    assert reviews[-1]["unresolved"] is True
+    assert reviews[-1]["redraft_note"] == "Answer the query in the lede."
+    assert seen[-1]["final_round"] is True
+    assert detail["status"] == "article_ready"
+    with session_scope() as session:
+        assert "seo.unresolved" in [event.type for event in EventRepository(session).since(0)]
+
+
 def test_feedback_refines_prompt_and_checkout(db: str) -> None:
     operation = FragmentOperation(
         op="add",

@@ -820,6 +820,52 @@ def test_video_auto_audio_pairs_with_ready_narration_voice(db: str, home: Path) 
     assert provider.calls and all(call[1] == "narrator" for call in provider.calls)
 
 
+def test_video_post_is_voiced_by_default_before_any_narration(db: str, home: Path) -> None:
+    from bloggy.core.db import session_scope
+    from bloggy.core.repositories import RunRepository
+
+    run_id = _drafted_run(db)
+    with session_scope() as session:
+        repo = RunRepository(session)
+        run = repo.get(run_id)
+        repo.update(run, config={**(run.config or {}), "post_format": "video"})
+    cfg = _config()
+    cfg.tts_provider = "elevenlabs"
+    cfg.voice_consent = True
+    cfg.tts_voice = "default-voice"
+    provider = _FakeSyncTTS(voices=[Voice(id="default-voice", name="Default")])
+
+    def fake_builder(clips, total_s, out: Path) -> Path:  # noqa: ANN001
+        out.write_bytes(b"synced")
+        return out
+
+    def fake_muxer(video_path: Path, audio_path: Path, out: Path) -> Path:
+        out.write_bytes(video_path.read_bytes() + b"+audio")
+        return out
+
+    service = VideoService(
+        config=cfg,
+        renderer=FakeRenderer(),
+        assets=LocalAssetStore(home / "assets"),
+        tts_factory=lambda name, c: provider,
+        audio_builder=fake_builder,
+        audio_muxer=fake_muxer,
+    )
+    # Voice and video go together: a video post gets its voice-over in the default voice.
+    started = service.start_render(run_id, include_audio=None)
+    assert started["include_audio"] is True
+    assert started["voice_id"] == "default-voice"
+    assert wait_video(service, run_id, "ready")["has_audio"] is True
+    # Storing the synced storyboard is not an edit: the render is not stale the moment it
+    # finishes, and the article's edit time is untouched.
+    from bloggy.core.repositories import ArticleRepository, VideoRepository
+
+    with session_scope() as session:
+        article = ArticleRepository(session).get_for_run(run_id)
+        video = VideoRepository(session).latest_ready_for_run(run_id)
+        assert article.updated_at <= video.created_at
+
+
 def test_video_auto_audio_falls_back_to_silent_when_pairing_impossible(
     db: str, home: Path
 ) -> None:

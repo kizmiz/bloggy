@@ -63,7 +63,8 @@ class Defaults(BaseModel):
     max_parallel_research: int = 1
     auto_refine: bool = True
     cost_cap_usd: float = 2.0
-    seo_rounds: int = 2
+    # Most SEO reviews per draft; each send-back before the last one is redrafted.
+    seo_rounds: int = 3
     video_quality: str = "1080p30"
     video_timeout_s: int = 1800
     # Figures the drafter asks for are made right after the draft is ready.

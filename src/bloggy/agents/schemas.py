@@ -204,14 +204,27 @@ class ArticleDraft(BaseModel):
 
 
 class SeoIssue(BaseModel):
-    issue: str
-    suggestion: str
-    section: str = ""
+    issue: str = Field(description="What is wrong, in one sentence")
+    suggestion: str = Field(description="The concrete change that would fix it")
+    section: str = Field(
+        default="", description="Heading of the section it is in; blank for the whole article"
+    )
     severity: str = Field(default="medium", description="low, medium or high")
 
 
 class SeoReview(BaseModel):
-    summary: str = ""
+    verdict: Literal["pass", "send_back"] = Field(
+        default="pass",
+        description=(
+            "send_back returns the draft to the drafter for another pass before the editor "
+            "sees it; pass hands it to the editor"
+        ),
+    )
+    redraft_note: str = Field(
+        default="",
+        description="With send_back: what the drafter must change, most important first",
+    )
+    summary: str = Field(default="", description="Two or three sentences for the editor")
     score: int = Field(default=5, ge=1, le=10)
     issues: list[SeoIssue] = Field(default_factory=list)
     suggested_feedback: list[SuggestedFeedback] = Field(default_factory=list)

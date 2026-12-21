@@ -171,6 +171,13 @@ def fake_seo_factory(issues: list[SeoIssue] | None = None):
     def seo(*, topic, article, brief, sources, profile, config, **kwargs):
         return (
             SeoReview(
+                # Like the real specialist: problems worth a redraft send the draft back.
+                verdict=(
+                    "send_back"
+                    if any(issue.severity in ("high", "medium") for issue in issues or [])
+                    else "pass"
+                ),
+                redraft_note="Answer the query in the lede." if issues else "",
                 summary="Readable and well structured.",
                 score=8,
                 issues=issues or [],

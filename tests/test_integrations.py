@@ -998,6 +998,64 @@ def test_wordpress_publish_attaches_the_chosen_video_and_survives_upload_failure
     assert "The post went out with the narrated video on top." in perf_note["comment"]
     assert perf_note["weight_meta"]["packaging"]["video_voiced"] is True
     assert perf_note["weight_meta"]["packaging"]["narration_player"] is False
+    assert perf_note["weight_meta"]["packaging"]["format"] == "video"
+
+    # One post format per run: chosen once, remembered, used when nothing else is said.
+    assert research.get_run(run_id)["post_format"] is None
+    assert research.get_run(run_id)["post_format_suggested"] == "video"
+    chosen = perf.set_post_format(run_id, "audio")
+    assert chosen["post_format"] == "audio"
+    assert research.get_run(run_id)["post_format"] == "audio"
+    as_audio = perf.publish(run_id, target="wordpress", mode="publish")
+    assert as_audio["post_format"] == "audio"
+    assert as_audio["audio_attached"] is True and as_audio["video_attached"] is False
+    # Passing a format overrides the include flags and becomes the run's choice.
+    as_text = perf.publish(
+        run_id, target="wordpress", mode="publish", include_audio=True, post_format="text"
+    )
+    assert as_text["post_format"] == "text"
+    assert as_text["audio_attached"] is False and as_text["video_attached"] is False
+    assert research.get_run(run_id)["post_format"] == "text"
+    assert research.get_run(run_id)["post_format_suggested"] == "text"
+    # A video post is the voiced video alone: the voice never plays twice.
+    as_video = perf.publish(run_id, target="wordpress", mode="publish", post_format="video")
+    assert as_video["video_attached"] is True and as_video["audio_attached"] is False
+    assert as_video["video_note"] == ""
+    # The Desk compares formats the way the Refiner does.
+    digest = perf.digest()
+    (row,) = [item for item in digest["top"] if item["run_id"] == run_id]
+    assert row["format"] == "video"
+    assert [item["format"] for item in digest["formats"]] == ["video"]
+    assert digest["formats"][0]["posts"] == 1
+    with pytest.raises(ValueError):
+        perf.set_post_format(run_id, "podcast")
+    perf.set_post_format(run_id, None)
+    assert research.get_run(run_id)["post_format"] is None
+
+
+def test_video_post_needs_a_rendered_video_and_says_when_it_is_silent(
+    db: str, home: Path
+) -> None:
+    assets = LocalAssetStore(home / "assets")
+    research = _research(db, assets=assets)
+    run_id = _drafted_run(db, research)
+    wp = FakeWordPress()
+    cfg = _config()
+    cfg.wordpress_url = "https://site.example"
+    cfg.wordpress_username = "editor"
+    perf = PerformanceService(
+        config=cfg,
+        managing_editor=_fake_managing_editor,
+        wordpress_factory=lambda c: wp,
+        assets=assets,
+    )
+    perf.set_post_format(run_id, "video")
+    with pytest.raises(InvalidState, match="no video is rendered yet"):
+        perf.publish(run_id, target="wordpress", mode="draft")
+    assert wp.published == []
+    # Text and audio posts are still one choice away.
+    text = perf.publish(run_id, target="wordpress", mode="draft", post_format="text")
+    assert text["status"] == "draft" and text["post_format"] == "text"
 
 
 def test_preview_voice_synthesizes_a_sample_without_touching_a_run(
@@ -2322,6 +2380,7 @@ def test_jetpack_likes_and_comments_show_in_the_metrics_and_the_learning_note(
         "video_voiced": False,
         "narration_player": False,
         "figures": 0,
+        "format": "text",
     }
 
 

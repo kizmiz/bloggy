@@ -82,10 +82,17 @@ export function describeEvent(
       const score = num(payload.score);
       const issues = num(payload.issues);
       if (score === null) return "SEO review done";
+      if (payload.verdict === "pass") return `SEO passed the draft at ${score}/10`;
       return issues === null
         ? `SEO review scored ${score}/10`
         : `SEO review scored ${score}/10 with ${plural(issues, "issue")}`;
     }
+    case "seo.sent_back": {
+      const note = str(payload.note);
+      return note ? `SEO sent the draft back: ${note}` : "SEO sent the draft back for a redraft";
+    }
+    case "seo.unresolved":
+      return "SEO still wants changes; the editor gets its note";
     case "seo.failed":
       return withReason("SEO review failed", error);
     case "article.ready":

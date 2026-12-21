@@ -2344,8 +2344,20 @@ def publish(
         "--include-video",
         help="Also attach the finished video as a WordPress video block on top.",
     ),
+    post_format: str | None = typer.Option(
+        None,
+        "--format",
+        help=(
+            "What goes on top of the post: video (the voiced video), audio (the narration "
+            "player) or text (the article alone). Overrides --include-audio/--include-video "
+            "and is remembered; omitted, the run's saved format applies."
+        ),
+    ),
 ) -> None:
     """Publish an article to WordPress or mark it published manually."""
+    if post_format is not None and post_format not in ("video", "audio", "text"):
+        typer.echo("--format must be video, audio or text", err=True)
+        raise typer.Exit(code=2)
     publish_at: str | None = None
     if at:
         from datetime import datetime as _dt
@@ -2372,6 +2384,7 @@ def publish(
                     "include_audio": include_audio,
                     "include_video": include_video,
                     "publish_at": publish_at,
+                    "post_format": post_format,
                 },
                 timeout=300.0,
             ),
@@ -2383,7 +2396,9 @@ def publish(
         typer.echo(f"Publication {data.get('status')}: {data.get('url') or '-'}")
         if data.get("status") == "scheduled" and data.get("published_at"):
             typer.echo(f"  WordPress publishes it at {data['published_at']}.")
-        if include_video and data.get("video_note"):
+        if data.get("post_format"):
+            typer.echo(f"  Post format: {data['post_format']}.")
+        if data.get("video_note"):
             typer.echo(f"  {data['video_note']}")
         if data.get("figures_attached"):
             typer.echo(f"  {data['figures_attached']} figure(s) uploaded with the post.")

@@ -123,7 +123,11 @@ class PromptStore:
         if not fragments:
             return base, []
         learned = "\n".join(f"- {fragment['text']}" for fragment in fragments)
-        text = f"{base}\n\nLearned instructions (from editor decisions):\n{learned}"
+        text = (
+            f"{base}\n\nLearned instructions, from the editor's own decisions on earlier "
+            "articles. Where one conflicts with an instruction above, follow the learned one.\n"
+            f"{learned}"
+        )
         return text, [int(fragment["id"]) for fragment in fragments]
 
     def commit(

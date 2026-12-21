@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 
 from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
+from sqlalchemy.orm.attributes import flag_modified
 
 from bloggy.core.feedback_taxonomy import category_labels
 from bloggy.core.models import (
@@ -585,9 +586,13 @@ class ArticleRepository:
         for key, value in fields.items():
             if value is not None and hasattr(article, key):
                 setattr(article, key, value)
-        # A status-only change (marking it published) is not an edit to the article.
+        # A status-only change (marking it published) or bookkeeping (a stored storyboard) is
+        # not an edit to the article. The column's onupdate would stamp any change as one, so
+        # without touch the current time is written back explicitly.
         if touch:
             article.updated_at = utcnow()
+        else:
+            flag_modified(article, "updated_at")
         self.session.commit()
         self.session.refresh(article)
         return article
@@ -1929,6 +1934,8 @@ def run_to_dict(run: Run) -> dict:
         "verdict_comment": run.verdict_comment,
         "error": run.error,
         "redone_as": (run.config or {}).get("redone_as"),
+        # The editor's chosen post format (video, audio or text), or None when not chosen.
+        "post_format": (run.config or {}).get("post_format"),
         "redo_of": ((run.config or {}).get("prior_feedback") or {}).get("run_id"),
         "created_at": run.created_at.isoformat() if run.created_at else None,
         "updated_at": run.updated_at.isoformat() if run.updated_at else None,

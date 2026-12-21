@@ -38,9 +38,15 @@ Every topic starts as a research run:
 1. **Research gate** — the Researcher searches the web and returns a brief with sources, key
    claims and uncertainties. Accept it to draft, or reject it with suggested reasons and a note.
    Sources can be kept or dropped individually.
-2. **Article gate** — the Drafter writes the article, the SEO/AEO specialist reviews it and the
-   Drafter revises (up to 2 rounds by default). Accept or reject the draft, give feedback on any
-   section in place, or comment on storyboard scenes.
+2. **Article gate** — the Drafter writes the article and the SEO/AEO specialist reviews it. The
+   specialist decides on its own whether the draft is ready for you (`pass`) or goes back to the
+   Drafter first (`send_back`, with a redraft note). Every redraft is reviewed again, and the
+   specialist checks its earlier notes before raising new ones. `defaults.seo_rounds` caps the
+   reviews (3 by default, so up to two redrafts); if the last review still wants changes, or the
+   cost cap stops the loop, the draft reaches you anyway with the specialist's note shown above
+   it. The draft line shows "SEO 8/10, after 2 redrafts", and the wire logs each send-back.
+   Accept or reject the draft, give feedback on any section in place, or comment on storyboard
+   scenes.
 
 Every decision (research verdict, source choice, section/scene note, article verdict) is recorded
 as feedback. The Refiner turns that feedback into learned prompt fragments after each decision,
@@ -225,20 +231,27 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   still works before you publish. Publish with `bloggy publish <run>
   --target wordpress --mode draft|publish` (or `--target manual --url ...` to mark published).
   WordPress publishing sends the excerpt, category, tags (created if missing) and SEO meta
-  (Yoast/Rank Math description and focus keyword) with the post. When the run has narration,
-  the post gets an audio player at the top; add `--include-video` (or tick "Put the video at
-  the top of the post") and the finished render is uploaded too, as a video block above the
-  player — a site that refuses video uploads gets the post anyway, with a note saying so, and
-  updates reuse the files already in the Media Library. Voice and video go hand in hand: when
-  the chosen video already carries the voice-over, the narration player is left off by default
-  so the voice does not play twice (pass `--include-audio` to add it anyway); without the video,
-  the voice alone goes on top as the audio player. The Publish view ticks the boxes the same
-  way, mirrors what is already live on an updated post, and says in one line exactly what
-  WordPress gets. When a redraft or an applied edit lands after the narration or the render
-  was made, both views say so (`behind_draft` on the run's `audio` and `video`), and the
-  Publish view warns before an out-of-date voice or video goes on top of the post. The Publish view
-  also offers the narration as a plain audio file download ("Download the audio file") next to
-  the audio-player checkbox. A post can also be scheduled: pick a date and time next to the
+  (Yoast/Rank Math description and focus keyword) with the post. Each post goes out in one of three
+  **formats**, chosen once per run on the Voice and video tab or the Publish view (or with
+  `bloggy publish <run> --format video|audio|text`, MCP `bloggy_publish(..., post_format=...)`;
+  `PUT /api/v1/runs/<id>/post-format` sets it without publishing). The choice is saved on the
+  run, so publishing, the CLI and agents all follow it; until you pick, Bloggy suggests one from
+  what is ready or already on WordPress (`post_format_suggested` on the run).
+  - **Video**: the finished render on top of the post, speaking with its own voice-over. Voice
+    and video go hand in hand: a video post's renders start with the voice-over on (even before
+    any narration exists), and there is no separate narration player, so the voice never plays
+    twice. A video post cannot go out before its video is rendered; a silent render goes out
+    with a note saying so.
+  - **Audio**: the narration player on top of the article.
+  - **Text**: the article alone.
+  Whatever the format, the narration downloads as a tagged MP3 for a podcast host. Each format
+  card says what it needs and how far along it is ("Voiced video ready", "The video is silent",
+  "No narration yet") with the step that fixes it. A site that refuses video uploads gets the
+  post anyway, with a note saying so, and updates reuse the files already in the Media Library.
+  The old `--include-audio`/`--include-video` flags still work when no format is given.
+  When a redraft or an applied edit lands after the narration or the render was made, both
+  views say so (`behind_draft` on the run's `audio` and `video`), and the Publish view warns
+  before an out-of-date voice or video goes on top of the post. A post can also be scheduled: pick a date and time next to the
   publish buttons (or `bloggy publish <run> --at 2026-12-24T09:00`, MCP `bloggy_publish(...,
   mode="schedule", publish_at=...)`); WordPress publishes it then, saving changes keeps the
   time, "Publish now instead" moves it to now, and Bloggy counts the post as published, pulls
@@ -252,9 +265,8 @@ a token, tracing is off and nothing leaves the machine. Secret-like strings are 
   export bundle as `seo/structured-data.json`. When the draft, the narration or the render
   changed since the post went up, the Publish view says so in one line ("Since the last
   publish, the draft changed and a new render is ready. Update the post to match.").
-  When the render carries the voice-over, the Publish view says the audio player on top of it
-  would repeat it. Agents get the same options on the MCP `bloggy_publish` tool
-  (`include_audio`, `include_video`).
+  The Desk's Performance view compares formats: average views and CTR of live video, audio
+  and text posts, from the same packaging the learning notes give the Refiner.
   Record metrics with `bloggy metrics <run> --views ... --clicks ... --impressions ...`;
   `--refresh` reads view counts from WordPress: the small `wordpress/bloggy-stats.php` plugin
   (copy it into `wp-content/mu-plugins/`) when installed, otherwise Jetpack Stats through the

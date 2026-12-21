@@ -1,16 +1,29 @@
 @import "tailwindcss";
 
+/* Proof desk by day, proof desk under a lamp by night. Each token holds both values;
+   color-scheme picks one. The theme follows the system unless data-theme pins it. */
 :root {
-  --paper: #ededE8;
-  --field: #f6f6f2;
-  --band: #e5e5df;
-  --ink: #1a1d21;
-  --body: #3b4247;
-  --muted: #6a7176;
-  --rule: #d3d3cc;
-  --blue: #2b4c8c;
-  --red: #9e2a22;
-  --live: #1f7a5c;
+  color-scheme: light dark;
+  --paper: light-dark(#ededE8, #17191c);
+  --field: light-dark(#f6f6f2, #1f2226);
+  --band: light-dark(#e5e5df, #2a2e33);
+  --ink: light-dark(#1a1d21, #e9e9e4);
+  --body: light-dark(#3b4247, #c3c7c9);
+  --muted: light-dark(#6a7176, #8d9397);
+  --rule: light-dark(#d3d3cc, #33383d);
+  --blue: light-dark(#2b4c8c, #8fa9de);
+  --red: light-dark(#9e2a22, #e0857c);
+  --live: light-dark(#1f7a5c, #5fbf98);
+  /* Text on a filled accent: white on the deep day accents, ink-dark on the light night ones. */
+  --on-accent: light-dark(#ffffff, #111316);
+  /* A thin light rim so the panda's dark fur reads on a dark page. */
+  --panda-rim: light-dark(transparent, rgb(233 233 228 / 0.5));
+}
+:root[data-theme="light"] {
+  color-scheme: light;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
 }
 
 html,
@@ -43,7 +56,7 @@ body {
 .btn-danger {
   background: var(--red);
   border-color: var(--red);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn-danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--red) 85%, black);
@@ -52,7 +65,7 @@ body {
 .btn-approve {
   background: var(--live);
   border-color: var(--live);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn-approve:hover:not(:disabled) {
   background: color-mix(in srgb, var(--live) 85%, black);
@@ -61,7 +74,7 @@ body {
 .btn-primary {
   background: var(--blue);
   border-color: var(--blue);
-  color: #fff;
+  color: var(--on-accent);
 }
 .btn-primary:hover:not(:disabled) {
   background: color-mix(in srgb, var(--blue) 85%, black);
@@ -116,6 +129,24 @@ body {
 .panda svg {
   display: block;
   image-rendering: pixelated;
+  filter: drop-shadow(1px 0 0 var(--panda-rim)) drop-shadow(-1px 0 0 var(--panda-rim))
+    drop-shadow(0 1px 0 var(--panda-rim)) drop-shadow(0 -1px 0 var(--panda-rim));
+}
+
+/* Strength of a learning signal: three short pips, filled from the left. */
+.pips {
+  display: inline-flex;
+  gap: 2px;
+  vertical-align: middle;
+}
+.pips > i {
+  width: 7px;
+  height: 3px;
+  border-radius: 9999px;
+  background: var(--band);
+}
+.pips > i.on {
+  background: var(--muted);
 }
 
 .panda-eye {
